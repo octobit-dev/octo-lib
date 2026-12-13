@@ -221,6 +221,11 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-09-22 | GitHub organization `octobit-dev`, crates `octobit-*`, npm scope `@octobit-dev` | `octo-core`, `octo-tools`, `octo-cli` on crates.io and the `@octobit` npm scope are taken |
 | 2026-09-28 | Rust core with Python bindings through PyO3 and maturin | the library must be fast; Python users install it with pip, like Polars or pydantic-core |
 | 2026-10-24 | Tessera lives in `gdg-pw`, octo-lib stays in `octobit-dev` | the team owns its project; Tessera uses octo-lib like any other library |
+| 2026-11-17 | A diff between two buffers is a list of changed pixels `(x, y, index)`; how a consumer stores snapshots is up to the consumer | matches pixel events in Tessera; storage is a non-goal |
+| 2026-11-17 | PNG through the `png` crate, behind a `png` feature that is on by default | an existing crate; a slim WASM build can leave PNG out, so open decision 1 stays open |
+| 2026-11-17 | PNG decoders reject images above 64 Mi pixels | protects against small files that expand to gigabytes |
+| 2026-11-17 | `RgbaBuffer` stores raw RGBA bytes, not `Rgba8` values | the WASM binding can expose a view of memory without a copy or `unsafe` |
+| 2026-11-17 | Crates are released from tags `<crate>-v<version>` through crates.io trusted publishing; a crate's first version is published by hand | no stored token; crates.io sets up trusted publishing only for an existing crate |
 
 ## Links
 
