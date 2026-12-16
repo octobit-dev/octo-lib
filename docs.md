@@ -206,6 +206,15 @@ M0 checklist:
 
 Crates are published only when they contain real functionality. crates.io prohibits name squatting.
 
+## Versioning
+
+- **One version for everything.** All crates, the npm package and the PyPI package share the version in the root `Cargo.toml`. A release is the tag `v<version>`, for example `v0.3.0`. The same version gives the same output in the browser, in Python and in Rust.
+- **SemVer as Cargo reads it.** Before 1.0, a new minor version (0.3 to 0.4) may break, and a new patch version (0.3.0 to 0.3.1) only adds features or fixes bugs. After 1.0 the major version takes that role.
+- **Breaking means:** removing or changing public API, a new variant in an enum that is not `#[non_exhaustive]`, removing a default feature, and any change in the output of an algorithm, which shows up as a changed golden file. Public error enums are `#[non_exhaustive]`, so new errors are not breaking.
+- **The minimum supported Rust version** rises only in a minor release. Its value is open decision 5.
+- **Changelog.** Every pull request that changes behavior adds a line to `CHANGELOG.md` under Unreleased. The release pull request turns Unreleased into the new version, and the release workflow publishes that section as the GitHub release.
+- **1.0** comes no earlier than M3, when Studio runs on the engine and the API has met a real UI.
+
 ## Non-goals
 
 - Generative AI of any kind.
@@ -244,6 +253,9 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-13 | Tessera uses octo-lib wherever it works on pixels; the Java backend, networking, Redis and viewport scaling stay without it | one engine gives identical results in the browser, the worker and Python; the backend check is one comparison, and JNI or WASM in the JVM would only add overhead |
 | 2026-12-16 | octo-lib stays a general graphics library for many uses; the graphics library column of Tessera's MoSCoW board maps to the own track (M1, M2 and later), not to Tessera-specific code | one engine serves Studio, the CLI, Tessera and future projects; consumer glue stays in each consumer |
 | 2026-12-16 | Tessera needs added from the board: canvas shapes as masks, palette files, color regions, premove lines and damage detection through the template diff | a comparison of the board with this document found them missing; each one is a general feature, not Tessera code |
+| 2026-12-16 | One version for all crates, npm and PyPI, released from tags `v<version>`; replaces the per-crate tags from 2026-11-17 | the promise of identical output holds per engine version, and crates that depend on each other never mix versions |
+| 2026-12-16 | A changed algorithm output is a breaking change; public error enums are `#[non_exhaustive]` from 0.3.0 | consumers store and compare results, for example ML features; new errors should not break callers |
+| 2026-12-16 | `CHANGELOG.md` with an Unreleased section, GitHub releases from tags, 1.0 no earlier than M3 | one place to read what changed; the API needs a real UI before it is stable |
 
 ## Links
 

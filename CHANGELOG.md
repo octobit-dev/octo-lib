@@ -1,0 +1,39 @@
+# Changelog
+
+Notable changes to octo-lib. All packages (crates, npm and PyPI) share one version, see [Versioning](docs.md#versioning). Before 1.0, a new minor version (0.3 to 0.4) can break code or change the output of an algorithm.
+
+## [Unreleased]
+
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- `octobit-core`: animated GIF export with `gif::AnimationEncoder`, behind the `gif` feature, which is on by default. With an opaque palette, every frame after the first stores only the rectangle that changed.
+- `octobit-core`: `Rect` and `IndexedBuffer::changed_rect`, the smallest rectangle around the pixels that differ between two buffers.
+
+### Changed
+
+- `octobit-core`: `BufferError`, `PaletteError`, `PngError` and `GifError` are `#[non_exhaustive]`. A `match` on them outside the crate needs a `_` arm.
+- All packages share one version, and release tags are `v<version>`.
+
+## [0.2.0] - 2026-11-17
+
+### Added
+
+- `octobit-core`: indexed PNG read and write, `png::encode_indexed` and `png::decode_indexed`, behind the `png` feature, which is on by default.
+- `octobit-core`: `RgbaBuffer`, `png::encode_rgba` and `png::decode_rgba`, which reads every kind of PNG.
+
+### Changed
+
+- `octobit-core`: `BufferError` covers both buffers, and `LengthMismatch` counts bytes.
+
+## [0.1.0] - 2026-11-17
+
+### Added
+
+- `octobit-core`: `Rgba8`, `Palette` with 1 to 256 colors, and `IndexedBuffer` with snapshots, `diff` and `apply`.
+
+[Unreleased]: https://github.com/octobit-dev/octo-lib/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/octobit-dev/octo-lib/compare/octobit-core-v0.2.0...v0.3.0
+[0.2.0]: https://github.com/octobit-dev/octo-lib/compare/octobit-core-v0.1.0...octobit-core-v0.2.0
+[0.1.0]: https://github.com/octobit-dev/octo-lib/tree/octobit-core-v0.1.0
