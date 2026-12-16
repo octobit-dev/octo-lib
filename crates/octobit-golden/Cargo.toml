@@ -1,0 +1,12 @@
+[package]
+name = "octobit-golden"
+version.workspace = true
+description = "Golden-image test harness for octo-lib crates"
+publish = false
+readme.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+octobit-core = { path = "../octobit-core" }
