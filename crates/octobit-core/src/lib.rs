@@ -1,5 +1,8 @@
 //! Core types of octo-lib: colors, palettes and pixel buffers.
 //!
+//! [`Rgba8`] is an 8-bit sRGB color. It converts to [`LinearRgb`] for mixing and to [`Oklab`]
+//! for comparing colors the way people see them, with the same bits on every target.
+//!
 //! A canvas is an [`IndexedBuffer`] of palette indices. A snapshot is its pixels plus its
 //! size. [`IndexedBuffer::diff`] lists the pixels that changed between two snapshots, and
 //! [`IndexedBuffer::changed_rect`] returns the smallest [`Rect`] around them.
@@ -41,8 +44,9 @@ mod palette;
 pub mod png;
 mod rect;
 mod rgba;
+mod srgb;
 
-pub use color::Rgba8;
+pub use color::{LinearRgb, Oklab, Rgba8};
 pub use indexed::{BufferError, IndexedBuffer, PixelChange};
 pub use palette::{MAX_COLORS, Palette, PaletteError};
 pub use rect::Rect;
