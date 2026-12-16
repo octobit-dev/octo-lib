@@ -2,7 +2,7 @@
 
 A deterministic pixel art engine in Rust. One codebase for the browser (WebAssembly), Python, native apps and the command line.
 
-Status: 2026-12-13, M0 in progress. This document replaces the vision document from September 2026.
+Status: 2026-12-16, M0 in progress. This document replaces the vision document from September 2026.
 
 ## What it is
 
@@ -125,15 +125,15 @@ The same engine serves two kinds of consumers: OctoBit products, which use the w
 
 ## Tessera
 
-Tessera is a shared r/place-style pixel canvas for events and communities. Participants place pixels from their phones, the canvas grows live on a projector, and every pixel becomes an event for a data and ML pipeline. A six-person university team builds it in 2026/27 as a group project, hosted in the GDG on Campus PW organization. octo-lib is one of its modules.
+Tessera is a shared r/place-style pixel canvas for events and communities. An organizer creates a Place, one canvas with its own size, shape and palette, and participants join it with a code or a QR code. They place pixels from their phones, the canvas grows live on a projector, and every pixel becomes an event for a data and ML pipeline. A six-person university team builds it in 2026/27 as a group project, hosted in the GDG on Campus PW organization. It uses octo-lib like any other library.
 
 Rules at the boundary:
 
 - **Tessera belongs to its contributors** and lives in `gdg-pw/tessera`. octo-lib is a dependency, not the owner.
 - **octo-lib knows nothing about Tessera.** No event format, Redis, network or Spring code here. That glue lives in the Tessera repository, in its Rust worker.
 - **Tessera installs published versions:** npm in the browser, crates.io in the worker, PyPI in the data pipeline. Team members never need a Rust toolchain.
-- **Tessera uses octo-lib wherever it works on pixels:** the canvas buffer, PNG export and photo to template in the browser, snapshots, timelapse and print export in the worker, replay and lint features in the data pipeline.
-- **The Java backend does not use octo-lib.** It checks colors against the palette itself, which is one comparison. No JVM bindings are planned. Networking, Redis and viewport scaling, which the browser does on the GPU, stay without octo-lib as well.
+- **Tessera uses octo-lib wherever it works on pixels:** the canvas buffer, canvas shapes, palette files, PNG export and photo to template in the browser, snapshots, timelapse and print export in the worker, replay, color regions and lint features in the data pipeline.
+- **The Java backend does not use octo-lib.** It checks colors against the palette and pixels against the canvas shape itself, one lookup each. No JVM bindings are planned. Networking, Redis and viewport scaling, which the browser does on the GPU, stay without octo-lib as well.
 - **The browser needs functions, not an editor.** Tessera keeps its canvas in an octo-lib buffer and converts a photo to a template with one call. `@octobit-dev/lib` exposes these functions next to the editor facade and must stay small enough for phones on event Wi-Fi.
 - **Photos never leave the phone.** Conversion runs in WebAssembly in the participant's browser.
 
@@ -151,10 +151,17 @@ What Tessera needs, with priorities from the team's MoSCoW board (2026-10-29):
 | Python bindings returning NumPy arrays, replay of events onto a canvas | py | PyPI | data and ML | Should | small-group test, end of stage 3 (Feb-Mar 2027) |
 | Lint rules as ML features: orphan pixels, off-palette colors | lint | PyPI | ML | Should | small-group test |
 | Print export: integer upscaling, Scale2x as an option | pixel | crates.io | worker | Should | small-group test |
-| Template progress: diff of a template against the canvas | core | npm | participant app | Could | small-group test |
+| Canvas shape: a mask of usable pixels, built from a square, circle or triangle | core | npm | Place creator, participant app | Should | small-group test |
+| Default palettes for a new Place: read Lospec, `.gpl` and `.hex` palette files | core | npm | Place creator | Should | small-group test |
+| Color regions: connected areas of one color with their size and bounding box | core | PyPI | data and ML | Should | small-group test |
+| Template progress and damage detection: diff of a template against the canvas | core | npm, PyPI | participant app, data and ML | Could | small-group test |
+| Canvas shape from an image: a mask from its alpha channel | core | npm | Place creator | Could | small-group test |
+| Premoves as lines: the pixels of a line between two points | core | npm | participant app | Could | small-group test |
 | Restore a damaged area from a snapshot: diff within a rectangle | core | crates.io | worker | Could | small-group test |
 
 When a Tessera date and an own milestone collide, the Tessera item goes first: five people wait for it.
+
+The board also has a graphics library column, which describes octo-lib itself. octo-lib stays a general graphics library for many uses, and Tessera is one of them. The Must items there (simple tools such as brush, shape, eraser and fill, a fully working canvas, palettes and colors, layers, animation and history) are M1 and M2, which the roadmap puts before T4. The Should items (dithering and lint, photo to template, export to several formats, an own file format) and the Could items (photos to pixel art by downscaling, reading other formats) are spread over T2, T3, M1 and M4, plus `.aseprite` import.
 
 ## Roadmap
 
@@ -166,7 +173,7 @@ There are two tracks. Tessera dates are set by the group project. The own track 
 | Tessera | T1, end of stage 1 (Oct-Nov 2026) | canvas buffer, palette check, snapshots and diffs | Tessera Demo 1: a pixel from a phone reaches the database |
 | Tessera | T2, end of stage 2 (Dec 2026-Jan 2027) | first npm release with the canvas buffer and PNG, photo to template, timelapse, PNG export | Tessera Demo 2 |
 | Own | M1 | document, layers, frames, history, compositing, `.octo` compatible with legacy files | opens every existing Studio file |
-| Tessera | T3, end of stage 3 (Feb-Mar 2027) | first PyPI release, lint rules for ML features, print upscaling | Tessera small-group test |
+| Tessera | T3, end of stage 3 (Feb-Mar 2027) | first PyPI release, lint rules and color regions for ML features, print upscaling, canvas shapes, palette files | Tessera small-group test |
 | Own | M2 | `octobit-tools` and the `octobit-editor` facade | engine ready for a UI |
 | Tessera | T4, stage 4 (Apr-Jun 2027) | fixes and performance | Tessera at the GDG on Campus event |
 | Own | M3 | Studio Beta: React UI on the WASM engine, parity checklist against the current Studio | first real users of the engine |
@@ -235,6 +242,8 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-13 | Own WebAssembly bindings without wasm-bindgen: exported functions, handles into a table in Rust, buffers owned by Rust, a hand-written JavaScript layer and TypeScript types, tests with `node:test` | the API is numbers and byte buffers; no build tools beyond cargo and Node, no `unsafe` blocks, and one copy fewer per batch than wasm-bindgen slices |
 | 2026-12-13 | Runtime dependencies only for complex file formats (PNG, GIF, later `.aseprite`), each behind a feature; Python bindings stay on PyO3 and maturin | own deflate or LZW code risks bugs and decompression bombs; building wheels for every platform is what maturin does |
 | 2026-12-13 | Tessera uses octo-lib wherever it works on pixels; the Java backend, networking, Redis and viewport scaling stay without it | one engine gives identical results in the browser, the worker and Python; the backend check is one comparison, and JNI or WASM in the JVM would only add overhead |
+| 2026-12-16 | octo-lib stays a general graphics library for many uses; the graphics library column of Tessera's MoSCoW board maps to the own track (M1, M2 and later), not to Tessera-specific code | one engine serves Studio, the CLI, Tessera and future projects; consumer glue stays in each consumer |
+| 2026-12-16 | Tessera needs added from the board: canvas shapes as masks, palette files, color regions, premove lines and damage detection through the template diff | a comparison of the board with this document found them missing; each one is a general feature, not Tessera code |
 
 ## Links
 
