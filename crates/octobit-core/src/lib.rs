@@ -1,7 +1,8 @@
 //! Core types of octo-lib: colors, palettes and pixel buffers.
 //!
 //! A canvas is an [`IndexedBuffer`] of palette indices. A snapshot is its pixels plus its
-//! size, and [`IndexedBuffer::diff`] lists the pixels that changed between two snapshots.
+//! size. [`IndexedBuffer::diff`] lists the pixels that changed between two snapshots, and
+//! [`IndexedBuffer::changed_rect`] returns the smallest [`Rect`] around them.
 //! [`RgbaBuffer`] holds any image as RGBA bytes. The `png` module, on by default, reads and
 //! writes indexed PNG for a canvas and its palette, and RGBA PNG for everything else.
 //!
@@ -35,9 +36,11 @@ mod indexed;
 mod palette;
 #[cfg(feature = "png")]
 pub mod png;
+mod rect;
 mod rgba;
 
 pub use color::Rgba8;
 pub use indexed::{BufferError, IndexedBuffer, PixelChange};
 pub use palette::{MAX_COLORS, Palette, PaletteError};
+pub use rect::Rect;
 pub use rgba::RgbaBuffer;
