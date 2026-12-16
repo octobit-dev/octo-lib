@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::Rect;
+
 // Coordinates are `u32` and offsets are `usize`. The casts between them are lossless on
 // 32-bit and 64-bit targets, the only ones octo-lib supports.
 const _: () = assert!(usize::BITS >= 32);
@@ -177,6 +179,39 @@ impl IndexedBuffer {
         Ok(changes)
     }
 
+    /// Returns the smallest rectangle that holds every pixel that differs in `newer`, or
+    /// `None` if the buffers are equal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BufferError::SizeMismatch`] if the buffers have different sizes.
+    pub fn changed_rect(&self, newer: &Self) -> Result<Option<Rect>, BufferError> {
+        if (self.width, self.height) != (newer.width, newer.height) {
+            return Err(BufferError::SizeMismatch);
+        }
+        // Left, top, right and bottom edge, inclusive. `None` until a pixel differs.
+        let mut bounds: Option<(u32, u32, u32, u32)> = None;
+        for ((old_row, new_row), y) in self.rows().zip(newer.rows()).zip(0..) {
+            if old_row == new_row {
+                continue;
+            }
+            for ((old, new), x) in old_row.iter().zip(new_row).zip(0..) {
+                if old != new {
+                    bounds = Some(match bounds {
+                        None => (x, y, x, y),
+                        Some((left, top, right, _)) => (left.min(x), top, right.max(x), y),
+                    });
+                }
+            }
+        }
+        Ok(bounds.map(|(left, top, right, bottom)| Rect {
+            x: left,
+            y: top,
+            width: right - left + 1,
+            height: bottom - top + 1,
+        }))
+    }
+
     /// Sets every pixel listed in `changes`, in order, so a later change to the same pixel wins.
     ///
     /// # Errors
@@ -335,6 +370,39 @@ mod tests {
         assert_eq!(buffer.pixels(), &[0, 0, 0, 0]);
     }
 
+    #[test]
+    fn changed_rect_covers_every_changed_pixel() {
+        let old = IndexedBuffer::new(5, 4, 0).unwrap();
+        let mut newer = old.clone();
+        newer.set(3, 1, 2).unwrap();
+        newer.set(1, 2, 2).unwrap();
+
+        assert_eq!(
+            old.changed_rect(&newer),
+            Ok(Some(Rect {
+                x: 1,
+                y: 1,
+                width: 3,
+                height: 2
+            }))
+        );
+    }
+
+    #[test]
+    fn changed_rect_is_none_for_equal_buffers() {
+        let buffer = IndexedBuffer::new(3, 3, 1).unwrap();
+
+        assert_eq!(buffer.changed_rect(&buffer), Ok(None));
+    }
+
+    #[test]
+    fn changed_rect_rejects_buffers_of_different_sizes() {
+        let a = IndexedBuffer::new(2, 3, 0).unwrap();
+        let b = IndexedBuffer::new(3, 2, 0).unwrap();
+
+        assert_eq!(a.changed_rect(&b), Err(BufferError::SizeMismatch));
+    }
+
     fn two_buffers_of_one_size() -> impl Strategy<Value = (IndexedBuffer, IndexedBuffer)> {
         (1u32..16, 1u32..16).prop_flat_map(|(width, height)| {
             let len = (width * height) as usize;
@@ -353,6 +421,20 @@ mod tests {
             let mut patched = old.clone();
             patched.apply(&old.diff(&newer).unwrap()).unwrap();
             prop_assert_eq!(patched, newer);
+        }
+
+        #[test]
+        fn changed_rect_holds_every_change((old, newer) in two_buffers_of_one_size()) {
+            let changes = old.diff(&newer).unwrap();
+            match old.changed_rect(&newer).unwrap() {
+                None => prop_assert!(changes.is_empty()),
+                Some(r) => {
+                    for c in changes {
+                        prop_assert!(c.x >= r.x && c.x < r.x + r.width);
+                        prop_assert!(c.y >= r.y && c.y < r.y + r.height);
+                    }
+                }
+            }
         }
     }
 }
