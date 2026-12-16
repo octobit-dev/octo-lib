@@ -1,13 +1,22 @@
 name: Release
 
-# Publishes one crate to crates.io when a tag `<crate>-v<version>` is pushed,
-# for example `octobit-core-v0.2.0`. Uses trusted publishing, so no token is stored.
+# Publishes a release when a tag `v<version>` is pushed, for example `v0.3.0`. All packages
+# share the version in the root Cargo.toml (docs.md, Versioning). Crates go to crates.io
+# through trusted publishing, so no token is stored. The GitHub release takes its notes
+# from the matching CHANGELOG.md section. npm and PyPI jobs join here when those packages
+# exist.
 on:
   push:
-    tags: ["octobit-*-v*"]
+    tags: ["v*"]
 
 permissions:
   contents: read
+
+env:
+  # Crates in dependency order. A new crate's first version is published by hand before
+  # the tag is pushed, because trusted publishing needs an existing crate; this workflow
+  # skips versions that crates.io already has.
+  CRATES: octobit-core
 
 jobs:
   crates-io:
@@ -21,24 +30,64 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Check that the tag matches the crate version
-        id: crate
+      - name: Check the tag against versions, crate list and changelog
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          name="${TAG%-v*}"
-          version="${TAG##*-v}"
-          actual=$(cargo metadata --no-deps --format-version 1 --locked \
-            | jq -r --arg name "$name" '.packages[] | select(.name == $name) | .version')
-          if [ "$actual" != "$version" ]; then
-            echo "::error::tag $TAG does not match $name version '${actual}'"
+          version="${TAG#v}"
+          metadata=$(cargo metadata --no-deps --format-version 1 --locked)
+          publishable=$(jq -r '.packages[] | select(.publish != []) | .name' <<<"$metadata" | sort)
+          listed=$(tr ' ' '\n' <<<"$CRATES" | sort)
+          if [ "$publishable" != "$listed" ]; then
+            echo "::error::CRATES ($CRATES) does not list every publishable crate"
             exit 1
           fi
-          echo "name=$name" >> "$GITHUB_OUTPUT"
+          for crate in $CRATES; do
+            actual=$(jq -r --arg name "$crate" '.packages[] | select(.name == $name) | .version' <<<"$metadata")
+            if [ "$actual" != "$version" ]; then
+              echo "::error::tag $TAG does not match $crate version '$actual'"
+              exit 1
+            fi
+          done
+          if ! grep -q "^## \[$version\] - " CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-          CRATE: ${{ steps.crate.outputs.name }}
-        run: cargo publish -p "$CRATE" --locked
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          for crate in $CRATES; do
+            status=$(curl -s -o /dev/null -w '%{http_code}' -A "octo-lib release workflow" \
+              "https://crates.io/api/v1/crates/$crate/$version")
+            if [ "$status" = "200" ]; then
+              echo "$crate $version is already on crates.io, skipping"
+              continue
+            fi
+            cargo publish -p "$crate" --locked
+          done
+
+  github-release:
+    needs: crates-io
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create the release from the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          awk -v heading="## [$version] - " \
+            'index($0, heading) == 1 { on = 1; next } /^## \[/ { if (on) exit } on' \
+            CHANGELOG.md > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+            --notes-file notes.md --verify-tag
