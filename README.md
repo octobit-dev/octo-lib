@@ -36,6 +36,8 @@ rustup target add wasm32-wasip1
 cargo test --target wasm32-wasip1
 ```
 
+Golden-image tests compare results with PNG files in `tests/golden/`. When a change to an image is intended, `OCTOBIT_BLESS=1 cargo test` rewrites the expected files; the pull request then shows before and after.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.

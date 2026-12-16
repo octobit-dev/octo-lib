@@ -189,7 +189,7 @@ M0 checklist:
 - [x] CI on every pull request: format, clippy, tests on native and `wasm32`, license check with cargo-deny
 - [x] Indexed and RGBA buffers, a palette type, sRGB, linear RGB and OKLab conversions
 - [x] PNG read and write, including indexed PNG
-- [ ] Golden-image test harness with the first inputs
+- [x] Golden-image test harness with the first inputs
 - [x] Ruleset on `main`: pull request, green CI, no force push. No required approvals while you work alone, because GitHub does not let authors approve their own pull requests
 - [ ] A second owner of the octobit-dev organization, so the organization does not depend on one account
 
@@ -258,6 +258,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-16 | `CHANGELOG.md` with an Unreleased section, GitHub releases from tags, 1.0 no earlier than M3 | one place to read what changed; the API needs a real UI before it is stable |
 | 2026-12-17 | Color conversions use `f32` with basic arithmetic only: sRGB through lookup tables, the OKLab cube root through Newton steps, no `powf` or `cbrt` outside tests; a checksum test pins the output | `powf` and `cbrt` call the platform's math library, whose last bits differ; basic IEEE operations give the same bits on native and `wasm32` |
 | 2026-12-17 | Tests also run on `wasm32-wasip1` in CI, with Node's WASI as the test runner (`tools/wasi-runner.mjs`); the JavaScript API of `octobit-wasm` gets its own `node:test` tests | basic floating-point arithmetic gives the same bits in every `wasm32` target, so the results on `wasip1` show what the browser build computes; only cargo and Node are needed |
+| 2026-12-17 | Golden images are PNG files in `tests/golden/`, compared by decoded pixels and palette, never by file bytes; `OCTOBIT_BLESS=1` rewrites them; the harness is the unpublished crate `octobit-golden` | PNG bytes depend on encoder settings, pixels do not; PNG files open in any viewer, so pull requests can show before and after |
 
 ## Links
 

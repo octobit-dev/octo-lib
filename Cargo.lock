@@ -142,8 +142,16 @@ name = "octobit-core"
 version = "0.3.0"
 dependencies = [
  "gif",
+ "octobit-golden",
  "png",
  "proptest",
+]
+
+[[package]]
+name = "octobit-golden"
+version = "0.3.0"
+dependencies = [
+ "octobit-core",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@ gif = { version = "0.14.2", optional = true, default-features = false, features 
 png = { version = "0.18.1", optional = true }
 
 [dev-dependencies]
+octobit-golden = { path = "../octobit-golden" }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [features]
