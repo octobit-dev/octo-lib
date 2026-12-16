@@ -4,7 +4,8 @@
 //! size. [`IndexedBuffer::diff`] lists the pixels that changed between two snapshots, and
 //! [`IndexedBuffer::changed_rect`] returns the smallest [`Rect`] around them.
 //! [`RgbaBuffer`] holds any image as RGBA bytes. The `png` module, on by default, reads and
-//! writes indexed PNG for a canvas and its palette, and RGBA PNG for everything else.
+//! writes indexed PNG for a canvas and its palette, and RGBA PNG for everything else. The
+//! `gif` module, also on by default, writes animated GIF, for example a canvas timelapse.
 //!
 //! ```
 //! use octobit_core::{IndexedBuffer, Palette, PixelChange, Rgba8};
@@ -32,6 +33,8 @@
 #![deny(missing_docs)]
 
 mod color;
+#[cfg(feature = "gif")]
+pub mod gif;
 mod indexed;
 mod palette;
 #[cfg(feature = "png")]
