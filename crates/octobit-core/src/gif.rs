@@ -17,6 +17,7 @@ pub const MAX_SIZE: u32 = u16::MAX as u32;
 
 /// Errors from writing GIF files.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GifError {
     /// The width or the height is larger than [`MAX_SIZE`].
     TooLarge {

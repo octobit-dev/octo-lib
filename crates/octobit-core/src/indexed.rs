@@ -30,6 +30,7 @@ pub struct PixelChange {
 
 /// Errors from creating or changing an [`IndexedBuffer`] or an [`RgbaBuffer`](crate::RgbaBuffer).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BufferError {
     /// The width or the height is zero.
     ZeroSize,
