@@ -4,6 +4,10 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Added
+
+- `octobit-core`: `LinearRgb` and `Oklab`, with conversions from and to `Rgba8` and `Oklab::distance_squared`. They use lookup tables and basic arithmetic only, so every target gives the same bits.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
