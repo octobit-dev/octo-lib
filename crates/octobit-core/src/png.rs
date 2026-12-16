@@ -17,6 +17,7 @@ const MAX_DECODED_PIXELS: usize = 64 * 1024 * 1024;
 
 /// Errors from reading or writing PNG files.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PngError {
     /// A pixel holds an index that the palette does not have.
     IndexOutOfPalette {

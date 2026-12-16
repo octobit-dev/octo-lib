@@ -13,6 +13,7 @@ pub struct Palette {
 
 /// Errors from creating a [`Palette`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PaletteError {
     /// The list of colors is empty.
     Empty,
