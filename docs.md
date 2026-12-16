@@ -2,7 +2,7 @@
 
 A deterministic pixel art engine in Rust. One codebase for the browser (WebAssembly), Python, native apps and the command line.
 
-Status: 2026-11-17, M0 in progress. This document replaces the vision document from September 2026.
+Status: 2026-12-16, M0 in progress. This document replaces the vision document from September 2026.
 
 ## What it is
 
@@ -32,7 +32,7 @@ A market survey in September 2026 showed that almost every single feature alread
 4. **Single-threaded core.** The web build needs no special headers (COOP/COEP). Parallelism is an optional, native-only feature.
 5. **Rewrite the engine, not the product.** The current Studio keeps running until the new engine reaches feature parity.
 6. **Users early.** Every milestone puts something in front of real people.
-7. **Do not rebuild what works.** Use existing crates, for example for `.aseprite` parsing.
+7. **Do not rebuild what works, and depend on little.** Use existing crates for complex file formats such as PNG, GIF and `.aseprite`, each behind a feature. Write simple glue, such as the WebAssembly bindings, in this repository instead of adding a framework.
 8. **Permissive dependencies only.** No GPL or AGPL, so anyone, including closed-source game studios, can use the library.
 
 ## Architecture
@@ -66,6 +66,8 @@ Everything rests on `octobit-core`. UI shells talk only to the `octobit-editor` 
 
 UI shells send intents ("select tool", "pointer moved to (x, y)", "undo"). The engine answers with change events ("rectangle R changed on layer L") and exposes read-only state for rendering. On the web, pixel buffers live in WebAssembly memory. The canvas reads them through a view into that memory and redraws only changed rectangles.
 
+The WebAssembly bindings are written by hand, without wasm-bindgen. Rust exports plain functions that take and return numbers. JavaScript refers to objects by handle, an index into a table in Rust, so a wrong or freed handle returns an error code and never touches freed memory. Input buffers belong to Rust: JavaScript writes a batch into a buffer that Rust allocated, then makes one call for the whole batch. Output is a view into WebAssembly memory, which the JavaScript layer recreates when the memory grows. The only `unsafe` code is the export attribute; there are no `unsafe` blocks. TypeScript types are written by hand, and tests on `wasm32` run through the JavaScript API with `node:test`.
+
 History lives in the engine, so undo behaves the same everywhere. Raster operations store pixel patches: the changed rectangle before and after. Structural operations (add, reorder or rename a layer) store a command and its inverse.
 
 ## Crates
@@ -77,7 +79,7 @@ History lives in the engine, so undo behaves the same everywhere. Raster operati
 | `octobit-pixel` | image to pixel art (downscaling, palette generation with k-means in OKLab, palette mapping), dithering (Bayer, Floyd-Steinberg), outline, upscaling for print |
 | `octobit-lint` | quality rules that return findings and optional fixes; output as an editor overlay, JSON or SARIF |
 | `octobit-editor` | facade for UI shells: commands, input events, change events, state queries |
-| `octobit-wasm` | WebAssembly bindings, npm package `@octobit-dev/lib` |
+| `octobit-wasm` | own WebAssembly bindings with a thin JavaScript layer and TypeScript types, npm package `@octobit-dev/lib` |
 | `octobit-py` | Python bindings (PyO3 + maturin), PyPI package `octobit`, returns NumPy arrays |
 | `octobit-cli` | the `octo` binary: lint, convert, export |
 
@@ -123,15 +125,16 @@ The same engine serves two kinds of consumers: OctoBit products, which use the w
 
 ## Tessera
 
-Tessera is a shared r/place-style pixel canvas for events and communities. Participants place pixels from their phones, the canvas grows live on a projector, and every pixel becomes an event for a data and ML pipeline. A six-person university team builds it in 2026/27 as a group project, hosted in the GDG on Campus PW organization. octo-lib is one of its modules.
+Tessera is a shared r/place-style pixel canvas for events and communities. An organizer creates a Place, one canvas with its own size, shape and palette, and participants join it with a code or a QR code. They place pixels from their phones, the canvas grows live on a projector, and every pixel becomes an event for a data and ML pipeline. A six-person university team builds it in 2026/27 as a group project, hosted in the GDG on Campus PW organization. It uses octo-lib like any other library.
 
 Rules at the boundary:
 
 - **Tessera belongs to its contributors** and lives in `gdg-pw/tessera`. octo-lib is a dependency, not the owner.
 - **octo-lib knows nothing about Tessera.** No event format, Redis, network or Spring code here. That glue lives in the Tessera repository, in its Rust worker.
 - **Tessera installs published versions:** npm in the browser, crates.io in the worker, PyPI in the data pipeline. Team members never need a Rust toolchain.
-- **The Java backend does not use octo-lib.** It checks colors against the palette itself. No JVM bindings are planned.
-- **The browser needs functions, not an editor.** Tessera converts a photo to a template with one call. `@octobit-dev/lib` exposes stateless functions next to the editor facade and must stay small enough for phones on event Wi-Fi.
+- **Tessera uses octo-lib wherever it works on pixels:** the canvas buffer, canvas shapes, palette files, PNG export and photo to template in the browser, snapshots, timelapse and print export in the worker, replay, color regions and lint features in the data pipeline.
+- **The Java backend does not use octo-lib.** It checks colors against the palette and pixels against the canvas shape itself, one lookup each. No JVM bindings are planned. Networking, Redis and viewport scaling, which the browser does on the GPU, stay without octo-lib as well.
+- **The browser needs functions, not an editor.** Tessera keeps its canvas in an octo-lib buffer and converts a photo to a template with one call. `@octobit-dev/lib` exposes these functions next to the editor facade and must stay small enough for phones on event Wi-Fi.
 - **Photos never leave the phone.** Conversion runs in WebAssembly in the participant's browser.
 
 What Tessera needs, with priorities from the team's MoSCoW board (2026-10-29):
@@ -143,12 +146,22 @@ What Tessera needs, with priorities from the team's MoSCoW board (2026-10-29):
 | Snapshots and diffs | core | crates.io | worker | Must | Demo 1 |
 | Timelapse: frames from snapshots, GIF export | core | crates.io | worker | Must | Demo 2, end of stage 2 (Dec 2026-Jan 2027) |
 | PNG export of the canvas | core | crates.io | worker | Must | Demo 2 |
+| Canvas buffer in the browser: apply a batch of changes, colors of the changed rectangle for drawing, PNG | core | npm | participant app, projector | Must | Demo 2 |
 | Photo to template in the canvas palette: downscaling, palette mapping, optional dithering | pixel | npm | participant app | Should | Demo 2 |
-| Python bindings returning NumPy arrays | py | PyPI | data and ML | Should | small-group test, end of stage 3 (Feb-Mar 2027) |
+| Python bindings returning NumPy arrays, replay of events onto a canvas | py | PyPI | data and ML | Should | small-group test, end of stage 3 (Feb-Mar 2027) |
 | Lint rules as ML features: orphan pixels, off-palette colors | lint | PyPI | ML | Should | small-group test |
 | Print export: integer upscaling, Scale2x as an option | pixel | crates.io | worker | Should | small-group test |
+| Canvas shape: a mask of usable pixels, built from a square, circle or triangle | core | npm | Place creator, participant app | Should | small-group test |
+| Default palettes for a new Place: read Lospec, `.gpl` and `.hex` palette files | core | npm | Place creator | Should | small-group test |
+| Color regions: connected areas of one color with their size and bounding box | core | PyPI | data and ML | Should | small-group test |
+| Template progress and damage detection: diff of a template against the canvas | core | npm, PyPI | participant app, data and ML | Could | small-group test |
+| Canvas shape from an image: a mask from its alpha channel | core | npm | Place creator | Could | small-group test |
+| Premoves as lines: the pixels of a line between two points | core | npm | participant app | Could | small-group test |
+| Restore a damaged area from a snapshot: diff within a rectangle | core | crates.io | worker | Could | small-group test |
 
 When a Tessera date and an own milestone collide, the Tessera item goes first: five people wait for it.
+
+The board also has a graphics library column, which describes octo-lib itself. octo-lib stays a general graphics library for many uses, and Tessera is one of them. The Must items there (simple tools such as brush, shape, eraser and fill, a fully working canvas, palettes and colors, layers, animation and history) are M1 and M2, which the roadmap puts before T4. The Should items (dithering and lint, photo to template, export to several formats, an own file format) and the Could items (photos to pixel art by downscaling, reading other formats) are spread over T2, T3, M1 and M4, plus `.aseprite` import.
 
 ## Roadmap
 
@@ -158,9 +171,9 @@ There are two tracks. Tessera dates are set by the group project. The own track 
 | --- | --- | --- | --- |
 | Both | M0 | workspace, CI, indexed and RGBA buffers, palettes, OKLab, PNG, golden-image tests | first `octobit-core` release |
 | Tessera | T1, end of stage 1 (Oct-Nov 2026) | canvas buffer, palette check, snapshots and diffs | Tessera Demo 1: a pixel from a phone reaches the database |
-| Tessera | T2, end of stage 2 (Dec 2026-Jan 2027) | photo to template, first npm release, timelapse, PNG export | Tessera Demo 2 |
+| Tessera | T2, end of stage 2 (Dec 2026-Jan 2027) | first npm release with the canvas buffer and PNG, photo to template, timelapse, PNG export | Tessera Demo 2 |
 | Own | M1 | document, layers, frames, history, compositing, `.octo` compatible with legacy files | opens every existing Studio file |
-| Tessera | T3, end of stage 3 (Feb-Mar 2027) | first PyPI release, lint rules for ML features, print upscaling | Tessera small-group test |
+| Tessera | T3, end of stage 3 (Feb-Mar 2027) | first PyPI release, lint rules and color regions for ML features, print upscaling, canvas shapes, palette files | Tessera small-group test |
 | Own | M2 | `octobit-tools` and the `octobit-editor` facade | engine ready for a UI |
 | Tessera | T4, stage 4 (Apr-Jun 2027) | fixes and performance | Tessera at the GDG on Campus event |
 | Own | M3 | Studio Beta: React UI on the WASM engine, parity checklist against the current Studio | first real users of the engine |
@@ -204,7 +217,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 
 ## Open decisions
 
-1. WASM build tool and package layout: one `@octobit-dev/lib` with everything, or a slim build for Tessera phones.
+1. WASM package layout: one `@octobit-dev/lib` with everything, or a base module with modules loaded on demand, for example photo to template. The build tool is decided, see the decision log.
 2. Timelapse output: GIF only, or video as well.
 3. Desktop UI toolkit: egui, iced or Slint.
 4. Tiled pixel storage for large canvases, only when a consumer needs it.
@@ -226,6 +239,11 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-11-17 | PNG decoders reject images above 64 Mi pixels | protects against small files that expand to gigabytes |
 | 2026-11-17 | `RgbaBuffer` stores raw RGBA bytes, not `Rgba8` values | the WASM binding can expose a view of memory without a copy or `unsafe` |
 | 2026-11-17 | Crates are released from tags `<crate>-v<version>` through crates.io trusted publishing; a crate's first version is published by hand | no stored token; crates.io sets up trusted publishing only for an existing crate |
+| 2026-12-13 | Own WebAssembly bindings without wasm-bindgen: exported functions, handles into a table in Rust, buffers owned by Rust, a hand-written JavaScript layer and TypeScript types, tests with `node:test` | the API is numbers and byte buffers; no build tools beyond cargo and Node, no `unsafe` blocks, and one copy fewer per batch than wasm-bindgen slices |
+| 2026-12-13 | Runtime dependencies only for complex file formats (PNG, GIF, later `.aseprite`), each behind a feature; Python bindings stay on PyO3 and maturin | own deflate or LZW code risks bugs and decompression bombs; building wheels for every platform is what maturin does |
+| 2026-12-13 | Tessera uses octo-lib wherever it works on pixels; the Java backend, networking, Redis and viewport scaling stay without it | one engine gives identical results in the browser, the worker and Python; the backend check is one comparison, and JNI or WASM in the JVM would only add overhead |
+| 2026-12-16 | octo-lib stays a general graphics library for many uses; the graphics library column of Tessera's MoSCoW board maps to the own track (M1, M2 and later), not to Tessera-specific code | one engine serves Studio, the CLI, Tessera and future projects; consumer glue stays in each consumer |
+| 2026-12-16 | Tessera needs added from the board: canvas shapes as masks, palette files, color regions, premove lines and damage detection through the template diff | a comparison of the board with this document found them missing; each one is a general feature, not Tessera code |
 
 ## Links
 
