@@ -11,3 +11,5 @@ permissions:
 jobs:
   rust:
     uses: octobit-dev/.github/.github/workflows/rust-ci.yml@main
+    with:
+      wasm32-tests: true

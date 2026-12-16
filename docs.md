@@ -186,7 +186,7 @@ M0 checklist:
 
 - [x] Cargo workspace (edition 2024) with `octobit-core`; other crates join when they have real code
 - [x] `LICENSE-MIT`, `LICENSE-APACHE`, README and CONTRIBUTING (the organization default from `.github`)
-- [ ] CI on every pull request: format, clippy, tests on native and `wasm32`, license check with cargo-deny
+- [x] CI on every pull request: format, clippy, tests on native and `wasm32`, license check with cargo-deny
 - [x] Indexed and RGBA buffers, a palette type, sRGB, linear RGB and OKLab conversions
 - [x] PNG read and write, including indexed PNG
 - [ ] Golden-image test harness with the first inputs
@@ -257,6 +257,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-16 | A changed algorithm output is a breaking change; public error enums are `#[non_exhaustive]` from 0.3.0 | consumers store and compare results, for example ML features; new errors should not break callers |
 | 2026-12-16 | `CHANGELOG.md` with an Unreleased section, GitHub releases from tags, 1.0 no earlier than M3 | one place to read what changed; the API needs a real UI before it is stable |
 | 2026-12-17 | Color conversions use `f32` with basic arithmetic only: sRGB through lookup tables, the OKLab cube root through Newton steps, no `powf` or `cbrt` outside tests; a checksum test pins the output | `powf` and `cbrt` call the platform's math library, whose last bits differ; basic IEEE operations give the same bits on native and `wasm32` |
+| 2026-12-17 | Tests also run on `wasm32-wasip1` in CI, with Node's WASI as the test runner (`tools/wasi-runner.mjs`); the JavaScript API of `octobit-wasm` gets its own `node:test` tests | basic floating-point arithmetic gives the same bits in every `wasm32` target, so the results on `wasip1` show what the browser build computes; only cargo and Node are needed |
 
 ## Links
 
