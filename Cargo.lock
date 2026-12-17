@@ -346,6 +346,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "octobit-wasm"
+version = "0.3.0"
+dependencies = [
+ "octobit-core",
+ "octobit-pixel",
+]
+
+[[package]]
 name = "oorandom"
 version = "11.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

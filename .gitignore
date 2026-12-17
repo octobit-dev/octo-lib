@@ -1,1 +1,4 @@
 /target
+/crates/octobit-wasm/npm/octobit.wasm
+/crates/octobit-wasm/npm/LICENSE-*
+/crates/octobit-wasm/npm/*.tgz

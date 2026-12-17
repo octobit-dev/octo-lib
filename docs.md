@@ -198,7 +198,7 @@ M0 checklist:
 | Where | Name |
 | --- | --- |
 | GitHub | `octobit-dev/octo-lib`, later `octobit-dev/studio` |
-| crates.io | `octobit-core`, `octobit-tools`, `octobit-pixel`, `octobit-lint`, `octobit-editor`, `octobit-wasm`, `octobit-py`, `octobit-cli` |
+| crates.io | `octobit-core`, `octobit-tools`, `octobit-pixel`, `octobit-lint`, `octobit-editor`, `octobit-py`, `octobit-cli` |
 | npm | `@octobit-dev/lib` |
 | PyPI | `octobit` (free in September 2026; check again before the first release) |
 | CLI binary | `octo` |
@@ -263,6 +263,8 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-17 | `map_to_palette` picks the nearest palette color in OKLab, the lower index on a tie; pixels with alpha below 128 take the first fully transparent palette color if there is one | OKLab distance matches how different colors look; a fixed tie rule keeps the output the same everywhere |
 | 2026-12-17 | Bayer dithering uses Knoll's pattern method: 16 palette colors whose average in linear light is the pixel color, sorted by OKLab lightness and picked by a 4x4 Bayer matrix. Floyd-Steinberg moves the error in linear light, left to right | both work with any palette, not only evenly spaced ones, and keep the brightness of the original; Bayer is 16 times slower than no dithering (17 ms for 128x96 pixels and 32 colors) |
 | 2026-12-17 | Crates depend on each other through `[workspace.dependencies]` with the shared version; the release workflow fails if a requirement does not match the tag | a crate published with an old requirement would pull in the previous version of another crate |
+| 2026-12-17 | `octobit-wasm` is not published on crates.io; its product is the npm package, whose version is checked against the crates in CI | a crate of `extern "C"` functions has no Rust users, and every published crate adds a manual first release |
+| 2026-12-17 | The npm API is a `Canvas` class over handles: a batch of changes is applied whole or not at all and returns the rectangle around the listed pixels; `rgba()` and `pixels()` return views valid until the next call; errors are `OctoError` with a string `code` | Tessera redraws only the changed rectangle with one `putImageData`; an all-or-nothing batch keeps the canvas consistent with the server's check |
 
 ## Links
 

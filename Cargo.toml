@@ -11,4 +11,14 @@ repository = "https://github.com/octobit-dev/octo-lib"
 
 [workspace.dependencies]
 octobit-core = { path = "crates/octobit-core", version = "0.3.0", default-features = false }
+octobit-pixel = { path = "crates/octobit-pixel", version = "0.3.0" }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+# The WebAssembly module of the npm package: small rather than fast to build.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
