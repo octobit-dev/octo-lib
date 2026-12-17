@@ -1,0 +1,78 @@
+//! Pixel art algorithms of octo-lib: turn a photo or any RGBA image into pixel art in a given
+//! palette.
+//!
+//! [`downscale`] shrinks an image by averaging the light that each output pixel covers.
+//! [`map_to_palette`] replaces every color with its nearest palette color in OKLab, optionally
+//! with [`Dither`]. Both give the same bits on every target, `wasm32` included.
+//!
+//! ```
+//! use octobit_core::{Palette, Rgba8, RgbaBuffer};
+//! use octobit_pixel::{Dither, downscale, map_to_palette};
+//!
+//! let photo = RgbaBuffer::new(640, 480, Rgba8::opaque(200, 120, 40))?;
+//! let palette = Palette::new(vec![Rgba8::opaque(0, 0, 0), Rgba8::opaque(255, 128, 0)])?;
+//!
+//! let small = downscale(&photo, 64, 48)?;
+//! let template = map_to_palette(&small, &palette, Dither::None)?;
+//!
+//! assert_eq!((template.width(), template.height()), (64, 48));
+//! assert_eq!(template.get(0, 0), Some(1));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+mod downscale;
+mod linear;
+mod palette_map;
+
+use std::fmt;
+
+use octobit_core::BufferError;
+
+pub use downscale::downscale;
+pub use palette_map::{Dither, map_to_palette};
+
+/// Errors from the algorithms in this crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PixelError {
+    /// The requested size is zero or larger than the image.
+    InvalidSize {
+        /// Requested width.
+        width: u32,
+        /// Requested height.
+        height: u32,
+    },
+    /// The output buffer could not be created.
+    Buffer(BufferError),
+}
+
+impl fmt::Display for PixelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSize { width, height } => write!(
+                f,
+                "cannot downscale to {width}x{height}: \
+                 the size must be at least 1x1 and at most the image size"
+            ),
+            Self::Buffer(error) => write!(f, "cannot create the output: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PixelError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Buffer(error) => Some(error),
+            Self::InvalidSize { .. } => None,
+        }
+    }
+}
+
+impl From<BufferError> for PixelError {
+    fn from(error: BufferError) -> Self {
+        Self::Buffer(error)
+    }
+}

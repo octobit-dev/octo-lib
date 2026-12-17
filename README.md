@@ -9,6 +9,7 @@ Status: early development, milestone M0. The design document, roadmap and decisi
 | Crate | What it holds |
 | --- | --- |
 | `octobit-core` | document, pixel buffers, palettes, color, history, files |
+| `octobit-pixel` | image to pixel art: downscaling, palette mapping, dithering |
 
 Other crates join the workspace when they have real code.
 
@@ -21,6 +22,8 @@ cargo add octobit-core
 ```
 
 It holds colors with sRGB, linear RGB and OKLab conversions, palettes, indexed and RGBA pixel buffers, snapshots and diffs, PNG read and write, and animated GIF write. API docs are on [docs.rs](https://docs.rs/octobit-core).
+
+`octobit-pixel` turns a photo or any image into pixel art in a given palette: downscaling, palette mapping in OKLab, and Bayer or Floyd-Steinberg dithering. It joins crates.io with the next release.
 
 ## Build
 

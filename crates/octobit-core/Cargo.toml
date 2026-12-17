@@ -15,7 +15,7 @@ png = { version = "0.18.1", optional = true }
 
 [dev-dependencies]
 octobit-golden = { path = "../octobit-golden" }
-proptest = { version = "1.12", default-features = false, features = ["std"] }
+proptest.workspace = true
 
 [features]
 default = ["gif", "png"]

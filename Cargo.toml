@@ -8,3 +8,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/octobit-dev/octo-lib"
+
+[workspace.dependencies]
+octobit-core = { path = "crates/octobit-core", version = "0.3.0", default-features = false }
+proptest = { version = "1.12", default-features = false, features = ["std"] }

@@ -1,0 +1,25 @@
+[package]
+name = "octobit-pixel"
+version.workspace = true
+description = "Pixel art algorithms of octo-lib, a deterministic pixel art engine: downscaling, palette mapping and dithering"
+keywords = ["pixel-art", "palette", "dithering", "image", "gamedev"]
+categories = ["graphics", "multimedia::images", "game-development"]
+readme.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+octobit-core.workspace = true
+
+[dev-dependencies]
+octobit-golden = { path = "../octobit-golden" }
+proptest.workspace = true
+
+# Benchmarks run on native targets only.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "template"
+harness = false
