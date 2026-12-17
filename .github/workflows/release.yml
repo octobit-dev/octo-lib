@@ -2,9 +2,9 @@ name: Release
 
 # Publishes a release when a tag `v<version>` is pushed, for example `v0.3.0`. All packages
 # share the version in the root Cargo.toml (docs.md, Versioning). Crates go to crates.io
-# through trusted publishing, so no token is stored. The GitHub release takes its notes
-# from the matching CHANGELOG.md section. npm and PyPI jobs join here when those packages
-# exist.
+# and the npm package go out through trusted publishing, so no token is stored. The GitHub
+# release takes its notes from the matching CHANGELOG.md section. A PyPI job joins here when
+# that package exists.
 on:
   push:
     tags: ["v*"]
@@ -56,6 +56,11 @@ jobs:
             echo "::error::dependencies between crates must require $version: $stale"
             exit 1
           fi
+          npm_version=$(jq -r .version crates/octobit-wasm/npm/package.json)
+          if [ "$npm_version" != "$version" ]; then
+            echo "::error::tag $TAG does not match @octobit-dev/lib version '$npm_version'"
+            exit 1
+          fi
           if ! grep -q "^## \[$version\] - " CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no section for $version"
             exit 1
@@ -78,8 +83,41 @@ jobs:
             cargo publish -p "$crate" --locked
           done
 
-  github-release:
+  npm:
     needs: crates-io
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Build and test the package
+        run: |
+          node crates/octobit-wasm/build.mjs
+          node --test 'crates/octobit-wasm/npm/test/*.test.mjs'
+      # Trusted publishing needs npm 11.5.1 or later; Node 24 ships it. The first version is
+      # published by hand, because a trusted publisher is set on an existing package.
+      - name: Publish
+        working-directory: crates/octobit-wasm/npm
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          if npm view "@octobit-dev/lib@$version" version >/dev/null 2>&1; then
+            echo "@octobit-dev/lib $version is already on npm, skipping"
+            exit 0
+          fi
+          npm publish --access public
+
+  github-release:
+    needs: [crates-io, npm]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
