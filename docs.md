@@ -211,7 +211,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 - **One version for everything.** All crates, the npm package and the PyPI package share the version in the root `Cargo.toml`. A release is the tag `v<version>`, for example `v0.3.0`. The same version gives the same output in the browser, in Python and in Rust.
 - **SemVer as Cargo reads it.** Before 1.0, a new minor version (0.3 to 0.4) may break, and a new patch version (0.3.0 to 0.3.1) only adds features or fixes bugs. After 1.0 the major version takes that role.
 - **Breaking means:** removing or changing public API, a new variant in an enum that is not `#[non_exhaustive]`, removing a default feature, and any change in the output of an algorithm, which shows up as a changed golden file. Public error enums are `#[non_exhaustive]`, so new errors are not breaking.
-- **The minimum supported Rust version** rises only in a minor release. Its value is open decision 5.
+- **The minimum supported Rust version** rises only in a minor release. Its value is open decision 4.
 - **Changelog.** Every pull request that changes behavior adds a line to `CHANGELOG.md` under Unreleased. The release pull request turns Unreleased into the new version, and the release workflow publishes that section as the GitHub release.
 - **1.0** comes no earlier than M3, when Studio runs on the engine and the API has met a real UI.
 
@@ -226,14 +226,13 @@ Crates are published only when they contain real functionality. crates.io prohib
 
 ## Open decisions
 
-1. WASM package layout: one `@octobit-dev/lib` with everything, or a base module with modules loaded on demand, for example photo to template. The build tool is decided, see the decision log.
-2. Timelapse output: GIF only, or video as well.
-3. Desktop UI toolkit: egui, iced or Slint.
-4. Tiled pixel storage for large canvases, only when a consumer needs it.
-5. Minimum supported Rust version.
-6. Weekly time budget, which sets dates for the own track.
-7. Whether a separate OctoBit Live product will ever exist. The live event canvas is now Tessera, owned by its team.
-8. Registering the OctoBit trademark before any paid product.
+1. Timelapse output: GIF only, or video as well.
+2. Desktop UI toolkit: egui, iced or Slint.
+3. Tiled pixel storage for large canvases, only when a consumer needs it.
+4. Minimum supported Rust version.
+5. Weekly time budget, which sets dates for the own track.
+6. Whether a separate OctoBit Live product will ever exist. The live event canvas is now Tessera, owned by its team.
+7. Registering the OctoBit trademark before any paid product.
 
 ## Decision log
 
@@ -265,6 +264,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-17 | Crates depend on each other through `[workspace.dependencies]` with the shared version; the release workflow fails if a requirement does not match the tag | a crate published with an old requirement would pull in the previous version of another crate |
 | 2026-12-17 | `octobit-wasm` is not published on crates.io; its product is the npm package, whose version is checked against the crates in CI | a crate of `extern "C"` functions has no Rust users, and every published crate adds a manual first release |
 | 2026-12-17 | The npm API is a `Canvas` class over handles: a batch of changes is applied whole or not at all and returns the rectangle around the listed pixels; `rgba()` and `pixels()` return views valid until the next call; errors are `OctoError` with a string `code` | Tessera redraws only the changed rectangle with one `putImageData`; an all-or-nothing batch keeps the canvas consistent with the server's check |
+| 2026-12-17 | `@octobit-dev/lib` ships one WebAssembly module with everything, no modules loaded on demand; closes open decision 1 | 99 KB gzipped in total; photo to template is 7 KB of it, so splitting it off saves little, and one `init()` keeps the API simple. PNG (80 KB) is the part to split off if size ever matters |
 
 ## Links
 
