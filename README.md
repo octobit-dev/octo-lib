@@ -47,7 +47,7 @@ The npm package builds with cargo and Node, without other tools:
 ```
 rustup target add wasm32-unknown-unknown
 node crates/octobit-wasm/build.mjs
-node --test crates/octobit-wasm/npm/test/
+node --test 'crates/octobit-wasm/npm/test/*.test.mjs'
 ```
 
 Golden-image tests compare results with PNG files in `tests/golden/`. When a change to an image is intended, `OCTOBIT_BLESS=1 cargo test` rewrites the expected files; the pull request then shows before and after.

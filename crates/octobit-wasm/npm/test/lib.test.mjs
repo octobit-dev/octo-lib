@@ -1,7 +1,7 @@
 // Tests of @octobit-dev/lib through its JavaScript API. Build first:
 //
 //   node crates/octobit-wasm/build.mjs
-//   node --test crates/octobit-wasm/npm/test/
+//   node --test 'crates/octobit-wasm/npm/test/*.test.mjs'
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

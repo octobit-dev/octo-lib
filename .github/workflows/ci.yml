@@ -28,7 +28,7 @@ jobs:
       - name: Build the package
         run: node crates/octobit-wasm/build.mjs
       - name: Test through the JavaScript API
-        run: node --test crates/octobit-wasm/npm/test/
+        run: node --test 'crates/octobit-wasm/npm/test/*.test.mjs'
       - name: List the package contents
         working-directory: crates/octobit-wasm/npm
         run: npm pack --dry-run
