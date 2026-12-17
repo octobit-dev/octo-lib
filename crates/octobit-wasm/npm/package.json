@@ -1,0 +1,38 @@
+{
+  "name": "@octobit-dev/lib",
+  "version": "0.3.0",
+  "description": "octo-lib, a deterministic pixel art engine, in WebAssembly: canvas buffers, PNG, photo to template",
+  "keywords": [
+    "pixel-art",
+    "palette",
+    "dithering",
+    "png",
+    "webassembly"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/octobit-dev/octo-lib.git",
+    "directory": "crates/octobit-wasm/npm"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./octobit.wasm": "./octobit.wasm"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "octobit.wasm",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  }
+}

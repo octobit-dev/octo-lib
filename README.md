@@ -10,6 +10,7 @@ Status: early development, milestone M0. The design document, roadmap and decisi
 | --- | --- |
 | `octobit-core` | document, pixel buffers, palettes, color, history, files |
 | `octobit-pixel` | image to pixel art: downscaling, palette mapping, dithering |
+| `octobit-wasm` | WebAssembly bindings, built into the npm package `@octobit-dev/lib`; not published as a crate |
 
 Other crates join the workspace when they have real code.
 
@@ -25,6 +26,8 @@ It holds colors with sRGB, linear RGB and OKLab conversions, palettes, indexed a
 
 `octobit-pixel` turns a photo or any image into pixel art in a given palette: downscaling, palette mapping in OKLab, and Bayer or Floyd-Steinberg dithering. It joins crates.io with the next release.
 
+For browsers and Node, the npm package `@octobit-dev/lib` (from the next release) holds canvas buffers, PNG and photo to template. See [its README](crates/octobit-wasm/npm/README.md).
+
 ## Build
 
 ```
@@ -37,6 +40,14 @@ The same tests run on WebAssembly with Node 20 or later as the runner:
 ```
 rustup target add wasm32-wasip1
 cargo test --target wasm32-wasip1
+```
+
+The npm package builds with cargo and Node, without other tools:
+
+```
+rustup target add wasm32-unknown-unknown
+node crates/octobit-wasm/build.mjs
+node --test crates/octobit-wasm/npm/test/
 ```
 
 Golden-image tests compare results with PNG files in `tests/golden/`. When a change to an image is intended, `OCTOBIT_BLESS=1 cargo test` rewrites the expected files; the pull request then shows before and after.

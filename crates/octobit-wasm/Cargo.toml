@@ -1,0 +1,15 @@
+[package]
+name = "octobit-wasm"
+version.workspace = true
+description = "WebAssembly bindings of octo-lib, built into the npm package @octobit-dev/lib"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+octobit-core = { workspace = true, features = ["png"] }
+octobit-pixel.workspace = true

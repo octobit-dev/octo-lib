@@ -13,3 +13,22 @@ jobs:
     uses: octobit-dev/.github/.github/workflows/rust-ci.yml@main
     with:
       wasm32-tests: true
+
+  npm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Build the package
+        run: node crates/octobit-wasm/build.mjs
+      - name: Test through the JavaScript API
+        run: node --test crates/octobit-wasm/npm/test/
+      - name: List the package contents
+        working-directory: crates/octobit-wasm/npm
+        run: npm pack --dry-run
