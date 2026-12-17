@@ -7,6 +7,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 ### Added
 
 - `octobit-core`: `LinearRgb` and `Oklab`, with conversions from and to `Rgba8` and `Oklab::distance_squared`. They use lookup tables and basic arithmetic only, so every target gives the same bits.
+- `octobit-pixel`, a new crate for turning images into pixel art: `downscale` averages the covered area in linear light, and `map_to_palette` picks the nearest palette color in OKLab, with optional Bayer or Floyd-Steinberg dithering.
 
 ## [0.3.0] - 2026-12-16
 

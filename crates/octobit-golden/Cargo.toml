@@ -9,4 +9,4 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-octobit-core = { path = "../octobit-core" }
+octobit-core = { workspace = true, features = ["png"] }

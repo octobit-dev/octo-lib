@@ -16,7 +16,7 @@ env:
   # Crates in dependency order. A new crate's first version is published by hand before
   # the tag is pushed, because trusted publishing needs an existing crate; this workflow
   # skips versions that crates.io already has.
-  CRATES: octobit-core
+  CRATES: octobit-core octobit-pixel
 
 jobs:
   crates-io:
@@ -49,6 +49,13 @@ jobs:
               exit 1
             fi
           done
+          stale=$(jq -r --arg req "^$version" '.packages[] | select(.publish != []) | .name as $crate
+            | .dependencies[] | select(.kind == null and (.name | startswith("octobit-")) and .req != $req)
+            | "\($crate) -> \(.name) \(.req)"' <<<"$metadata")
+          if [ -n "$stale" ]; then
+            echo "::error::dependencies between crates must require $version: $stale"
+            exit 1
+          fi
           if ! grep -q "^## \[$version\] - " CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no section for $version"
             exit 1
