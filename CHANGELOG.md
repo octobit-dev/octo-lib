@@ -10,6 +10,13 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-cli`: `octo convert` between PNG, palette and `.octo` files, one file or many with `--to` and `--out-dir`.
 - `octobit-cli`: `octo export` of upscaled PNGs, sprite sheets with JSON and animated GIFs, from PNG frames or a `.octo` file.
 - `octo` binaries for Linux, macOS and Windows on every GitHub release, with SHA-256 sums.
+- `octobit-tools`: drawing tools driven by pointer events: pencil and eraser with a pixel-perfect mode, line, rectangle, ellipse and flood fill.
+- `octobit-tools`: shape previews write only the pixels that change between moves and end as one draw of the final shape.
+- `octobit-tools`: rectangle, ellipse, lasso and magic wand selections that replace, add to, subtract from or intersect the selection; a click deselects.
+- `octobit-tools`: `Modifiers::from_center` draws shapes and selection shapes from their center.
+- `octobit-core`: `Selection`, a mask with an `i32` offset, with set operations, invert, translate and `to_mask` for masked writes.
+- `octobit-core`: `Document::cancel_step` takes back the open step without recording it, and `step_token` names the open step.
+- `octobit-core`: `Document::write_spans` writes scattered row spans as one edit that records only those pixels.
 
 ## [0.5.0] - 2026-12-23
 

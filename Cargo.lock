@@ -466,6 +466,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "octobit-tools"
+version = "0.5.0"
+dependencies = [
+ "criterion",
+ "octobit-core",
+ "octobit-golden",
+ "proptest",
+]
+
+[[package]]
 name = "octobit-wasm"
 version = "0.5.0"
 dependencies = [

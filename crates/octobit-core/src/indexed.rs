@@ -65,6 +65,8 @@ pub enum BufferError {
         /// The byte.
         value: u8,
     },
+    /// A pixel of a [`Selection`](crate::Selection) would lie outside the `i32` range.
+    PositionOutOfRange,
 }
 
 impl fmt::Display for BufferError {
@@ -82,6 +84,7 @@ impl fmt::Display for BufferError {
             Self::InvalidMaskByte { offset, value } => {
                 write!(f, "mask byte {offset} is {value}, expected 0 or 1")
             }
+            Self::PositionOutOfRange => write!(f, "a selected pixel would lie outside i32"),
         }
     }
 }

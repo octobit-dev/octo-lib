@@ -79,6 +79,9 @@ pub enum DocumentError {
     },
     /// A frame duration is outside 1 to 65535 milliseconds.
     InvalidDuration(u32),
+    /// A span of [`Document::write_spans`](crate::Document::write_spans) is empty or
+    /// reaches outside the canvas, or the spans are not sorted by row and column or overlap.
+    InvalidSpan(crate::Span),
 }
 
 impl fmt::Display for DocumentError {
@@ -139,6 +142,12 @@ impl fmt::Display for DocumentError {
             Self::InvalidDuration(duration) => write!(
                 f,
                 "a frame duration of {duration} ms is outside 1 to 65535 ms"
+            ),
+            Self::InvalidSpan(span) => write!(
+                f,
+                "span {}..={} of row {} is empty, outside the canvas, out of order or \
+                 overlaps the span before it",
+                span.left, span.right, span.y
             ),
         }
     }

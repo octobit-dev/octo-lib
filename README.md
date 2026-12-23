@@ -9,6 +9,7 @@ Status: early development, milestone M0. The design document, roadmap and decisi
 | Crate | What it holds |
 | --- | --- |
 | `octobit-core` | document, pixel buffers, palettes, color, history, files |
+| `octobit-tools` | drawing tools as state machines over a document: pencil, eraser, shapes, flood fill, selections |
 | `octobit-pixel` | image to pixel art: downscaling, palette generation and mapping, dithering, outline, upscaling for print |
 | `octobit-lint` | lint rules for pixel art: orphan pixels, off-palette colors |
 | `octobit-cli` | the `octo` command line tool: lint, convert and export |
@@ -28,6 +29,8 @@ cargo add octobit-core
 It holds colors with sRGB, linear RGB, OKLab and OKLCH conversions, palettes, indexed and RGBA pixel buffers, snapshots and diffs, lines, shapes and selection masks, documents with indexed and RGBA layers, cels and undo, PNG read and write, animated GIF write, sprite sheets with the JSON data Aseprite writes, and `.octo` files: version 2, and version 1 from OctoBit Studio. API docs are on [docs.rs](https://docs.rs/octobit-core).
 
 `octobit-pixel` turns a photo or any image into pixel art in a given or generated palette: downscaling, palette mapping in OKLab, outlines, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels, doubles, off-palette, unused and near-duplicate colors and semi-transparent pixels, and can fix them. Both are on crates.io too: `cargo add octobit-pixel octobit-lint`.
+
+`octobit-tools` holds the drawing tools an editor drives with pointer events: pencil and eraser with a pixel-perfect mode, line, rectangle and ellipse with a preview in the document, flood fill, and rectangle, ellipse, lasso and magic wand selections. Each stroke is one undo step: `cargo add octobit-tools`.
 
 The `octo` command line tool lints PNG files with text, JSON, SARIF or GitHub Actions output, converts PNG, palette and `.octo` files, and exports upscaled images, sprite sheets and GIFs: `cargo install octobit-cli`. See [its README](crates/octobit-cli/README.md).
 

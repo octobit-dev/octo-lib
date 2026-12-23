@@ -46,6 +46,14 @@ pub(crate) enum Edit {
         rect: Rect,
         bytes: Vec<u8>,
     },
+    /// Swaps `bytes` with the pixels of `runs`, rectangles one row high, in one image. The
+    /// bytes of each run follow those of the run before.
+    Runs {
+        layer: LayerId,
+        image: ImageId,
+        runs: Vec<Rect>,
+        bytes: Vec<u8>,
+    },
     /// Replaces an image with its pixels inside `area`, in the image's own coordinates, and
     /// moves every cel that shows it by the top left corner of `area`. Pixels outside the
     /// old image are empty; pixels outside `area` are dropped and must be empty.
@@ -142,6 +150,45 @@ impl Edit {
                     layer,
                     image,
                     rect,
+                    bytes,
+                }
+            }
+            Edit::Runs {
+                layer,
+                image,
+                runs,
+                mut bytes,
+            } => {
+                let Some(pixels) = m.pixels_mut(layer) else {
+                    return Edit::Nothing;
+                };
+                let mut bounds = Area::new(0, 0, 0, 0);
+                if let Some(target) = pixels.images.get_mut(&image) {
+                    let bpp = target.format().bytes_per_pixel();
+                    let mut rest = bytes.as_mut_slice();
+                    for &run in &runs {
+                        let len = run.width as usize * bpp;
+                        let Some((patch, tail)) = rest.split_at_mut_checked(len) else {
+                            break;
+                        };
+                        swap_rect(target, run, patch);
+                        bounds = bounds.union(Area::from_rect(run));
+                        rest = tail;
+                    }
+                }
+                for (frame, cel) in pixels.showing(image) {
+                    let shown = bounds
+                        .offset(i64::from(cel.x), i64::from(cel.y))
+                        .intersect(canvas);
+                    changes.push(match shown.to_rect() {
+                        Some(rect) => Change::Pixels { layer, frame, rect },
+                        None => Change::Cel { layer, frame },
+                    });
+                }
+                Edit::Runs {
+                    layer,
+                    image,
+                    runs,
                     bytes,
                 }
             }
@@ -442,6 +489,13 @@ pub(crate) struct History {
     redo: Vec<Vec<Edit>>,
     open: Vec<Edit>,
     depth: usize,
+    /// The length of `open` when each nested step began, innermost last. The outermost step
+    /// begins at 0 and is not listed.
+    starts: Vec<usize>,
+    /// The number of each open step, innermost last. Steps are numbered as they begin.
+    numbers: Vec<u64>,
+    /// How many steps have begun.
+    begun: u64,
     limit: usize,
     /// How often an open step was closed, so a [`Mark`] can tell that its step is gone.
     closed: u64,
@@ -461,6 +515,9 @@ impl Default for History {
             redo: Vec::new(),
             open: Vec::new(),
             depth: 0,
+            starts: Vec::new(),
+            numbers: Vec::new(),
+            begun: 0,
             limit: DEFAULT_LIMIT,
             closed: 0,
         }
@@ -470,7 +527,13 @@ impl Default for History {
 impl History {
     /// Starts a step, or a nested one inside an open step.
     pub(crate) fn begin(&mut self) {
+        if self.depth > 0 {
+            self.starts.push(self.open.len());
+        }
         self.depth = self.depth.saturating_add(1);
+        // 2^64 steps never begin, so numbers do not repeat.
+        self.begun = self.begun.wrapping_add(1);
+        self.numbers.push(self.begun);
     }
 
     /// Ends a step. When the outermost step ends, its edits become one undo step.
@@ -478,7 +541,11 @@ impl History {
         match self.depth {
             0 => {}
             1 => self.close(),
-            _ => self.depth -= 1,
+            _ => {
+                self.depth -= 1;
+                self.starts.pop();
+                self.numbers.pop();
+            }
         }
     }
 
@@ -487,12 +554,25 @@ impl History {
         self.depth
     }
 
+    /// Returns the number of the innermost open step, or `None` without an open step.
+    pub(crate) fn number(&self) -> Option<u64> {
+        self.numbers.last().copied()
+    }
+
     /// Returns the current position in the open step.
     pub(crate) fn mark(&self) -> Mark {
         Mark {
             closed: self.closed,
             len: self.open.len(),
         }
+    }
+
+    /// Returns where the innermost open step began, or `None` without an open step.
+    pub(crate) fn start(&self) -> Option<Mark> {
+        (self.depth > 0).then(|| Mark {
+            closed: self.closed,
+            len: self.starts.last().copied().unwrap_or(0),
+        })
     }
 
     /// Takes the edits recorded since `mark`, oldest first, or `None` if the step of `mark`
@@ -512,6 +592,8 @@ impl History {
     /// Ends every open step.
     pub(crate) fn close(&mut self) {
         self.depth = 0;
+        self.starts.clear();
+        self.numbers.clear();
         self.closed += 1;
         if self.open.is_empty() {
             return;
@@ -588,6 +670,8 @@ impl History {
         self.redo.clear();
         self.open.clear();
         self.depth = 0;
+        self.starts.clear();
+        self.numbers.clear();
         self.closed += 1;
     }
 

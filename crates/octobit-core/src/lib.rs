@@ -14,7 +14,8 @@
 //! [`polygon()`] give the outline or the filled area of a shape as [`Span`]s, one row at a
 //! time, and [`IndexedBuffer::fill_spans`] paints them. A [`Mask`] is a set of pixels: the usable pixels of a canvas that is not a full
 //! rectangle, built from a [`Shape`] or from the alpha channel of an image, or a selection,
-//! built from shapes or with a magic wand and combined with set operations.
+//! built from shapes or with a magic wand and combined with set operations. A [`Selection`]
+//! is a mask with an `i32` offset, so it can move past the canvas edge and back.
 //! [`Regions::find`] splits a canvas into connected areas of one palette index, each a
 //! [`Region`] with its size and bounding [`Rect`], and labels every pixel with its region.
 //!
@@ -80,6 +81,7 @@ pub mod png;
 mod rect;
 mod regions;
 mod rgba;
+mod select;
 mod selection;
 mod shapes;
 pub mod sheet;
@@ -88,7 +90,9 @@ mod template;
 mod trig;
 
 pub use color::{LinearRgb, Oklab, Rgba8};
-pub use document::{Cel, Change, Document, DocumentError, Flip, Layer, LayerId, LayerKind, Place};
+pub use document::{
+    Cel, Change, Document, DocumentError, Flip, Layer, LayerId, LayerKind, Place, StepToken,
+};
 pub use image::{Image, ImageId, PixelFormat};
 pub use indexed::{BufferError, IndexedBuffer, PixelChange};
 pub use line::{Line, line};
@@ -98,6 +102,7 @@ pub use palette::{MAX_COLORS, Palette, PaletteError};
 pub use rect::Rect;
 pub use regions::{Connectivity, Region, Regions};
 pub use rgba::RgbaBuffer;
+pub use select::Selection;
 pub use selection::MaskSpans;
 pub use shapes::{Ellipse, Polygon, Rectangle, Span, Style, ellipse, polygon, rectangle};
 pub use template::{Progress, Template};
