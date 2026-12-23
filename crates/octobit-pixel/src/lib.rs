@@ -5,6 +5,10 @@
 //! [`map_to_palette`] replaces every color with its nearest palette color in OKLab, optionally
 //! with [`Dither`]. Both give the same bits on every target, `wasm32` included.
 //!
+//! For print, [`upscale`] turns every pixel of an [`IndexedBuffer`](octobit_core::IndexedBuffer)
+//! into a block of whole pixels, and [`scale2x`] doubles it while it rounds off diagonal edges.
+//! Neither adds a palette index.
+//!
 //! ```
 //! use octobit_core::{Palette, Rgba8, RgbaBuffer};
 //! use octobit_pixel::{Dither, downscale, map_to_palette};
@@ -26,6 +30,7 @@
 mod downscale;
 mod linear;
 mod palette_map;
+mod upscale;
 
 use std::fmt;
 
@@ -33,6 +38,7 @@ use octobit_core::BufferError;
 
 pub use downscale::downscale;
 pub use palette_map::{Dither, map_to_palette};
+pub use upscale::{scale2x, upscale};
 
 /// Errors from the algorithms in this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +50,11 @@ pub enum PixelError {
         width: u32,
         /// Requested height.
         height: u32,
+    },
+    /// The upscaling factor is zero.
+    InvalidFactor {
+        /// Requested factor.
+        factor: u32,
     },
     /// The output buffer could not be created.
     Buffer(BufferError),
@@ -57,6 +68,10 @@ impl fmt::Display for PixelError {
                 "cannot downscale to {width}x{height}: \
                  the size must be at least 1x1 and at most the image size"
             ),
+            Self::InvalidFactor { factor } => write!(
+                f,
+                "cannot upscale by {factor}: the factor must be at least 1"
+            ),
             Self::Buffer(error) => write!(f, "cannot create the output: {error}"),
         }
     }
@@ -66,7 +81,7 @@ impl std::error::Error for PixelError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Buffer(error) => Some(error),
-            Self::InvalidSize { .. } => None,
+            Self::InvalidSize { .. } | Self::InvalidFactor { .. } => None,
         }
     }
 }

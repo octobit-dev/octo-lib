@@ -1,8 +1,8 @@
 //! Golden-image tests for `octobit-pixel`. Expected images are in `tests/golden/pixel/` at
 //! the workspace root; the `octobit-golden` crate explains how to update them.
 
-use octobit_core::{Palette, Rgba8, RgbaBuffer};
-use octobit_pixel::{Dither, downscale, map_to_palette};
+use octobit_core::{IndexedBuffer, Palette, Rgba8, RgbaBuffer};
+use octobit_pixel::{Dither, downscale, map_to_palette, scale2x, upscale};
 
 /// A 120x80 test card from integer arithmetic only: hue runs from left to right, white blends
 /// in at the top and black at the bottom, and the right 12 columns fade to transparent.
@@ -77,4 +77,54 @@ fn photo_to_template() {
             &palette,
         );
     }
+}
+
+/// A 16x16 sprite from integer arithmetic only: a red ball with a dark outline on a
+/// transparent background, crossed by a 1-pixel white diagonal line.
+fn sprite() -> IndexedBuffer {
+    let mut pixels = Vec::new();
+    for y in 0..16i32 {
+        for x in 0..16i32 {
+            // Squared distance from the center (7.5, 7.5), in half pixels.
+            let distance = (2 * x - 15).pow(2) + (2 * y - 15).pow(2);
+            let index = if x + y == 15 {
+                3
+            } else if distance <= 121 {
+                2
+            } else if distance <= 196 {
+                1
+            } else {
+                0
+            };
+            pixels.push(index);
+        }
+    }
+    IndexedBuffer::from_pixels(16, 16, pixels).unwrap()
+}
+
+/// Transparent, dark outline, red and white.
+fn sprite_palette() -> Palette {
+    Palette::new(vec![
+        Rgba8::TRANSPARENT,
+        Rgba8::opaque(0x1d, 0x2b, 0x53),
+        Rgba8::opaque(0xff, 0x00, 0x4d),
+        Rgba8::opaque(0xff, 0xf1, 0xe8),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn sprite_for_print() {
+    let input = sprite();
+    let palette = sprite_palette();
+    octobit_golden::check_indexed("pixel/sprite.png", &input, &palette);
+
+    let x4 = upscale(&input, 4).unwrap();
+    octobit_golden::check_indexed("pixel/sprite-x4.png", &x4, &palette);
+
+    let smooth = scale2x(&input).unwrap();
+    octobit_golden::check_indexed("pixel/sprite-scale2x.png", &smooth, &palette);
+
+    let twice = scale2x(&smooth).unwrap();
+    octobit_golden::check_indexed("pixel/sprite-scale2x-twice.png", &twice, &palette);
 }
