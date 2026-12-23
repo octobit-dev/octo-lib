@@ -268,6 +268,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | `line` computes every pixel directly as `round(i * d / n)` from the endpoint that is smaller by `(x, y)`, so `line(a, b)` is `line(b, a)` reversed | a premove line in Tessera must cover the same pixels whichever end the user starts from; no running error term means no overflow up to `u32::MAX` |
 | 2026-12-23 | A `Template` is clipped against the canvas and never fails on its position; `IndexedBuffer::diff_rect` rejects a rectangle outside the canvas with `OutOfBounds` | a template partly off the canvas is a normal case in a Place; changes for pixels that do not exist are a caller bug |
 | 2026-12-23 | A `Mask` stores one byte per pixel (0 or 1), not bits; the circle is inscribed in the square, and an odd leftover pixel goes to the right or the bottom; `from_alpha` uses the alpha threshold 128 of `octobit-pixel` | bytes are easy to read from Java and JavaScript and to expose as a view; a circle centered on the canvas instead of the square leaves stray pixels outside the square on canvases such as 4x3 |
+| 2026-12-23 | Palette files are read from `&str` and written to `String`, the caller does the I/O; `read` detects the format from the first line; the `.pal` writer fails on colors with alpha instead of dropping it, and `.gpl` gets an alpha column only when a color needs one | no file system access in the core, which also runs in a browser; a silent loss of alpha would change the palette, and RGB-only `.gpl` files stay readable by GIMP 2 |
 
 ## Links
 
