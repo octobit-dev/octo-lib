@@ -34,7 +34,7 @@ It holds colors with sRGB, linear RGB, OKLab and OKLCH conversions, palettes, in
 
 The `octo` command line tool lints PNG files with text, JSON, SARIF or GitHub Actions output, converts PNG, palette and `.octo` files, and exports upscaled images, sprite sheets and GIFs: `cargo install octobit-cli`. See [its README](crates/octobit-cli/README.md).
 
-For browsers and Node, the npm package `@octobit-dev/lib` holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines: `npm install @octobit-dev/lib`. See [its README](crates/octobit-wasm/npm/README.md).
+For browsers and Node, the npm package `@octobit-dev/lib` holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines, and in `@octobit-dev/lib/document` layered documents and `.octo` files: `npm install @octobit-dev/lib`. See [its README](crates/octobit-wasm/npm/README.md).
 
 For Python, the package `octobit` holds palettes and canvases as NumPy arrays, replay of pixel change streams, color regions, lint rules, masks and templates: `pip install octobit`. See [its README](crates/octobit-py/README.md).
 

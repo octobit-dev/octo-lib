@@ -20,6 +20,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit` on PyPI: `Document` with layers, frames, pixel writes and undo, and `read_octo` and `write_octo` for `.octo` files.
 - `octobit` on PyPI: every `OctoError` has a stable `code`, the same as in the npm package, and an integer outside int64 raises `OctoError` instead of `OverflowError`.
 - `octobit-core`: `RgbaBuffer::into_bytes` returns the pixels without a copy.
+- `@octobit-dev/lib/document`: layered documents with undo and `.octo` read and write, in a second WebAssembly module.
 
 ## [0.5.0] - 2026-12-23
 

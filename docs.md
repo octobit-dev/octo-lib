@@ -81,7 +81,7 @@ History lives in the engine, so undo behaves the same everywhere. Raster operati
 | `octobit-pixel` | image to pixel art (downscaling, palette generation with k-means in OKLab, palette mapping), dithering (Bayer, Floyd-Steinberg), outline, upscaling for print |
 | `octobit-lint` | quality rules that return findings and optional fixes, shown as an editor overlay or as the CLI's JSON, SARIF or workflow commands |
 | `octobit-editor` | facade for UI shells: commands, input events, change events, state queries |
-| `octobit-wasm` | own WebAssembly bindings with a thin JavaScript layer and TypeScript types, npm package `@octobit-dev/lib` |
+| `octobit-wasm` | own WebAssembly bindings with a thin JavaScript layer and TypeScript types, npm package `@octobit-dev/lib`: two modules, canvases in the main entry and documents in `@octobit-dev/lib/document` |
 | `octobit-py` | Python bindings (PyO3 + maturin), PyPI package `octobit`, returns NumPy arrays |
 | `octobit-cli` | the `octo` binary: lint with text, JSON, SARIF or GitHub Actions output, convert, export |
 
@@ -356,6 +356,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | During a stroke only the tool writes to the document; other edits wait for pointer up | a preview gives back pixels it read at pointer down, and the editor will queue remote edits |
 | 2026-12-23 | Every Python `OctoError` carries the npm error `code`, the older API included | scripts can tell errors apart without parsing messages, the same way in both languages |
 | 2026-12-23 | Python `Document.step()` ends the step when its block raises and keeps the edits made so far | matching npm's begin and end |
+| 2026-12-23 | Documents ship as a second module, `@octobit-dev/lib/document` (replaces the 2026-12-17 row) | the document entry is 205 KB gzipped against a 224 KB budget, and Tessera phones load only the canvas module |
 
 ## Links
 

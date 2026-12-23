@@ -604,7 +604,7 @@ test('package version matches the crates', () => {
 });
 
 test('package stays under 136 KB gzipped', () => {
-  const size = ['octobit.wasm', 'index.js'].reduce(
+  const size = ['octobit.wasm', 'index.js', 'internal.js'].reduce(
     (sum, name) => sum + gzipSync(readFileSync(new URL(name, npm)), { level: 9 }).length,
     0,
   );

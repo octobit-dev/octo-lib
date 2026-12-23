@@ -39,11 +39,26 @@ export type ErrorCode =
   | 'invalid-png'
   | 'invalid-palette'
   | 'invalid-palette-file'
+  | 'unknown-layer'
+  | 'not-pixel-layer'
+  | 'locked'
+  | 'frame-out-of-range'
+  | 'invalid-move'
+  | 'too-deep'
+  | 'last-frame'
+  | 'format-mismatch'
+  | 'no-transparent-index'
+  | 'invalid-octo'
+  | 'unsupported-octo'
+  | 'draft'
+  | 'limit'
   | 'unknown';
 
 /**
  * Every error from the engine. A failed call changes nothing. For `invalid-palette-file` the
  * message names the format and line, for example `HEX line 2 is not valid, expected a color line`.
+ * The codes from `unknown-layer` on come from `@octobit-dev/lib/document`, whose messages
+ * name the layer, frame or chunk.
  *
  * Arguments of the wrong form throw `RangeError` before the engine runs: a size, coordinate,
  * index or count, or a value in a list of them, that is not an integer from 0 to 2^32 - 1,
