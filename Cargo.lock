@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "flate2",
@@ -399,14 +399,14 @@ dependencies = [
 
 [[package]]
 name = "octobit-golden"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "octobit-core",
 ]
 
 [[package]]
 name = "octobit-lint"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "octobit-core",
  "octobit-golden",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-pixel"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "octobit-core",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-py"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "numpy",
  "octobit-core",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-wasm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "octobit-core",
  "octobit-pixel",
