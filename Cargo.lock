@@ -388,10 +388,13 @@ name = "octobit-core"
 version = "0.3.0"
 dependencies = [
  "criterion",
+ "flate2",
  "gif",
  "octobit-golden",
  "png",
  "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

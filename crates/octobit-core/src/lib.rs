@@ -1,4 +1,4 @@
-//! Core types of octo-lib: colors, palettes and pixel buffers.
+//! Core types of octo-lib: colors, palettes, pixel buffers and documents.
 //!
 //! [`Rgba8`] is an 8-bit sRGB color. It converts to [`LinearRgb`] for mixing and to [`Oklab`]
 //! for comparing colors the way people see them, with the same bits on every target.
@@ -22,7 +22,8 @@
 //! and JASC `.pal`.
 //!
 //! A [`Document`] is what an editor works on: a canvas with frames and a tree of pixel layers
-//! and groups. It composites any rectangle of a frame and keeps undo history.
+//! and groups. It composites any rectangle of a frame and keeps undo history. The `octo`
+//! module, on by default, reads and writes OctoBit Studio's `.octo` files.
 //!
 //! ```
 //! use octobit_core::{IndexedBuffer, Palette, PixelChange, Rgba8};
@@ -58,6 +59,8 @@ mod history;
 mod indexed;
 mod line;
 mod mask;
+#[cfg(feature = "octo")]
+pub mod octo;
 mod palette;
 pub mod palette_file;
 #[cfg(feature = "png")]
