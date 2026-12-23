@@ -17,6 +17,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-pixel`: `upscale` turns every pixel into an n x n block and `scale2x` doubles an indexed image with Scale2x (EPX), both without new palette indices, for print export.
 - `octobit-lint`, a new crate with the first lint rules: orphan pixels and off-palette colors, as findings with positions and stable rule ids.
 - `@octobit-dev/lib`: `mask` and `maskFromAlpha` for canvas shapes, `readPalette`, `writeHex`, `writeGpl` and `writePal` for palette files, `canvas.progress` and `canvas.damage` for templates, and `line` for the pixels of a line. Palette file errors have the code `invalid-palette-file` and the engine's message.
+- `octobit-core`: `Document`, a canvas with frames and a tree of pixel layers and groups: add, remove, move, rename, visibility, lock, opacity, merge, group, flip and canvas resize. `composite` blends any rectangle of a frame with integer source-over, layer and group opacity and clipped children, as OctoBit Studio shows them. Every change can be undone and redone, strokes group into one step, and each change reports what to redraw.
 
 ## [0.3.0] - 2026-12-16
 
