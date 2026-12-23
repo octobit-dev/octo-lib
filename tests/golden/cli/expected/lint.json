@@ -1,0 +1,100 @@
+{
+  "files": [
+    {
+      "path": "close.hex",
+      "findings": [
+        {
+          "rule": "near-duplicate-color",
+          "index": 1,
+          "other": 2,
+          "message": "palette colors 1 (#1d2b53) and 2 (#1e2b53) look almost the same"
+        }
+      ]
+    },
+    {
+      "path": "lint/more/clean.png",
+      "findings": []
+    },
+    {
+      "path": "lint/rgba.png",
+      "findings": [
+        {
+          "rule": "off-palette",
+          "x": 2,
+          "y": 2,
+          "message": "color #ff004da0 is not in the palette"
+        },
+        {
+          "rule": "orphan-pixel",
+          "x": 2,
+          "y": 2,
+          "message": "no neighbour has the same color"
+        },
+        {
+          "rule": "semi-transparent-pixel",
+          "x": 2,
+          "y": 2,
+          "message": "alpha 160 is neither 0 nor 255"
+        },
+        {
+          "rule": "off-palette",
+          "x": 3,
+          "y": 3,
+          "message": "color #fe014d is not in the palette"
+        },
+        {
+          "rule": "orphan-pixel",
+          "x": 3,
+          "y": 3,
+          "message": "no neighbour has the same color"
+        },
+        {
+          "rule": "orphan-pixel",
+          "x": 5,
+          "y": 5,
+          "message": "no neighbour has the same color"
+        }
+      ]
+    },
+    {
+      "path": "lint/sprite.png",
+      "findings": [
+        {
+          "rule": "off-palette",
+          "x": 3,
+          "y": 3,
+          "message": "color #2aadff is not in the palette"
+        },
+        {
+          "rule": "orphan-pixel",
+          "x": 3,
+          "y": 3,
+          "message": "no neighbour has the same color"
+        },
+        {
+          "rule": "double-pixel",
+          "x": 6,
+          "y": 5,
+          "message": "corner pixel makes the line 2 pixels thick"
+        },
+        {
+          "rule": "orphan-pixel",
+          "x": 0,
+          "y": 7,
+          "message": "no neighbour has the same color"
+        },
+        {
+          "rule": "near-duplicate-color",
+          "index": 2,
+          "other": 3,
+          "message": "palette colors 2 (#29adff) and 3 (#2aadff) look almost the same"
+        },
+        {
+          "rule": "unused-color",
+          "index": 4,
+          "message": "palette color 4 (#ff004d) is not used"
+        }
+      ]
+    }
+  ]
+}

@@ -79,13 +79,13 @@ History lives in the engine, so undo behaves the same everywhere. Raster operati
 | `octobit-core` | document model, pixel buffers, palettes, color spaces (sRGB, linear RGB, OKLab, OKLCH), selections, compositing, history, snapshots and diffs, file formats |
 | `octobit-tools` | drawing tools as state machines: pencil with pixel-perfect mode, eraser, line, rectangle, ellipse, flood fill, selections, transforms |
 | `octobit-pixel` | image to pixel art (downscaling, palette generation with k-means in OKLab, palette mapping), dithering (Bayer, Floyd-Steinberg), outline, upscaling for print |
-| `octobit-lint` | quality rules that return findings and optional fixes; output as an editor overlay, JSON or SARIF |
+| `octobit-lint` | quality rules that return findings and optional fixes, shown as an editor overlay or as the CLI's JSON, SARIF or workflow commands |
 | `octobit-editor` | facade for UI shells: commands, input events, change events, state queries |
 | `octobit-wasm` | own WebAssembly bindings with a thin JavaScript layer and TypeScript types, npm package `@octobit-dev/lib` |
 | `octobit-py` | Python bindings (PyO3 + maturin), PyPI package `octobit`, returns NumPy arrays |
-| `octobit-cli` | the `octo` binary: lint, convert, export |
+| `octobit-cli` | the `octo` binary: lint with text, JSON, SARIF or GitHub Actions output, convert, export |
 
-Linter rules come in three tiers. Simple rules fix automatically: orphan pixels, doubles on outlines, off-palette colors, unused and near-duplicate colors, stray semi-transparent pixels. Medium rules fix sometimes: irregular jaggies, tile seams. Hard rules only advise: banding, pillow shading. SARIF output shows up as annotations directly in GitHub pull requests.
+Linter rules come in three tiers. Simple rules fix automatically: orphan pixels, doubles on outlines, off-palette colors, unused and near-duplicate colors, stray semi-transparent pixels. Medium rules fix sometimes: irregular jaggies, tile seams. Hard rules only advise: banding, pillow shading. SARIF output shows up as code scanning alerts in the pull request check and in the Security tab; on private repositories code scanning needs GitHub Advanced Security. `--format github` prints workflow commands, which GitHub shows as annotations without code scanning.
 
 Files: the new `.octo` format, version 2, specified in [spec/octo.md](spec/octo.md); legacy version 1 from the TypeScript Studio stays readable and writable; `.aseprite` import through an existing crate; export to PNG (including indexed PNG), GIF and sprite sheets with JSON metadata; palettes in Lospec, `.gpl`, `.hex` and `.pal` formats.
 
@@ -121,7 +121,7 @@ The same engine serves two kinds of consumers: OctoBit products, which use the w
 | --- | --- | --- | --- |
 | OctoBit Studio, web | octobit.studio | the whole editor, linter, image import | `@octobit-dev/lib` |
 | OctoBit Studio, desktop | later | the same, plus native files | crates |
-| `octo` CLI and GitHub Action | this repository | lint with SARIF annotations in pull requests, batch conversion, export | binary |
+| `octo` CLI and GitHub Action | this repository | lint in CI with SARIF for code scanning or workflow annotations, batch conversion, export | binary |
 | Tessera | [gdg-pw/tessera](https://github.com/gdg-pw/tessera) | see the next section | npm, crates, PyPI |
 | Future projects | not started | palette variants and lint in CI for games, pixel maps, event graphics | crates or npm |
 
@@ -340,6 +340,12 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | Unknown ancillary chunks that are safe to copy stay in `Info` and are written back; unsafe ones are dropped | spec 3.5; the library cannot tell whether an edit broke what an unsafe chunk refers to |
 | 2026-12-23 | CI fuzzes `octo::read` with cargo-fuzz; `libfuzzer-sys` alone may use NCSA | spec section 8 asks for it; NCSA is permissive, and the fuzz crate is never published |
 | 2026-12-23 | A release follows each part of a milestone, with the planned versions 0.5 to 1.0 in Versioning | Unreleased had grown to 43 lines with two breaking changes; smaller releases are easier to adopt and check |
+| 2026-12-23 | `octo` parses arguments with clap and its derive macros, without color output | it is the most used parser, MIT OR Apache-2.0, and gives help, suggestions and `--version` for little code |
+| 2026-12-23 | `octo` exits with 0 when done and clean, 1 on lint findings, 2 on usage or file errors; every error is one line `octo: <path>: <reason>`, plus clap's tip line for a usage error | CI can tell findings from a broken run, as with ESLint |
+| 2026-12-23 | Lint JSON and SARIF are written by `octobit-cli`, not `octobit-lint` | they describe a run over files, with paths and a tool version; the lint crate stays free of I/O and `serde`, so the npm package does not grow |
+| 2026-12-23 | `octo lint --format github` prints workflow commands next to SARIF | annotations without code scanning, which private repositories get only with GitHub Advanced Security |
+| 2026-12-23 | `octo` reads `.octo` version 2 only with `--allow-draft` and writes only version 2 | spec 11: release readers open drafts only on request; new files should not be version 1 |
+| 2026-12-23 | `octo lint --format sarif` and `json` print a document even when an error stops the run | a CI upload step fails on an empty file |
 
 ## Links
 

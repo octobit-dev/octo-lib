@@ -1,0 +1,426 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "octo",
+          "version": "VERSION",
+          "informationUri": "https://github.com/octobit-dev/octo-lib",
+          "rules": [
+            {
+              "id": "orphan-pixel",
+              "shortDescription": {
+                "text": "Orphan pixel"
+              },
+              "fullDescription": {
+                "text": "A pixel with no neighbour of its own color among its 8 neighbours."
+              },
+              "help": {
+                "text": "A lone pixel reads as noise. Give it the color of a neighbour or remove it. `octo lint --fix` gives it the most common color among its neighbours."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "double-pixel",
+              "shortDescription": {
+                "text": "Double pixel"
+              },
+              "fullDescription": {
+                "text": "The corner pixel of an L that makes a 1-pixel line look 2 pixels thick."
+              },
+              "help": {
+                "text": "Remove the corner pixel so the line steps diagonally. `octo lint --fix` gives it the most common color among its neighbours of other colors."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "off-palette",
+              "shortDescription": {
+                "text": "Off-palette color"
+              },
+              "fullDescription": {
+                "text": "A pixel whose color is not in the project palette."
+              },
+              "help": {
+                "text": "Use a palette color. `octo lint --fix` picks the nearest palette color in OKLab."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "semi-transparent-pixel",
+              "shortDescription": {
+                "text": "Semi-transparent pixel"
+              },
+              "fullDescription": {
+                "text": "A pixel whose alpha is neither 0 nor 255."
+              },
+              "help": {
+                "text": "Make the pixel fully opaque or fully transparent. `octo lint --fix` sets alpha 128 and above to 255 and lower alpha to 0."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "unused-color",
+              "shortDescription": {
+                "text": "Unused color"
+              },
+              "fullDescription": {
+                "text": "A color of the image's palette that no pixel uses."
+              },
+              "help": {
+                "text": "Remove the color from the palette. `octo lint --fix` removes it and renumbers the colors after it."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "near-duplicate-color",
+              "shortDescription": {
+                "text": "Near-duplicate colors"
+              },
+              "fullDescription": {
+                "text": "Two palette colors that look almost the same."
+              },
+              "help": {
+                "text": "Merge the two colors. `octo lint --fix` keeps the lower index for an image's own palette."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            }
+          ]
+        }
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "results": [
+        {
+          "ruleId": "off-palette",
+          "ruleIndex": 2,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (2, 2): color #ff004da0 is not in the palette."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/rgba.png"
+                },
+                "region": {
+                  "startLine": 3,
+                  "startColumn": 3,
+                  "endLine": 3,
+                  "endColumn": 4
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "0c5f24371a956890:1"
+          }
+        },
+        {
+          "ruleId": "orphan-pixel",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (2, 2): no neighbour has the same color."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/rgba.png"
+                },
+                "region": {
+                  "startLine": 3,
+                  "startColumn": 3,
+                  "endLine": 3,
+                  "endColumn": 4
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "080146070d8b0f56:1"
+          }
+        },
+        {
+          "ruleId": "semi-transparent-pixel",
+          "ruleIndex": 3,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (2, 2): alpha 160 is neither 0 nor 255."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/rgba.png"
+                },
+                "region": {
+                  "startLine": 3,
+                  "startColumn": 3,
+                  "endLine": 3,
+                  "endColumn": 4
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "3d45f39ed02b3b61:1"
+          }
+        },
+        {
+          "ruleId": "off-palette",
+          "ruleIndex": 2,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (3, 3): color #fe014d is not in the palette."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/rgba.png"
+                },
+                "region": {
+                  "startLine": 4,
+                  "startColumn": 4,
+                  "endLine": 4,
+                  "endColumn": 5
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "15085e371f7cf8c8:1"
+          }
+        },
+        {
+          "ruleId": "orphan-pixel",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (3, 3): no neighbour has the same color."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/rgba.png"
+                },
+                "region": {
+                  "startLine": 4,
+                  "startColumn": 4,
+                  "endLine": 4,
+                  "endColumn": 5
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "0fd1800711baaece:1"
+          }
+        },
+        {
+          "ruleId": "orphan-pixel",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (5, 5): no neighbour has the same color."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/rgba.png"
+                },
+                "region": {
+                  "startLine": 6,
+                  "startColumn": 6,
+                  "endLine": 6,
+                  "endColumn": 7
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "43c9fc072f29f97e:1"
+          }
+        },
+        {
+          "ruleId": "off-palette",
+          "ruleIndex": 2,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (3, 3): color #2aadff is not in the palette."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/sprite.png"
+                },
+                "region": {
+                  "startLine": 4,
+                  "startColumn": 4,
+                  "endLine": 4,
+                  "endColumn": 5
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "15085e371f7cf8c8:1"
+          }
+        },
+        {
+          "ruleId": "orphan-pixel",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (3, 3): no neighbour has the same color."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/sprite.png"
+                },
+                "region": {
+                  "startLine": 4,
+                  "startColumn": 4,
+                  "endLine": 4,
+                  "endColumn": 5
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "0fd1800711baaece:1"
+          }
+        },
+        {
+          "ruleId": "double-pixel",
+          "ruleIndex": 1,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (6, 5): corner pixel makes the line 2 pixels thick."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/sprite.png"
+                },
+                "region": {
+                  "startLine": 6,
+                  "startColumn": 7,
+                  "endLine": 6,
+                  "endColumn": 8
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "1b5222cdf170fbac:1"
+          }
+        },
+        {
+          "ruleId": "orphan-pixel",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "Pixel (0, 7): no neighbour has the same color."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/sprite.png"
+                },
+                "region": {
+                  "startLine": 8,
+                  "startColumn": 1,
+                  "endLine": 8,
+                  "endColumn": 2
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "187a9d0716a20dbf:1"
+          }
+        },
+        {
+          "ruleId": "near-duplicate-color",
+          "ruleIndex": 5,
+          "level": "warning",
+          "message": {
+            "text": "Palette colors 2 (#29adff) and 3 (#2aadff) look almost the same."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/sprite.png"
+                },
+                "region": {
+                  "startLine": 1,
+                  "startColumn": 1,
+                  "endLine": 1,
+                  "endColumn": 2
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "1704972c1075c64e:1"
+          }
+        },
+        {
+          "ruleId": "unused-color",
+          "ruleIndex": 4,
+          "level": "warning",
+          "message": {
+            "text": "Palette color 4 (#ff004d) is not used."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lint/sprite.png"
+                },
+                "region": {
+                  "startLine": 1,
+                  "startColumn": 1,
+                  "endLine": 1,
+                  "endColumn": 2
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "bd6d76ca89ff0621:1"
+          }
+        }
+      ]
+    }
+  ]
+}

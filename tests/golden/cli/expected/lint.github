@@ -1,0 +1,13 @@
+::warning file=close.hex,title=near-duplicate-color::Palette colors 1 (#1d2b53) and 2 (#1e2b53) look almost the same
+::warning file=lint/rgba.png,line=3,col=3,title=off-palette::Pixel (2, 2): color #ff004da0 is not in the palette
+::warning file=lint/rgba.png,line=3,col=3,title=orphan-pixel::Pixel (2, 2): no neighbour has the same color
+::warning file=lint/rgba.png,line=3,col=3,title=semi-transparent-pixel::Pixel (2, 2): alpha 160 is neither 0 nor 255
+::warning file=lint/rgba.png,line=4,col=4,title=off-palette::Pixel (3, 3): color #fe014d is not in the palette
+::warning file=lint/rgba.png,line=4,col=4,title=orphan-pixel::Pixel (3, 3): no neighbour has the same color
+::warning file=lint/rgba.png,line=6,col=6,title=orphan-pixel::Pixel (5, 5): no neighbour has the same color
+::warning file=lint/sprite.png,line=4,col=4,title=off-palette::Pixel (3, 3): color #2aadff is not in the palette
+::warning file=lint/sprite.png,line=4,col=4,title=orphan-pixel::Pixel (3, 3): no neighbour has the same color
+::warning file=lint/sprite.png,line=6,col=7,title=double-pixel::Pixel (6, 5): corner pixel makes the line 2 pixels thick
+::warning file=lint/sprite.png,line=8,col=1,title=orphan-pixel::Pixel (0, 7): no neighbour has the same color
+::warning file=lint/sprite.png,title=near-duplicate-color::Palette colors 2 (#29adff) and 3 (#2aadff) look almost the same
+::warning file=lint/sprite.png,title=unused-color::Palette color 4 (#ff004d) is not used

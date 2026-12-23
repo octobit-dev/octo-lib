@@ -1,0 +1,9 @@
+lint/rgba.png:3:3: orphan-pixel pixel (2, 2): no neighbour has the same color
+lint/rgba.png:3:3: semi-transparent-pixel pixel (2, 2): alpha 160 is neither 0 nor 255
+lint/rgba.png:4:4: orphan-pixel pixel (3, 3): no neighbour has the same color
+lint/rgba.png:6:6: orphan-pixel pixel (5, 5): no neighbour has the same color
+lint/sprite.png:4:4: orphan-pixel pixel (3, 3): no neighbour has the same color
+lint/sprite.png:6:7: double-pixel pixel (6, 5): corner pixel makes the line 2 pixels thick
+lint/sprite.png:8:1: orphan-pixel pixel (0, 7): no neighbour has the same color
+lint/sprite.png: near-duplicate-color palette colors 2 (#29adff) and 3 (#2aadff) look almost the same
+lint/sprite.png: unused-color palette color 4 (#ff004d) is not used
