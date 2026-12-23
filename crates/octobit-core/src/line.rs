@@ -8,19 +8,23 @@ use std::iter::FusedIterator;
 /// line. A tie goes to the pixel nearer to the endpoint that comes first by `(x, y)`, so
 /// `line(a, b)` and `line(b, a)` give the same pixels in reverse order.
 ///
-/// The iterator does not allocate. It uses integer arithmetic only and gives the same pixels
-/// on every target, for any coordinates up to `u32::MAX`.
+/// Points may be negative, for a line that starts or ends off the canvas. The iterator does
+/// not allocate. It uses integer arithmetic only and gives the same pixels on every target,
+/// for any `i32` points.
 ///
 /// ```
 /// use octobit_core::line;
 ///
-/// let pixels: Vec<(u32, u32)> = line((0, 0), (4, 2)).collect();
+/// let pixels: Vec<(i32, i32)> = line((0, 0), (4, 2)).collect();
 /// assert_eq!(pixels, [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2)]);
 ///
-/// let back: Vec<(u32, u32)> = line((4, 2), (0, 0)).collect();
+/// let back: Vec<(i32, i32)> = line((4, 2), (0, 0)).collect();
 /// assert_eq!(back, [(4, 2), (3, 1), (2, 1), (1, 0), (0, 0)]);
+///
+/// let off_canvas: Vec<(i32, i32)> = line((-2, 1), (1, 1)).collect();
+/// assert_eq!(off_canvas, [(-2, 1), (-1, 1), (0, 1), (1, 1)]);
 /// ```
-pub fn line(from: (u32, u32), to: (u32, u32)) -> Line {
+pub fn line(from: (i32, i32), to: (i32, i32)) -> Line {
     let reversed = to < from;
     let (start, end) = if reversed { (to, from) } else { (from, to) };
     let dx = u64::from(start.0.abs_diff(end.0));
@@ -39,9 +43,9 @@ pub fn line(from: (u32, u32), to: (u32, u32)) -> Line {
 #[derive(Debug, Clone)]
 pub struct Line {
     /// The endpoint that comes first by `(x, y)`. Pixels are chosen walking from here.
-    start: (u32, u32),
+    start: (i32, i32),
     /// The other endpoint.
-    end: (u32, u32),
+    end: (i32, i32),
     /// Steps along the longer axis: the number of pixels minus one.
     steps: u64,
     /// Whether pixels are given from `end` to `start`.
@@ -54,7 +58,7 @@ pub struct Line {
 
 impl Line {
     /// Returns pixel `i` counted from `start`, for `i <= steps`.
-    fn pixel(&self, i: u64) -> (u32, u32) {
+    fn pixel(&self, i: u64) -> (i32, i32) {
         (
             coordinate(self.start.0, self.end.0, i, self.steps),
             coordinate(self.start.1, self.end.1, i, self.steps),
@@ -66,32 +70,69 @@ impl Line {
 ///
 /// The offset from `start` is `i * d / steps` rounded to the nearest integer, with ties
 /// rounded down, towards `start`. `d <= steps` and `i <= steps`, so the offset is at most `d`
-/// and stays between `start` and `end`.
-fn coordinate(start: u32, end: u32, i: u64, steps: u64) -> u32 {
+/// and the coordinate stays between `start` and `end`.
+fn coordinate(start: i32, end: i32, i: u64, steps: u64) -> i32 {
     let d = u64::from(start.abs_diff(end));
-    // i and d are at most u32::MAX, so i * d fits in 64 bits, and 2 * r < 2 * steps does too.
+    // i and d are below 2^32, so i * d fits in 64 bits, and 2 * r < 2 * steps does too.
     // 64-bit division is one instruction on wasm32; 128-bit division is a library call.
     let product = i * d;
     let offset = match (product.checked_div(steps), product.checked_rem(steps)) {
-        (Some(q), Some(r)) => {
-            let rounded = q + u64::from(2 * r > steps);
-            // rounded <= d <= u32::MAX, so this never saturates.
-            u32::try_from(rounded).unwrap_or(u32::MAX)
-        }
+        (Some(q), Some(r)) => q + u64::from(2 * r > steps),
         // A single point: zero steps, zero offset.
         _ => 0,
     };
-    if end >= start {
-        start + offset
+    let at = if end >= start {
+        i64::from(start).saturating_add_unsigned(offset)
     } else {
-        start - offset
+        i64::from(start).saturating_sub_unsigned(offset)
+    };
+    // The offset is at most d, so `at` lies between start and end.
+    i32::try_from(at).unwrap_or(end)
+}
+
+/// Returns the leftmost and rightmost column of the pixels of `line(a, b)` in row `y`, or
+/// `None` if the line has no pixel in that row. The pixels of a line in one row are always
+/// next to each other.
+pub(crate) fn row_run(a: (i32, i32), b: (i32, i32), y: i32) -> Option<(i32, i32)> {
+    let (start, end) = if b < a { (b, a) } else { (a, b) };
+    if y < start.1.min(end.1) || y > start.1.max(end.1) {
+        return None;
     }
+    // `start` comes first by x, so the line runs to the right or straight down.
+    let dx = u64::from(start.0.abs_diff(end.0));
+    let dy = u64::from(start.1.abs_diff(end.1));
+    let k = u64::from(start.1.abs_diff(y));
+    if dy == 0 {
+        return Some((start.0, end.0));
+    }
+    if dy >= dx {
+        // One pixel per row: pixel k counted from `start`.
+        let x = coordinate(start.0, end.0, k, dy);
+        return Some((x, x));
+    }
+    // One pixel per column, pixel i in column start.0 + i. Its row offset is i * dy / dx
+    // rounded with ties down, which is k exactly when (2k - 1) * dx < 2 * i * dy <=
+    // (2k + 1) * dx. dx, dy and k are below 2^32, so the products are below 2^66 and need
+    // u128.
+    let (dx, dy, k) = (u128::from(dx), u128::from(dy), u128::from(k));
+    let first = if k == 0 {
+        0
+    } else {
+        (2 * k - 1) * dx / (2 * dy) + 1
+    };
+    let last = ((2 * k + 1) * dx / (2 * dy)).min(dx);
+    // first <= last <= dx, and start.0 + dx = end.0, so both columns fit in i32.
+    let column = |offset: u128| {
+        let offset = u64::try_from(offset).unwrap_or(0);
+        i32::try_from(i64::from(start.0).saturating_add_unsigned(offset)).unwrap_or(end.0)
+    };
+    Some((column(first), column(last)))
 }
 
 impl Iterator for Line {
-    type Item = (u32, u32);
+    type Item = (i32, i32);
 
-    fn next(&mut self) -> Option<(u32, u32)> {
+    fn next(&mut self) -> Option<(i32, i32)> {
         if self.front >= self.back {
             return None;
         }
@@ -110,7 +151,7 @@ impl Iterator for Line {
         }
     }
 
-    fn nth(&mut self, n: usize) -> Option<(u32, u32)> {
+    fn nth(&mut self, n: usize) -> Option<(i32, i32)> {
         let left = self.back - self.front;
         match u64::try_from(n) {
             Ok(n) if n < left => {
@@ -135,7 +176,7 @@ mod tests {
 
     use super::*;
 
-    fn points(from: (u32, u32), to: (u32, u32)) -> Vec<(u32, u32)> {
+    fn points(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
         line(from, to).collect()
     }
 
@@ -206,18 +247,48 @@ mod tests {
     }
 
     #[test]
+    fn negative_points() {
+        assert_eq!(
+            points((-3, -1), (0, 0)),
+            [(-3, -1), (-2, -1), (-1, 0), (0, 0)]
+        );
+        assert_eq!(points((1, -2), (-1, 2)), {
+            let mut back = points((-1, 2), (1, -2));
+            back.reverse();
+            back
+        });
+    }
+
+    #[test]
     fn extreme_coordinates_do_not_overflow() {
-        let max = u32::MAX;
-        let mut long = line((0, 0), (max, max - 1));
-        assert_eq!(long.next(), Some((0, 0)));
-        assert_eq!(long.size_hint(), (max as usize, Some(max as usize)));
-        assert_eq!(long.nth(max as usize - 1), Some((max, max - 1)));
+        let (min, max) = (i32::MIN, i32::MAX);
+        let mut long = line((min, min), (max, max - 1));
+        assert_eq!(long.next(), Some((min, min)));
+        let left = u32::MAX as usize;
+        assert_eq!(long.size_hint(), (left, Some(left)));
+        assert_eq!(long.nth(left - 1), Some((max, max - 1)));
         assert_eq!(long.next(), None);
         assert_eq!(points((max, 0), (max, 2)), [(max, 0), (max, 1), (max, 2)]);
+        assert_eq!(
+            points((min, min), (min + 1, min)),
+            [(min, min), (min + 1, min)]
+        );
         assert_eq!(
             points((max, max), (max - 1, max)),
             [(max, max), (max - 1, max)]
         );
+    }
+
+    #[test]
+    fn row_run_at_extreme_coordinates() {
+        let (min, max) = (i32::MIN, i32::MAX);
+        assert_eq!(row_run((min, 0), (max, 1), 0), Some((min, -1)));
+        assert_eq!(row_run((min, 0), (max, 1), 1), Some((0, max)));
+        assert_eq!(row_run((max, max), (min, max - 1), max), Some((0, max)));
+        assert_eq!(row_run((min, min), (max, max), max), Some((max, max)));
+        assert_eq!(row_run((min, min), (max, max), min), Some((min, min)));
+        assert_eq!(row_run((5, 5), (9, 5), 6), None);
+        assert_eq!(row_run((5, -5), (9, -5), -5), Some((5, 9)));
     }
 
     #[test]
@@ -229,11 +300,8 @@ mod tests {
         assert_eq!(pixels.next(), None);
     }
 
-    fn point() -> impl Strategy<Value = (u32, u32)> {
-        prop_oneof![
-            (0u32..40, 0u32..40),
-            (any::<u32>(), any::<u32>()).prop_map(|(x, y)| (x % 200, y % 200)),
-        ]
+    fn point() -> impl Strategy<Value = (i32, i32)> {
+        prop_oneof![(-20i32..20, -20i32..20), (-100i32..100, -100i32..100)]
     }
 
     proptest! {
@@ -291,13 +359,27 @@ mod tests {
         }
 
         #[test]
+        fn row_run_matches_the_pixels_in_each_row(a in point(), b in point()) {
+            let pixels = points(a, b);
+            for y in a.1.min(b.1) - 1..=a.1.max(b.1) + 1 {
+                let xs: Vec<i32> = pixels.iter().filter(|p| p.1 == y).map(|p| p.0).collect();
+                let expected = xs.iter().min().zip(xs.iter().max()).map(|(&l, &r)| (l, r));
+                prop_assert_eq!(row_run(a, b, y), expected);
+                if let Some((l, r)) = expected {
+                    prop_assert_eq!(xs.len() as i32, r - l + 1);
+                }
+            }
+        }
+
+        #[test]
         fn is_the_same_shifted_far_away(a in point(), b in point()) {
-            // Shifting both endpoints near u32::MAX gives the same shape.
-            let shift = u32::MAX - 200;
-            let far: Vec<_> = line((a.0 + shift, a.1 + shift), (b.0 + shift, b.1 + shift))
-                .map(|(x, y)| (x - shift, y - shift))
-                .collect();
-            prop_assert_eq!(far, points(a, b));
+            // Shifting both endpoints near either end of i32 gives the same shape.
+            for shift in [i32::MAX - 100, i32::MIN + 100] {
+                let far: Vec<_> = line((a.0 + shift, a.1 + shift), (b.0 + shift, b.1 + shift))
+                    .map(|(x, y)| (x - shift, y - shift))
+                    .collect();
+                prop_assert_eq!(far, points(a, b));
+            }
         }
     }
 }

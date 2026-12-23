@@ -44,10 +44,14 @@ const circle = mask(64, 64, 'circle');
 const colors = readPalette(await file.text());
 const gpl = writeGpl(colors, 'My palette');
 
-// A premove from (0, 0) to (5, 2) as a batch in palette index 1.
-const pixels = line(0, 0, 5, 2);
+// A premove from (-2, 0) to (5, 2) as a batch in palette index 1. line returns an
+// Int32Array, because points may be negative; apply takes only pixels on the canvas.
+const pixels = line(-2, 0, 5, 2);
 const batch = [];
-for (let i = 0; i < pixels.length; i += 2) batch.push(pixels[i], pixels[i + 1], 1);
+for (let i = 0; i < pixels.length; i += 2) {
+  const [x, y] = [pixels[i], pixels[i + 1]];
+  if (x >= 0 && y >= 0 && x < canvas.width && y < canvas.height) batch.push(x, y, 1);
+}
 canvas.apply(batch);
 ```
 

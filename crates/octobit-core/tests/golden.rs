@@ -5,7 +5,7 @@
 use octobit_core::gif::AnimationEncoder;
 use octobit_core::{
     Connectivity, Document, IndexedBuffer, LayerId, Mask, Palette, Place, Rect, Regions, Rgba8,
-    Shape, Template, line,
+    RgbaBuffer, Shape, Span, Style, Template, ellipse, line, polygon, rectangle,
 };
 
 #[cfg(feature = "gif")]
@@ -105,7 +105,7 @@ fn timelapse_frames_as_viewers_show_them() {
 #[test]
 fn lines_from_the_center_to_the_border() {
     const SIZE: u32 = 33;
-    let last = SIZE - 1;
+    let last = 32;
     let mut border = Vec::new();
     border.extend((0..last).map(|x| (x, 0)));
     border.extend((0..last).map(|y| (last, y)));
@@ -116,6 +116,7 @@ fn lines_from_the_center_to_the_border() {
     for (n, &end) in border.iter().step_by(4).enumerate() {
         let index = 1 + (n % 3) as u8;
         for (x, y) in line((16, 16), end) {
+            let (x, y) = (u32::try_from(x).unwrap(), u32::try_from(y).unwrap());
             canvas.set(x, y, index).unwrap();
         }
     }
@@ -374,4 +375,265 @@ fn composite_of_layers_with_opacity_groups_and_clipping() {
         }
     }
     assert_ne!(composite.get(0, 0), Some(Rgba8::opaque(255, 0, 255)));
+}
+
+/// Colors for shape sheets: background, outline, fill, and the shape's bounding rectangle.
+fn shape_palette() -> Palette {
+    Palette::new(vec![
+        Rgba8::opaque(29, 43, 83),
+        Rgba8::opaque(255, 241, 232),
+        Rgba8::opaque(255, 0, 77),
+        Rgba8::opaque(95, 87, 79),
+    ])
+    .unwrap()
+}
+
+/// Sets every pixel of `spans` to `index`.
+fn paint_spans(buffer: &mut IndexedBuffer, spans: impl IntoIterator<Item = Span>, index: u8) {
+    buffer.fill_spans(spans, index, None).unwrap();
+}
+
+/// The corners of `rect`, as a drag from its top left to its bottom right pixel gives them.
+fn corners(rect: Rect) -> ((i32, i32), (i32, i32)) {
+    let (x, y) = (
+        i32::try_from(rect.x).unwrap(),
+        i32::try_from(rect.y).unwrap(),
+    );
+    let (w, h) = (
+        i32::try_from(rect.width).unwrap(),
+        i32::try_from(rect.height).unwrap(),
+    );
+    ((x, y), (x + w - 1, y + h - 1))
+}
+
+/// Draws the ellipse in `rect` on its gray bounding rectangle: the fill in red under the
+/// outline in light.
+fn paint_ellipse(buffer: &mut IndexedBuffer, rect: Rect) {
+    let (from, to) = corners(rect);
+    fill(buffer, rect, 3);
+    paint_spans(buffer, ellipse(from, to, Style::Fill), 2);
+    paint_spans(buffer, ellipse(from, to, Style::Outline), 1);
+}
+
+/// Every ellipse from 1x1 to 12x12: width grows to the right and height downwards, each in a
+/// 12x12 cell with a 1-pixel gap.
+#[test]
+fn ellipses_from_1x1_to_12x12() {
+    const CELL: u32 = 13;
+    let mut sheet = IndexedBuffer::new(12 * CELL + 1, 12 * CELL + 1, 0).unwrap();
+    for h in 1..=12 {
+        for w in 1..=12 {
+            let (x, y) = (1 + (w - 1) * CELL, 1 + (h - 1) * CELL);
+            paint_ellipse(&mut sheet, rect(x, y, w, h));
+        }
+    }
+    octobit_golden::check_indexed("core/ellipses-small.png", &sheet, &shape_palette());
+}
+
+/// Large, flat and thin ellipses.
+#[test]
+fn large_and_flat_ellipses() {
+    let mut sheet = IndexedBuffer::new(258, 113, 0).unwrap();
+    for r in [
+        rect(1, 1, 64, 64),
+        rect(66, 1, 63, 40),
+        rect(130, 1, 40, 63),
+        rect(171, 1, 9, 50),
+        rect(181, 1, 3, 60),
+        rect(185, 1, 2, 30),
+        rect(188, 1, 69, 69),
+        rect(66, 42, 63, 9),
+        rect(66, 52, 63, 4),
+        rect(66, 57, 63, 3),
+        rect(66, 61, 63, 2),
+        rect(171, 61, 15, 9),
+        rect(1, 71, 256, 30),
+        rect(1, 102, 100, 10),
+        rect(102, 102, 155, 5),
+        rect(102, 108, 155, 4),
+    ] {
+        paint_ellipse(&mut sheet, r);
+    }
+    octobit_golden::check_indexed("core/ellipses-large.png", &sheet, &shape_palette());
+}
+
+/// Polygons filled by the nonzero rule, in red under their outline in light: a pentagram, a
+/// concave lasso, a bow tie that crosses itself, a square traced twice and a 2-point line.
+#[test]
+fn polygon_fills() {
+    let mut sheet = IndexedBuffer::new(96, 48, 0).unwrap();
+    let shapes: [&[(i32, i32)]; 5] = [
+        &[(16, 2), (25, 29), (2, 12), (30, 12), (7, 29)],
+        &[
+            (36, 3),
+            (58, 6),
+            (50, 14),
+            (60, 26),
+            (44, 30),
+            (47, 18),
+            (38, 22),
+        ],
+        &[(66, 4), (92, 26), (92, 4), (66, 26)],
+        &[
+            (4, 34),
+            (20, 34),
+            (20, 45),
+            (4, 45),
+            (4, 34),
+            (20, 34),
+            (20, 45),
+            (4, 45),
+        ],
+        &[(30, 44), (90, 33)],
+    ];
+    for points in shapes {
+        paint_spans(&mut sheet, polygon(points, Style::Fill).unwrap(), 2);
+        paint_spans(&mut sheet, polygon(points, Style::Outline).unwrap(), 1);
+    }
+    octobit_golden::check_indexed("core/polygons.png", &sheet, &shape_palette());
+}
+
+/// Two selections A (an ellipse) and B (a lasso) on a 24x16 canvas, then A or B, A and B,
+/// A minus B, not A, and A drawn 6 pixels to the right and 4 up, partly off the canvas, side
+/// by side with a 1-pixel gap.
+#[test]
+fn selection_operations() {
+    const W: u32 = 24;
+    const H: u32 = 16;
+    let canvas = rect(0, 0, W, H);
+    let a = Mask::from_spans(W, H, ellipse((1, 2), (15, 13), Style::Fill).clip(canvas)).unwrap();
+    let lasso = [(10, 1), (22, 6), (17, 14), (8, 11), (13, 8)];
+    let b = Mask::from_spans(W, H, polygon(&lasso, Style::Fill).unwrap().clip(canvas)).unwrap();
+    let combined = |op: fn(&mut Mask, &Mask) -> Result<(), octobit_core::BufferError>| {
+        let mut m = a.clone();
+        op(&mut m, &b).unwrap();
+        m
+    };
+    let mut inverse = a.clone();
+    inverse.invert();
+    let moved = ellipse((7, -2), (21, 9), Style::Fill).clip(canvas);
+    let panels = [
+        a.clone(),
+        b.clone(),
+        combined(Mask::union),
+        combined(Mask::intersect),
+        combined(Mask::subtract),
+        inverse,
+        Mask::from_spans(W, H, moved).unwrap(),
+    ];
+    let mut sheet = IndexedBuffer::new((W + 1) * 7 - 1, H, 3).unwrap();
+    for (i, panel) in (0..).zip(&panels) {
+        for span in panel.spans() {
+            for x in span.left..=span.right {
+                let x = u32::try_from(x).unwrap();
+                let y = u32::try_from(span.y).unwrap();
+                sheet.set(i * (W + 1) + x, y, 1).unwrap();
+            }
+        }
+        for y in 0..H {
+            for x in 0..W {
+                if !panel.contains(x, y) {
+                    sheet.set(i * (W + 1) + x, y, 0).unwrap();
+                }
+            }
+        }
+    }
+    octobit_golden::check_indexed("core/selection-operations.png", &sheet, &shape_palette());
+}
+
+/// Shapes painted with `fill_spans` on a 40x28 canvas, each clipped to it: a rectangle dragged
+/// past the top left corner, an ellipse past the right edge, and a filled lasso and its
+/// outline painted only inside a circular selection, whose outline is drawn in gray. The
+/// same strokes on an RGBA image give the same colors and changed rectangles.
+#[test]
+fn fill_spans_through_a_selection() {
+    const W: u32 = 40;
+    const H: u32 = 28;
+    let canvas = rect(0, 0, W, H);
+    let palette = shape_palette();
+    let selection =
+        Mask::from_spans(W, H, ellipse((8, 4), (33, 27), Style::Fill).clip(canvas)).unwrap();
+    let lasso = [(2, 10), (38, 6), (30, 26), (16, 14), (4, 26)];
+    let polygon = |style| polygon(&lasso, style).unwrap().clip(canvas).collect();
+    let strokes: [(Vec<Span>, u8, Option<&Mask>); 6] = [
+        (
+            rectangle((-6, -4), (9, 7), Style::Fill)
+                .clip(canvas)
+                .collect(),
+            2,
+            None,
+        ),
+        (
+            rectangle((-6, -4), (9, 7), Style::Outline)
+                .clip(canvas)
+                .collect(),
+            1,
+            None,
+        ),
+        (
+            ellipse((30, 1), (49, 12), Style::Outline)
+                .clip(canvas)
+                .collect(),
+            1,
+            None,
+        ),
+        (
+            ellipse((8, 4), (33, 27), Style::Outline)
+                .clip(canvas)
+                .collect(),
+            3,
+            None,
+        ),
+        (polygon(Style::Fill), 2, Some(&selection)),
+        (polygon(Style::Outline), 1, Some(&selection)),
+    ];
+    let mut sheet = IndexedBuffer::new(W, H, 0).unwrap();
+    let colors = palette.colors();
+    let mut image = RgbaBuffer::new(W, H, colors[0]).unwrap();
+    for (spans, index, mask) in strokes {
+        let changed = sheet
+            .fill_spans(spans.iter().copied(), index, mask)
+            .unwrap();
+        let color = colors[usize::from(index)];
+        assert_eq!(image.fill_spans(spans, color, mask).unwrap(), changed);
+    }
+    octobit_golden::check_indexed("core/fill-spans.png", &sheet, &palette);
+    for y in 0..H {
+        for x in 0..W {
+            let index = sheet.get(x, y).unwrap();
+            assert_eq!(image.get(x, y), Some(colors[usize::from(index)]));
+        }
+    }
+}
+
+/// Magic wand on the region input from the light diagonal line at (8, 14): contiguous with 4
+/// and with 8 neighbours, and every pixel of its index. Selected pixels are yellow.
+#[test]
+fn magic_wand() {
+    let input = region_input();
+    let mut palette: Vec<Rgba8> = region_palette().colors().to_vec();
+    palette.push(Rgba8::opaque(255, 236, 39));
+    let palette = Palette::new(palette).unwrap();
+    let (w, h) = (input.width(), input.height());
+    let selections = [
+        Mask::from_flood(&input, 8, 14, Connectivity::Four).unwrap(),
+        Mask::from_flood(&input, 8, 14, Connectivity::Eight).unwrap(),
+        Mask::from_flood(&input, 40, 2, Connectivity::Four).unwrap(),
+        Mask::from_flood(&input, 40, 2, Connectivity::Eight).unwrap(),
+        Mask::from_index(&input, input.get(8, 14).unwrap()).unwrap(),
+    ];
+    let mut sheet = IndexedBuffer::new((w + 1) * 5 - 1, h, 1).unwrap();
+    for (i, selection) in (0..).zip(&selections) {
+        for y in 0..h {
+            for x in 0..w {
+                let index = if selection.contains(x, y) {
+                    4
+                } else {
+                    input.get(x, y).unwrap()
+                };
+                sheet.set(i * (w + 1) + x, y, index).unwrap();
+            }
+        }
+    }
+    octobit_golden::check_indexed("core/magic-wand.png", &sheet, &palette);
 }

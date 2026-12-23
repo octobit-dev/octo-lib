@@ -10,11 +10,13 @@
 //! [`IndexedBuffer::diff_rect`] lists the changes inside one rectangle. A
 //! [`Template`] is an image placed on a canvas: it reports progress and the damage between
 //! two snapshots as pixel changes that complete or repair it. [`line()`] gives the pixels of
-//! a straight line between two points, in drawing order. A [`Mask`] marks the usable pixels
-//! of a canvas that is not a full rectangle, built from a [`Shape`] or from the alpha channel
-//! of an image. [`Regions::find`] splits a canvas into connected areas of one palette
-//! index, each a [`Region`] with its size and bounding [`Rect`], and labels every pixel with
-//! its region.
+//! a straight line between two points, in drawing order. [`rectangle()`], [`ellipse()`] and
+//! [`polygon()`] give the outline or the filled area of a shape as [`Span`]s, one row at a
+//! time, and [`IndexedBuffer::fill_spans`] paints them. A [`Mask`] is a set of pixels: the usable pixels of a canvas that is not a full
+//! rectangle, built from a [`Shape`] or from the alpha channel of an image, or a selection,
+//! built from shapes or with a magic wand and combined with set operations.
+//! [`Regions::find`] splits a canvas into connected areas of one palette index, each a
+//! [`Region`] with its size and bounding [`Rect`], and labels every pixel with its region.
 //!
 //! [`RgbaBuffer`] holds any image as RGBA bytes. The `png` module, on by default, reads and
 //! writes indexed PNG for a canvas and its palette, and RGBA PNG for everything else. The
@@ -57,6 +59,7 @@ pub mod animation;
 mod color;
 mod composite;
 mod document;
+mod fill;
 #[cfg(feature = "gif")]
 pub mod gif;
 mod history;
@@ -73,6 +76,8 @@ pub mod png;
 mod rect;
 mod regions;
 mod rgba;
+mod selection;
+mod shapes;
 pub mod sheet;
 mod srgb;
 mod template;
@@ -88,4 +93,6 @@ pub use palette::{MAX_COLORS, Palette, PaletteError};
 pub use rect::Rect;
 pub use regions::{Connectivity, Region, Regions};
 pub use rgba::RgbaBuffer;
+pub use selection::MaskSpans;
+pub use shapes::{Ellipse, Polygon, Rectangle, Span, Style, ellipse, polygon, rectangle};
 pub use template::{Progress, Template};

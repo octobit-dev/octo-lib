@@ -213,10 +213,10 @@ pub extern "C" fn octo_canvas_damage(canvas: i32, template: i32, x: u32, y: u32,
     }))
 }
 
-/// Puts the pixels of a line, both ends included, into the word output as x, y pairs and
-/// returns the number of words.
+/// Puts the pixels of a line, both ends included, into the word output as signed x, y pairs
+/// and returns the number of words.
 #[unsafe(no_mangle)]
-pub extern "C" fn octo_line(x0: u32, y0: u32, x1: u32, y1: u32) -> i32 {
+pub extern "C" fn octo_line(x0: i32, y0: i32, x1: i32, y1: i32) -> i32 {
     code(with(|state| state.line([x0, y0, x1, y1])))
 }
 

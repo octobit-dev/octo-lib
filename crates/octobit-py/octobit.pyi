@@ -279,7 +279,8 @@ def mask_from_alpha(image: NDArray[np.uint8]) -> NDArray[np.uint8]:
     """Returns 1 where the alpha of an RGBA image of shape (h, w, 4) is 128 or more, else 0,
     as a uint8 array of shape (h, w)."""
 
-def line(x0: int, y0: int, x1: int, y1: int) -> NDArray[np.uint32]:
+def line(x0: int, y0: int, x1: int, y1: int) -> NDArray[np.int32]:
     """Returns the pixels of a straight line from (x0, y0) to (x1, y1), both included, as
-    (x, y) rows in drawing order: max(|dx|, |dy|) + 1 Bresenham pixels. Raises OctoError for
-    a line longer than 2**26 pixels."""
+    int32 (x, y) rows in drawing order: max(|dx|, |dy|) + 1 Bresenham pixels. Points may be
+    negative. Raises OctoError for a coordinate outside int32 or a line longer than 2**26
+    pixels."""

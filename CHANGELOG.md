@@ -12,6 +12,13 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `animation::Tag` and `Direction` for named frame ranges with repeat and color.
 - `@octobit-dev/lib`: `generatePalette`, `Canvas.outline`, every lint rule and fix, and `Canvas.setPalette` to apply palette fixes.
 - `octobit` on PyPI: `generate_palette`, `Canvas.outline`, the lint rules for doubles, unused and near-duplicate colors and semi-transparent pixels, fixes for every rule, and `Canvas.set_palette`.
+- `octobit-core`: `rectangle`, `ellipse` and `polygon` give the outline or fill of a shape as row spans, clipped to an area.
+- `octobit-core`: `fill_spans` paints spans into an indexed or RGBA buffer, optionally through a mask, and returns the changed rectangle.
+- `octobit-core`: selections on `Mask`: from spans, magic wand, union, intersection, subtraction, invert and bounds.
+
+### Changed
+
+- `line` takes and returns `i32` points in Rust, npm (`Int32Array`) and Python (`int32`).
 
 ### Fixed
 

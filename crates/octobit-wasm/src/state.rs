@@ -372,8 +372,9 @@ impl State {
     }
 
     /// Puts the pixels of the line from (`x0`, `y0`) to (`x1`, `y1`), both included, into the
-    /// word output as x, y pairs in drawing order, and returns the number of words.
-    pub(crate) fn line(&mut self, [x0, y0, x1, y1]: [u32; 4]) -> Result<i32, Code> {
+    /// word output as x, y pairs in drawing order, and returns the number of words. The
+    /// words hold signed coordinates in two's complement.
+    pub(crate) fn line(&mut self, [x0, y0, x1, y1]: [i32; 4]) -> Result<i32, Code> {
         let pixels = line((x0, y0), (x1, y1));
         let len = pixels
             .size_hint()
@@ -385,7 +386,8 @@ impl State {
             .try_reserve_exact(len)
             .map_err(|_| Code::OutOfMemory)?;
         for (x, y) in pixels {
-            self.word_output.extend_from_slice(&[x, y]);
+            self.word_output
+                .extend_from_slice(&[x.cast_unsigned(), y.cast_unsigned()]);
         }
         output_len(&self.word_output)
     }
@@ -1149,7 +1151,12 @@ mod tests {
         assert_eq!(state.line([4, 2, 0, 0]), Ok(10));
         assert_eq!(state.word_output, [4, 2, 3, 1, 2, 1, 1, 0, 0, 0]);
         assert_eq!(state.line([5, 5, 5, 5]), Ok(2));
-        assert_eq!(state.line([0, 0, u32::MAX, 0]), Err(Code::OutOfMemory));
+        assert_eq!(state.line([0, 0, -1, 0]), Ok(4));
+        assert_eq!(state.word_output, [0, 0, u32::MAX, 0]);
+        assert_eq!(
+            state.line([i32::MIN, 0, i32::MAX, 0]),
+            Err(Code::OutOfMemory)
+        );
     }
 
     fn set_words(state: &mut State, words: &[u32]) {
