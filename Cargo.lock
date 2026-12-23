@@ -322,6 +322,7 @@ dependencies = [
 name = "octobit-core"
 version = "0.3.0"
 dependencies = [
+ "criterion",
  "gif",
  "octobit-golden",
  "png",

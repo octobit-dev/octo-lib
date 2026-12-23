@@ -13,6 +13,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `Template` compares an image placed on a canvas with the canvas: `progress` lists the pixels still missing and `damage` the ones lost between two snapshots. `IndexedBuffer::diff_rect` lists the changes inside one rectangle, for example to bring it back to a snapshot.
 - `octobit-core`: `Mask` and `Shape` mark the usable pixels of a square, circle or triangle canvas, or of an image's alpha channel, as one byte per pixel.
 - `octobit-core`: the `palette_file` module reads and writes Lospec `.hex`, GIMP `.gpl` and JASC `.pal` palette files.
+- `octobit-core`: `Regions::find` finds connected areas of one palette index, with 4 or 8 neighbours, and returns each area's index, size and bounding rectangle plus a label per pixel.
 
 ## [0.3.0] - 2026-12-16
 
