@@ -295,6 +295,10 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | A double is the corner of an L whose only two same-index neighbours sit left or right and above or below, unless both arms run on straight or the L stands alone | that pixel can go without breaking the line, and rectangle corners stay |
 | 2026-12-23 | Palette rules return `PaletteFinding`; `Finding` stays as it is | unused and near-duplicate colors have no pixel position |
 | 2026-12-23 | Fixes return changes for the caller to apply and never add a color; off-palette pixels snap like `map_to_palette`, near duplicates merge into the lower index | the editor puts each fix into history; one nearest-color rule everywhere |
+| 2026-12-23 | OKLCH uses own sine, cosine and arctangent in degrees: range reduction, exact for sine and cosine, and Taylor series in `f64`, checked against the standard library in tests | `sin`, `cos` and `atan2` come from the platform math library and differ in the last bits between native and `wasm32` |
+| 2026-12-23 | OKLCH colors with chroma under 1e-5 are gray, with chroma 0 and hue 0 | grays from 8-bit sRGB have rounding noise under 3e-7, so their hue would be random |
+| 2026-12-23 | `Oklch::map_to_srgb_gamut` lowers chroma at fixed lightness and hue to the largest chroma inside, found from where each cubic channel leaves 0 to 1 | a shifted hue stays put, where clipping bends it; inside chroma can have gaps, so plain bisection lands on the wrong edge |
+| 2026-12-23 | `Oklch::is_in_srgb_gamut` checks the linear channels in `f64`, within 1e-5 of 0 to 1 | the same answer on every target; 8-bit colors converted to OKLCH land up to 1.8e-6 outside |
 
 ## Links
 

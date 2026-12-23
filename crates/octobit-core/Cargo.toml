@@ -40,3 +40,7 @@ harness = false
 [[bench]]
 name = "document"
 harness = false
+
+[[bench]]
+name = "color"
+harness = false
