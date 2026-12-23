@@ -19,6 +19,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `@octobit-dev/lib`: `mask` and `maskFromAlpha` for canvas shapes, `readPalette`, `writeHex`, `writeGpl` and `writePal` for palette files, `canvas.progress` and `canvas.damage` for templates, and `line` for the pixels of a line. Palette file errors have the code `invalid-palette-file` and the engine's message.
 - `octobit-core`: `Document`, a canvas with frames and a tree of pixel layers and groups: add, remove, move, rename, visibility, lock, opacity, merge, group, flip and canvas resize. `composite` blends any rectangle of a frame with integer source-over, layer and group opacity and clipped children, as OctoBit Studio shows them. Every change can be undone and redone, strokes group into one step, and each change reports what to redraw.
 - `octobit` on PyPI, the Python package built from the new `octobit-py` bindings: `Palette` and `Canvas` with NumPy pixels, all-or-nothing batches, diffs, PNG and photo to template; `replay` of a stream of pixel changes in chunks; color regions, orphan pixel and off-palette lint, canvas masks, template progress and damage, palette files, upscaling and lines. One abi3 wheel per platform covers CPython 3.10 and newer.
+- `octobit-core`: `octo::read` and `octo::write` for OctoBit Studio's `.octo` files, behind the default `octo` feature. They hold version 1, the format of the legacy TypeScript Studio, with one frame; a new `.octo` format is being designed.
 
 ## [0.3.0] - 2026-12-16
 

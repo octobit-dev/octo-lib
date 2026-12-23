@@ -518,6 +518,10 @@ impl Document {
         }
     }
 
+    pub(crate) fn model(&self) -> &Model {
+        &self.model
+    }
+
     /// Returns the canvas width in pixels.
     pub fn width(&self) -> u32 {
         self.model.width

@@ -1,7 +1,7 @@
 [package]
 name = "octobit-core"
 version.workspace = true
-description = "Core types of octo-lib, a deterministic pixel art engine: colors, palettes, pixel buffers, PNG and GIF"
+description = "Core of octo-lib, a deterministic pixel art engine: colors, palettes, pixel buffers, layered documents with undo, PNG, GIF and .octo files"
 keywords = ["pixel-art", "palette", "indexed-color", "image", "gamedev"]
 categories = ["graphics", "multimedia::images", "game-development"]
 readme.workspace = true
@@ -10,17 +10,22 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+flate2 = { version = "1.1.5", optional = true }
 gif = { version = "0.14.2", optional = true, default-features = false, features = ["std", "raii_no_panic"] }
 png = { version = "0.18.1", optional = true }
+serde = { version = "1.0.228", optional = true, features = ["derive"] }
+serde_json = { version = "1.0.145", optional = true }
 
 [dev-dependencies]
 octobit-golden = { path = "../octobit-golden" }
 proptest.workspace = true
 
 [features]
-default = ["gif", "png"]
+default = ["gif", "octo", "png"]
 # Animated GIF write.
 gif = ["dep:gif"]
+# OctoBit Studio's .octo files, read and write.
+octo = ["png", "dep:flate2", "dep:serde", "dep:serde_json"]
 # PNG read and write, indexed and RGBA.
 png = ["dep:png"]
 
