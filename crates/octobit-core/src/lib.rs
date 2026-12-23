@@ -11,7 +11,9 @@
 //! two snapshots as pixel changes that complete or repair it. [`line()`] gives the pixels of
 //! a straight line between two points, in drawing order. A [`Mask`] marks the usable pixels
 //! of a canvas that is not a full rectangle, built from a [`Shape`] or from the alpha channel
-//! of an image.
+//! of an image. [`Regions::find`] splits a canvas into connected areas of one palette
+//! index, each a [`Region`] with its size and bounding [`Rect`], and labels every pixel with
+//! its region.
 //!
 //! [`RgbaBuffer`] holds any image as RGBA bytes. The `png` module, on by default, reads and
 //! writes indexed PNG for a canvas and its palette, and RGBA PNG for everything else. The
@@ -55,6 +57,7 @@ pub mod palette_file;
 #[cfg(feature = "png")]
 pub mod png;
 mod rect;
+mod regions;
 mod rgba;
 mod srgb;
 mod template;
@@ -65,5 +68,6 @@ pub use line::{Line, line};
 pub use mask::{Mask, Shape};
 pub use palette::{MAX_COLORS, Palette, PaletteError};
 pub use rect::Rect;
+pub use regions::{Connectivity, Region, Regions};
 pub use rgba::RgbaBuffer;
 pub use template::{Progress, Template};

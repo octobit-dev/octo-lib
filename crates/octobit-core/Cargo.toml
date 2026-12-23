@@ -23,3 +23,11 @@ default = ["gif", "png"]
 gif = ["dep:gif"]
 # PNG read and write, indexed and RGBA.
 png = ["dep:png"]
+
+# Benchmarks run on native targets only.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "regions"
+harness = false

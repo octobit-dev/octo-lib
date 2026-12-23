@@ -3,7 +3,9 @@
 
 #[cfg(feature = "gif")]
 use octobit_core::gif::AnimationEncoder;
-use octobit_core::{IndexedBuffer, Mask, Palette, Rect, Rgba8, Shape, Template, line};
+use octobit_core::{
+    Connectivity, IndexedBuffer, Mask, Palette, Rect, Regions, Rgba8, Shape, Template, line,
+};
 
 #[cfg(feature = "gif")]
 const FRAMES: u32 = 6;
@@ -206,4 +208,98 @@ fn canvas_shape_masks() {
         }
     }
     octobit_golden::check_indexed("core/masks.png", &strip, &palette);
+}
+
+/// Four colors for the region input: background, light, red and green.
+fn region_palette() -> Palette {
+    Palette::new(vec![
+        Rgba8::opaque(29, 43, 83),
+        Rgba8::opaque(255, 241, 232),
+        Rgba8::opaque(255, 0, 77),
+        Rgba8::opaque(0, 228, 54),
+    ])
+    .unwrap()
+}
+
+/// Twelve distinct colors for a label image, one per `label % 12`.
+fn label_palette() -> Palette {
+    Palette::new(vec![
+        Rgba8::opaque(0, 0, 0),
+        Rgba8::opaque(255, 241, 232),
+        Rgba8::opaque(255, 0, 77),
+        Rgba8::opaque(0, 228, 54),
+        Rgba8::opaque(41, 173, 255),
+        Rgba8::opaque(255, 236, 39),
+        Rgba8::opaque(126, 37, 83),
+        Rgba8::opaque(0, 135, 81),
+        Rgba8::opaque(255, 163, 0),
+        Rgba8::opaque(131, 118, 156),
+        Rgba8::opaque(255, 119, 168),
+        Rgba8::opaque(171, 82, 54),
+    ])
+    .unwrap()
+}
+
+/// A 48x32 canvas with a filled block, a hollow square, a checkerboard patch, an L shape and
+/// two diagonal lines. The line from the bottom edge to the right edge cuts the background in
+/// two with `Four` only.
+fn region_input() -> IndexedBuffer {
+    let mut canvas = IndexedBuffer::new(48, 32, 0).unwrap();
+    let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, index: u8| {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                canvas.set(x, y, index).unwrap();
+            }
+        }
+    };
+    // Filled block.
+    fill(2, 2, 12, 8, 2);
+    // Hollow square with the background inside.
+    fill(14, 2, 24, 12, 3);
+    fill(16, 4, 22, 10, 0);
+    // L shape.
+    fill(2, 26, 12, 29, 2);
+    fill(2, 16, 5, 26, 2);
+    // Checkerboard patch of light and red.
+    for y in 2..10 {
+        for x in 28..36 {
+            canvas
+                .set(x, y, if (x + y) % 2 == 0 { 1 } else { 2 })
+                .unwrap();
+        }
+    }
+    // A short diagonal line inside the background.
+    for i in 0..10 {
+        canvas.set(8 + i, 14 + i, 1).unwrap();
+    }
+    // A diagonal line from the bottom edge to the right edge.
+    for i in 0..20 {
+        canvas.set(28 + i, 31 - i, 3).unwrap();
+    }
+    canvas
+}
+
+/// Colors every pixel by the label of its region, modulo 12.
+fn label_image(regions: &Regions) -> IndexedBuffer {
+    let pixels = regions.labels().iter().map(|&l| (l % 12) as u8).collect();
+    IndexedBuffer::from_pixels(regions.width(), regions.height(), pixels).unwrap()
+}
+
+#[test]
+fn regions_with_four_and_eight_neighbours() {
+    let input = region_input();
+    octobit_golden::check_indexed("core/regions-input.png", &input, &region_palette());
+
+    let four = Regions::find(&input, Connectivity::Four).unwrap();
+    let eight = Regions::find(&input, Connectivity::Eight).unwrap();
+    octobit_golden::check_indexed(
+        "core/regions-four.png",
+        &label_image(&four),
+        &label_palette(),
+    );
+    octobit_golden::check_indexed(
+        "core/regions-eight.png",
+        &label_image(&eight),
+        &label_palette(),
+    );
 }
