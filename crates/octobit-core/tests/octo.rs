@@ -8,7 +8,10 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use octobit_core::octo::{self, OctoError, OctoInfo};
 use octobit_core::png::encode_rgba;
-use octobit_core::{Document, DocumentError, LayerId, LayerKind, Place, Rect, Rgba8, RgbaBuffer};
+use octobit_core::{
+    Document, DocumentError, LayerId, LayerKind, Palette, PixelFormat, Place, Rect, Rgba8,
+    RgbaBuffer,
+};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -138,21 +141,27 @@ fn reads_a_studio_file() {
     assert!(!sketch_layer.visible());
     assert!(sketch_layer.locked());
     assert_eq!(sketch_layer.opacity(), 128);
+    // Each blob becomes an RGBA cel cropped to its visible pixels.
+    let cel = sketch_layer.cel(0).unwrap();
+    assert_eq!(sketch_layer.format(), Some(PixelFormat::Rgba));
+    assert_eq!((cel.x(), cel.y(), cel.width(), cel.height()), (0, 0, 1, 1));
+    assert_eq!(cel.image().bytes(), &[1, 2, 3, 4]);
+    let fill = doc.layer(body_layer.children()[1]).unwrap().cel(0).unwrap();
     assert_eq!(
-        sketch_layer.cel(0).unwrap().get(0, 0),
-        Some(Rgba8::new(1, 2, 3, 4))
+        (fill.x(), fill.y(), fill.width(), fill.height()),
+        (3, 2, 1, 1)
     );
 
-    // A pixel layer without a blob is transparent.
+    // A pixel layer without a blob has no cel.
     let background_layer = doc.layer(background).unwrap();
     assert_eq!(background_layer.kind(), LayerKind::Pixel);
-    assert!(
-        background_layer
-            .cel(0)
-            .unwrap()
-            .as_bytes()
-            .iter()
-            .all(|&b| b == 0)
+    assert!(background_layer.cel(0).is_none());
+
+    // The document is RGBA, with Studio's colors as its palette.
+    assert_eq!(doc.color_mode(), PixelFormat::Rgba);
+    assert_eq!(
+        doc.palette(),
+        &Palette::new(vec![Rgba8::opaque(255, 0, 77), Rgba8::opaque(41, 173, 255)]).unwrap()
     );
 
     let line = body_layer.children()[2];
@@ -225,9 +234,10 @@ fn round_trips_version_1() {
 #[test]
 fn version_1_blob_ids_are_the_layer_ids_studio_reads() {
     let mut doc = Document::new(2, 2).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
-    doc.add_layer("empty", Place::Top).unwrap();
-    doc.write_pixels(
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.add_layer("empty", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(
         a,
         0,
         Rect {
@@ -237,6 +247,7 @@ fn version_1_blob_ids_are_the_layer_ids_studio_reads() {
             height: 1,
         },
         &[9, 9, 9, 255],
+        None,
     )
     .unwrap();
     let bytes = octo::write(&doc, &OctoInfo::default()).unwrap();
@@ -264,7 +275,7 @@ fn version_1_blob_ids_are_the_layer_ids_studio_reads() {
 fn round_trips_edits_and_an_unset_active_layer() {
     let (mut doc, mut info) = octo::read(&studio_file()).unwrap();
     let line = doc.layer(doc.roots()[1]).unwrap().children()[2];
-    doc.write_pixels(
+    doc.write_rgba(
         line,
         0,
         Rect {
@@ -274,6 +285,7 @@ fn round_trips_edits_and_an_unset_active_layer() {
             height: 1,
         },
         &[1, 2, 3, 255, 4, 5, 6, 128],
+        None,
     )
     .unwrap();
     doc.set_opacity(line, 77).unwrap();
@@ -342,8 +354,10 @@ fn drops_the_frame_duration_and_keeps_unknown_fields() {
 #[test]
 fn every_opacity_survives_a_round_trip() {
     let mut doc = Document::new(1, 1).unwrap();
+    // Files from version 1 are RGBA documents.
+    doc.set_color_mode(PixelFormat::Rgba);
     for opacity in 0..=255 {
-        let id = doc.add_layer("l", Place::Top).unwrap();
+        let id = doc.add_layer("l", Place::Top, PixelFormat::Rgba).unwrap();
         doc.set_opacity(id, opacity).unwrap();
     }
     let (again, _) = octo::read(&octo::write(&doc, &OctoInfo::default()).unwrap()).unwrap();
@@ -546,20 +560,26 @@ proptest! {
 #[test]
 fn layer_ids_survive_a_round_trip_and_new_ids_stay_unique() {
     let mut doc = Document::new(1, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     let g = doc.add_group("g", Place::Top).unwrap();
     doc.remove_layer(a).unwrap();
-    let b = doc.add_layer("b", Place::Inside(g)).unwrap();
+    let b = doc
+        .add_layer("b", Place::Inside(g), PixelFormat::Rgba)
+        .unwrap();
     let (mut again, _) = octo::read(&octo::write(&doc, &OctoInfo::default()).unwrap()).unwrap();
     assert_eq!(again.roots(), &[g]);
     assert_eq!(again.layer(g).unwrap().children(), &[b]);
-    let c = again.add_layer("c", Place::Top).unwrap();
+    let c = again.add_layer("c", Place::Top, PixelFormat::Rgba).unwrap();
     assert!(c > b);
 
     // Studio's ids are strings, so layers are numbered in file order.
     let (mut studio, _) = octo::read(&studio_file()).unwrap();
     assert_eq!(studio.roots().last(), Some(&LayerId::new(1)));
-    assert_eq!(studio.add_layer("new", Place::Top), Ok(LayerId::new(7)));
+    // Six layers, the palette, then three images and three cels.
+    assert_eq!(
+        studio.add_layer("new", Place::Top, PixelFormat::Rgba),
+        Ok(LayerId::new(14))
+    );
 
     // One id that is not a number renumbers all layers.
     let meta = json!({
@@ -578,9 +598,12 @@ fn a_kept_id_near_the_limit_never_comes_back() {
     });
     let (mut doc, _) = octo::read(&file(1, &meta, &[])).unwrap();
     assert_eq!(doc.roots(), &[LayerId::new(u32::MAX - 1)]);
-    assert_eq!(doc.add_layer("b", Place::Top), Ok(LayerId::new(u32::MAX)));
     assert_eq!(
-        doc.add_layer("c", Place::Top),
+        doc.add_layer("b", Place::Top, PixelFormat::Rgba),
+        Ok(LayerId::new(u32::MAX))
+    );
+    assert_eq!(
+        doc.add_layer("c", Place::Top, PixelFormat::Rgba),
         Err(DocumentError::IdsExhausted)
     );
     assert_eq!(
@@ -588,14 +611,18 @@ fn a_kept_id_near_the_limit_never_comes_back() {
         &[LayerId::new(u32::MAX - 1), LayerId::new(u32::MAX)]
     );
 
-    // The largest id cannot be kept, so the layers are numbered from 1.
+    // The largest id cannot be kept, so the layers are numbered from 1, and the palette
+    // takes 2.
     let meta = json!({
         "width": 1, "height": 1,
         "layers": [layer("4294967295", "a", "pixel", json!([]))],
     });
     let (mut doc, _) = octo::read(&file(1, &meta, &[])).unwrap();
     assert_eq!(doc.roots(), &[LayerId::new(1)]);
-    assert_eq!(doc.add_layer("b", Place::Top), Ok(LayerId::new(2)));
+    assert_eq!(
+        doc.add_layer("b", Place::Top, PixelFormat::Rgba),
+        Ok(LayerId::new(3))
+    );
 }
 
 #[test]
@@ -643,4 +670,110 @@ fn writing_needs_a_layer() {
         octo::write(&doc, &OctoInfo::default()),
         Err(OctoError::NoLayers)
     );
+}
+
+#[test]
+fn writing_refuses_what_version_1_cannot_store() {
+    let (doc, info) = octo::read(&studio_file()).unwrap();
+
+    let mut indexed = doc.clone();
+    let id = indexed
+        .add_layer("indexed", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    assert_eq!(
+        octo::write(&indexed, &info),
+        Err(OctoError::IndexedLayer(id))
+    );
+
+    let all = rect(0, 0, 4, 3);
+    let sketch = *doc
+        .roots()
+        .iter()
+        .find(|&&id| doc.layer(id).unwrap().name() == "sketch")
+        .unwrap();
+    let mut doc = doc;
+    doc.set_locked(sketch, false).unwrap();
+    assert!(doc.layer(sketch).unwrap().cel(0).is_some());
+    let mut faded = doc.clone();
+    faded.set_cel_opacity(sketch, 0, 200).unwrap();
+    assert_eq!(
+        octo::write(&faded, &info),
+        Err(OctoError::CelOpacity(sketch))
+    );
+
+    // A cel that sticks out of the canvas would lose pixels.
+    let mut moved = doc.clone();
+    moved.set_cel_position(sketch, 0, -1, 0).unwrap();
+    assert_eq!(
+        octo::write(&moved, &info),
+        Err(OctoError::OffCanvas(sketch))
+    );
+
+    // Empty pixels off the canvas do not count: only (3, 2) is left, at (2, 1) after the move.
+    let mut moved = doc.clone();
+    moved
+        .write_rgba(sketch, 0, rect(3, 2, 1, 1), &[9, 9, 9, 255], None)
+        .unwrap();
+    moved
+        .write_rgba(sketch, 0, rect(0, 0, 1, 1), &[0; 4], None)
+        .unwrap();
+    moved.set_cel_position(sketch, 0, -1, -1).unwrap();
+    let (back, _) = octo::read(&octo::write(&moved, &info).unwrap()).unwrap();
+    assert_eq!(back.composite(0, all), moved.composite(0, all));
+    let cel = back.layer(sketch).unwrap().cel(0).unwrap();
+    assert_eq!((cel.x(), cel.y(), cel.width(), cel.height()), (2, 1, 1, 1));
+}
+
+#[test]
+fn a_blob_with_only_transparent_pixels_reads_as_no_cel() {
+    let meta = json!({
+        "width": 3,
+        "height": 2,
+        "layers": [layer("1", "empty", "pixel", json!([]))],
+    });
+    let blob = png(3, 2, 0, 0, Rgba8::new(10, 20, 30, 0));
+    let (doc, _) = octo::read(&file(1, &meta, &[("1", blob)])).unwrap();
+    let id = doc.roots()[0];
+    assert!(doc.layer(id).unwrap().cel(0).is_none());
+    assert_eq!(doc.layer(id).unwrap().format(), Some(PixelFormat::Rgba));
+}
+
+fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn writes_the_document_palette_and_keeps_swatch_names_that_still_match() {
+    let (mut doc, info) = octo::read(&studio_file()).unwrap();
+    let written = written_meta(&octo::write(&doc, &info).unwrap());
+    assert_eq!(
+        written["documentPalette"]["colors"],
+        studio_meta()["documentPalette"]["colors"]
+    );
+
+    let palette = Palette::new(vec![
+        Rgba8::opaque(255, 0, 77),
+        Rgba8::opaque(1, 2, 3),
+        Rgba8::new(4, 5, 6, 7),
+    ])
+    .unwrap();
+    doc.set_palette(palette).unwrap();
+    let written = written_meta(&octo::write(&doc, &info).unwrap());
+    let palette = &written["documentPalette"];
+    assert_eq!(palette["id"], "document-1766000000000");
+    assert_eq!(
+        palette["colors"],
+        json!([
+            {"id": "c1", "hex": "#ff004d"},
+            {"id": "c2", "hex": "#010203"},
+            {"id": "color-2", "hex": "#04050607"},
+        ])
+    );
+    let (again, _) = octo::read(&octo::write(&doc, &info).unwrap()).unwrap();
+    assert_eq!(again.palette(), doc.palette());
 }

@@ -4,8 +4,8 @@
 #[cfg(feature = "gif")]
 use octobit_core::gif::AnimationEncoder;
 use octobit_core::{
-    Connectivity, Document, IndexedBuffer, LayerId, Mask, Palette, Place, Rect, Regions, Rgba8,
-    RgbaBuffer, Shape, Span, Style, Template, ellipse, line, polygon, rectangle,
+    Connectivity, Document, IndexedBuffer, LayerId, Mask, Palette, PixelFormat, Place, Rect,
+    Regions, Rgba8, RgbaBuffer, Shape, Span, Style, Template, ellipse, line, polygon, rectangle,
 };
 
 #[cfg(feature = "gif")]
@@ -309,7 +309,7 @@ fn regions_with_four_and_eight_neighbours() {
 /// Fills a rectangle of a layer with one color.
 fn paint(doc: &mut Document, layer: LayerId, rect: Rect, color: [u8; 4]) {
     let bytes = color.repeat((rect.width * rect.height) as usize);
-    doc.write_pixels(layer, 0, rect, &bytes).unwrap();
+    doc.write_rgba(layer, 0, rect, &bytes, None).unwrap();
 }
 
 fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
@@ -327,30 +327,44 @@ fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
 #[test]
 fn composite_of_layers_with_opacity_groups_and_clipping() {
     let mut doc = Document::new(24, 16).unwrap();
-    let back = doc.add_layer("background", Place::Top).unwrap();
+    let back = doc
+        .add_layer("background", Place::Top, PixelFormat::Rgba)
+        .unwrap();
     paint(&mut doc, back, rect(0, 0, 24, 16), [29, 43, 83, 255]);
     paint(&mut doc, back, rect(0, 12, 24, 4), [0, 135, 81, 255]);
 
-    let glass = doc.add_layer("glass", Place::Top).unwrap();
+    let glass = doc
+        .add_layer("glass", Place::Top, PixelFormat::Rgba)
+        .unwrap();
     paint(&mut doc, glass, rect(1, 1, 8, 8), [255, 241, 232, 128]);
     paint(&mut doc, glass, rect(3, 3, 4, 4), [255, 236, 39, 200]);
 
-    let shadow = doc.add_layer("shadow", Place::Top).unwrap();
+    let shadow = doc
+        .add_layer("shadow", Place::Top, PixelFormat::Rgba)
+        .unwrap();
     paint(&mut doc, shadow, rect(5, 10, 14, 4), [0, 0, 0, 255]);
     doc.set_opacity(shadow, 96).unwrap();
 
-    let hidden = doc.add_layer("hidden", Place::Top).unwrap();
+    let hidden = doc
+        .add_layer("hidden", Place::Top, PixelFormat::Rgba)
+        .unwrap();
     paint(&mut doc, hidden, rect(0, 0, 24, 16), [255, 0, 255, 255]);
     doc.set_visible(hidden, false).unwrap();
 
     let ghost = doc.add_group("ghost", Place::Top).unwrap();
-    let red = doc.add_layer("red", Place::Inside(ghost)).unwrap();
+    let red = doc
+        .add_layer("red", Place::Inside(ghost), PixelFormat::Rgba)
+        .unwrap();
     paint(&mut doc, red, rect(10, 2, 6, 6), [255, 0, 77, 255]);
-    let green = doc.add_layer("green", Place::Inside(ghost)).unwrap();
+    let green = doc
+        .add_layer("green", Place::Inside(ghost), PixelFormat::Rgba)
+        .unwrap();
     paint(&mut doc, green, rect(13, 5, 6, 6), [0, 228, 54, 255]);
     doc.set_opacity(ghost, 128).unwrap();
 
-    let mask = doc.add_layer("mask", Place::Top).unwrap();
+    let mask = doc
+        .add_layer("mask", Place::Top, PixelFormat::Rgba)
+        .unwrap();
     for i in 0..8 {
         paint(
             &mut doc,
@@ -359,7 +373,9 @@ fn composite_of_layers_with_opacity_groups_and_clipping() {
             [194, 195, 199, 255],
         );
     }
-    let stripes = doc.add_layer("stripes", Place::Inside(mask)).unwrap();
+    let stripes = doc
+        .add_layer("stripes", Place::Inside(mask), PixelFormat::Rgba)
+        .unwrap();
     for y in (0..16).step_by(2) {
         paint(&mut doc, stripes, rect(0, y, 24, 1), [255, 163, 0, 255]);
     }
@@ -375,6 +391,88 @@ fn composite_of_layers_with_opacity_groups_and_clipping() {
         }
     }
     assert_ne!(composite.get(0, 0), Some(Rgba8::opaque(255, 0, 255)));
+}
+
+/// PICO-8 colors after a transparent index 0.
+fn scene_palette() -> Palette {
+    let hex = [
+        0x1d2b53ff, 0x7e2553ff, 0x008751ff, 0xab5236ff, 0xffa300ff, 0xffec27ff, 0xfff1e8ff,
+        0xff004dff,
+    ];
+    let mut colors = vec![Rgba8::TRANSPARENT];
+    colors.extend(hex.iter().map(|&c: &u32| {
+        let [r, g, b, a] = c.to_be_bytes();
+        Rgba8::new(r, g, b, a)
+    }));
+    Palette::new(colors).unwrap()
+}
+
+/// Two frames of a 16x12 indexed scene, side by side with a 1-pixel gap: a background linked
+/// across both frames, a ball whose two cels share one image at two positions (the first
+/// partly off the canvas), a shadow at cel opacity 96, and an RGBA glow at layer opacity 200
+/// and cel opacity 128.
+#[test]
+fn composite_of_indexed_layers_with_cels_and_links() {
+    let mut doc = Document::with_palette(16, 12, scene_palette(), Some(0)).unwrap();
+    doc.add_frame(1).unwrap();
+    let back = doc
+        .add_layer("background", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    doc.write_indexed(back, 0, rect(0, 0, 16, 12), &[1; 192], None)
+        .unwrap();
+    doc.write_indexed(back, 0, rect(0, 9, 16, 3), &[3; 48], None)
+        .unwrap();
+    doc.link_cel(back, 0, 1).unwrap();
+
+    let shadow = doc
+        .add_layer("shadow", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    doc.write_indexed(shadow, 1, rect(6, 8, 5, 1), &[2; 5], None)
+        .unwrap();
+    doc.set_cel_opacity(shadow, 1, 96).unwrap();
+
+    let ball = doc
+        .add_layer("ball", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    #[rustfmt::skip]
+    let pixels = [
+        0, 5, 5, 5, 0,
+        5, 6, 7, 5, 5,
+        5, 7, 5, 5, 4,
+        5, 5, 5, 4, 4,
+        0, 4, 4, 4, 0,
+    ];
+    doc.write_indexed(ball, 0, rect(0, 3, 5, 5), &pixels, None)
+        .unwrap();
+    doc.set_cel_position(ball, 0, -2, 3).unwrap();
+    doc.link_cel(ball, 0, 1).unwrap();
+    doc.set_cel_position(ball, 1, 6, 2).unwrap();
+    // A pixel written through frame 1 shows in frame 0 too.
+    doc.write_indexed(ball, 1, rect(9, 2, 1, 1), &[8], None)
+        .unwrap();
+
+    let glow = doc
+        .add_layer("glow", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    paint(&mut doc, glow, rect(9, 6, 6, 4), [255, 241, 232, 255]);
+    doc.set_cel_opacity(glow, 0, 128).unwrap();
+    doc.set_opacity(glow, 200).unwrap();
+
+    let frames: Vec<_> = (0..2)
+        .map(|frame| doc.composite(frame, rect(0, 0, 16, 12)).unwrap())
+        .collect();
+    let mut bytes = Vec::new();
+    for y in 0..12 {
+        for (i, frame) in frames.iter().enumerate() {
+            if i > 0 {
+                bytes.extend_from_slice(&[0; 4]);
+            }
+            let row = 16 * 4 * y;
+            bytes.extend_from_slice(&frame.as_bytes()[row..row + 16 * 4]);
+        }
+    }
+    let image = RgbaBuffer::from_bytes(33, 12, bytes).unwrap();
+    octobit_golden::check_rgba("core/cels.png", &image);
 }
 
 /// Colors for shape sheets: background, outline, fill, and the shape's bounding rectangle.

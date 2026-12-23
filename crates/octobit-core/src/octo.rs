@@ -33,12 +33,32 @@
 //! blob, whose id is the layer id; a layer without a blob is transparent. [`read`] gives the
 //! frame the default duration of 100 ms, and [`write`](fn@write) does not store it.
 //!
+//! # Mapping to documents
+//!
+//! [`read`] gives an RGBA document: every layer is RGBA, and so is the color mode. A blob
+//! becomes a cel cropped to its pixels with alpha above 0; a layer without such pixels has
+//! no cel. Pixels with alpha 0 lose their hidden color. The colors of `documentPalette`
+//! become the document palette when each is a hex color such as `#ff004d` and there are 1
+//! to 256 of them; otherwise the palette is one transparent color. The transparent index is
+//! the first color with alpha 0, if there is one. [`OctoInfo`] keeps the full Studio
+//! palette. [`write`](fn@write) stores it unchanged when its colors are the document
+//! palette, and otherwise stores the document palette, keeping the id of each swatch and
+//! its name where its color is the same.
+//!
+//! [`write`](fn@write) refuses what version 1 cannot hold: more than one frame, indexed
+//! layers, cel opacity below 255 and pixels outside the canvas. Linked cels need two frames,
+//! so they are refused with them.
+//!
 //! # Layer ids
 //!
 //! [`write`](fn@write) uses the number of each [`LayerId`] as the layer's id in the file.
-//! [`read`] keeps these numbers when every layer id in a file is such a number, so ids survive
-//! a round trip. Otherwise, for example in files from Studio, which uses random strings, it
-//! numbers the layers from 1 in file order.
+//! [`read`] keeps these numbers when every layer id in a file is such a number and the
+//! largest leaves room for the other ids below `u32::MAX`, so layer ids survive a round
+//! trip. Otherwise, for example in files from Studio, which uses random strings, it numbers
+//! the layers from 1 in file order. The palette takes id 1 if no layer has it, as in a new
+//! document, and otherwise the next id. Each cel's image and the cel take the ids after
+//! that, in file order of their layers. Version 1 has no image or cel ids, so they do not
+//! survive a round trip.
 //!
 //! # Limits
 //!
@@ -60,10 +80,16 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use crate::document::{Content, DEFAULT_DURATION, Layer, MAX_DEPTH, Model, Props};
+use crate::document::{
+    CelData, Content, Layer, MAX_DEPTH, Model, Pixels, Props, check_canvas_size,
+};
+use crate::image::for_overlap;
 use crate::indexed::pixel_count;
+use crate::palette_file::parse_hex_color;
 use crate::png::{PngError, decode_rgba, encode_rgba};
-use crate::{Document, DocumentError, LayerId, Rgba8, RgbaBuffer};
+use crate::{
+    Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat, Rgba8, RgbaBuffer,
+};
 
 const MAGIC: &[u8; 4] = b"OCTO";
 /// The only version this module reads and writes.
@@ -130,6 +156,12 @@ pub enum OctoError {
         /// The number of frames in the document.
         frames: usize,
     },
+    /// The layer is indexed. Version 1 holds only RGBA layers.
+    IndexedLayer(LayerId),
+    /// The cel of the layer has an opacity below 255, which version 1 cannot hold.
+    CelOpacity(LayerId),
+    /// The cel of the layer has pixels outside the canvas, which version 1 would drop.
+    OffCanvas(LayerId),
 }
 
 impl fmt::Display for OctoError {
@@ -166,6 +198,20 @@ impl fmt::Display for OctoError {
             Self::TooManyFrames { frames } => {
                 write!(f, "an .octo version 1 file holds one frame, not {frames}")
             }
+            Self::IndexedLayer(id) => {
+                write!(
+                    f,
+                    "layer {id} is indexed, and .octo version 1 holds only RGBA"
+                )
+            }
+            Self::CelOpacity(id) => write!(
+                f,
+                "layer {id} has a cel opacity, which .octo version 1 cannot hold"
+            ),
+            Self::OffCanvas(id) => write!(
+                f,
+                "layer {id} has pixels outside the canvas, which .octo version 1 would drop"
+            ),
         }
     }
 }
@@ -470,7 +516,9 @@ pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
     }
 
     let (width, height) = (meta.width, meta.height);
-    if pixel_count(width, height).map_err(DocumentError::from)? > MAX_CANVAS_PIXELS {
+    if pixel_count(width, height).map_err(DocumentError::from)? > MAX_CANVAS_PIXELS
+        || check_canvas_size(width, height).is_err()
+    {
         return Err(OctoError::TooLarge { width, height });
     }
 
@@ -483,24 +531,44 @@ pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
         return Err(OctoError::TooManyPixels);
     }
 
+    // The palette takes id 1 if no layer has it, as in a new document, and otherwise the
+    // first id above the layers. Images and cels follow. Kept ids leave room for all of
+    // them below u32::MAX, so the document can still hand out ids.
+    let one_taken = scan.ids.contains("1");
+    let keep_ids = scan.numeric
+        && u64::from(scan.max_id) + u64::from(one_taken) + 2 * (blobs.len() as u64)
+            < u64::from(u32::MAX);
+    let last_layer = if keep_ids {
+        u64::from(scan.max_id)
+    } else {
+        scan.layers as u64
+    };
+    let palette_id = if last_layer == 0 || (keep_ids && !one_taken) {
+        1
+    } else {
+        last_layer + 1
+    };
+    let palette_id = u32::try_from(palette_id).map_err(|_| DocumentError::IdsExhausted)?;
+    let palette = match &meta.document_palette {
+        Some(json) => palette_from_hex(json.colors.iter().map(|c| c.hex.as_str())),
+        None => Palette::one(Rgba8::TRANSPARENT),
+    };
+    let transparent = palette
+        .colors()
+        .iter()
+        .position(|color| color.a == 0)
+        .and_then(|index| u8::try_from(index).ok());
+    let mut model = Model::new(width, height, palette, palette_id, transparent);
+    model.color_mode = PixelFormat::Rgba;
     let mut builder = Builder {
-        model: Model {
-            width,
-            height,
-            durations: vec![DEFAULT_DURATION],
-            roots: Vec::new(),
-            layers: BTreeMap::new(),
-        },
+        model,
         blobs,
         used: BTreeSet::new(),
-        keep_ids: scan.numeric && scan.max_id < u32::MAX,
+        keep_ids,
         next_id: 1,
+        next_object: last_layer.max(u64::from(palette_id)) + 1,
     };
     builder.model.roots = builder.build(&meta.layers, None)?;
-    if builder.keep_ids {
-        // Above every kept id, so the document never hands out one of them again.
-        builder.next_id = u64::from(scan.max_id) + 1;
-    }
     if let Some(&unused) = builder.blobs.keys().find(|&&id| !builder.used.contains(id)) {
         return Err(OctoError::UnknownBlob(unused.to_owned()));
     }
@@ -529,21 +597,28 @@ pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
             .unwrap_or_default(),
         unknown: meta.unknown,
     };
-    Ok((Document::from_model(builder.model, builder.next_id), info))
+    Ok((
+        Document::from_model(builder.model, builder.next_object),
+        info,
+    ))
 }
 
 /// Writes a document with one frame as a version 1 `.octo` file, which the legacy Studio
 /// opens.
 ///
 /// Blobs are RGBA PNG. Pixel layers whose pixels are all transparent get no blob. The
-/// frame's duration is not stored, because version 1 has none. The output is the same for
-/// the same document and info.
+/// document palette becomes Studio's palette, as described in the
+/// [module documentation](self). The frame's duration is not stored, because version 1 has
+/// none. The output is the same for the same document and info.
 ///
 /// # Errors
 ///
 /// Returns [`OctoError::NoLayers`] for a document without layers,
-/// [`OctoError::TooManyFrames`] for a document with more than one frame, [`OctoError::Png`]
-/// if a layer cannot be encoded and [`OctoError::TooLargeToWrite`] if a part does not fit
+/// [`OctoError::TooManyFrames`] for a document with more than one frame, which also rules
+/// out linked cels, [`OctoError::IndexedLayer`] for an indexed layer,
+/// [`OctoError::CelOpacity`] for a cel opacity below 255, [`OctoError::OffCanvas`] for a
+/// pixel that is not empty outside the canvas, [`OctoError::Png`] if a layer cannot be
+/// encoded and [`OctoError::TooLargeToWrite`] if a part does not fit
 /// the lengths of the format.
 pub fn write(doc: &Document, info: &OctoInfo) -> Result<Vec<u8>, OctoError> {
     let model = doc.model();
@@ -571,7 +646,7 @@ pub fn write(doc: &Document, info: &OctoInfo) -> Result<Vec<u8>, OctoError> {
         color_history: Some(info.color_history.clone()),
         scale: Some(info.scale),
         active_layer_index: Some(active as f64),
-        document_palette: Some(PaletteJson::from(&info.document_palette)),
+        document_palette: Some(palette_json(doc.palette(), &info.document_palette)),
         layers: layers_json(model, &model.roots),
         unknown: info.unknown.clone(),
     };
@@ -584,17 +659,10 @@ pub fn write(doc: &Document, info: &OctoInfo) -> Result<Vec<u8>, OctoError> {
     let meta = gz.finish().map_err(|e| OctoError::Gzip(e.to_string()))?;
 
     let mut blobs = Vec::new();
-    for id in &order {
-        let Some(Content::Pixel(cels)) = model.layers.get(id).map(|layer| &layer.content) else {
-            continue;
-        };
-        let Some(cel) = cels.first() else {
-            continue;
-        };
-        if cel.as_bytes().iter().skip(3).step_by(4).all(|&a| a == 0) {
-            continue;
+    for &id in &order {
+        if let Some(canvas) = blob(model, id)? {
+            blobs.push((id.to_string(), encode_rgba(&canvas)?));
         }
-        blobs.push((id.to_string(), encode_rgba(cel)?));
     }
 
     let mut out = Vec::new();
@@ -610,6 +678,91 @@ pub fn write(doc: &Document, info: &OctoInfo) -> Result<Vec<u8>, OctoError> {
         out.extend_from_slice(&png);
     }
     Ok(out)
+}
+
+/// Returns the pixels of a layer as an image of the canvas size, or `None` for a group and
+/// for a layer without visible pixels.
+fn blob(model: &Model, id: LayerId) -> Result<Option<RgbaBuffer>, OctoError> {
+    let Some(pixels) = model.pixels(id) else {
+        return Ok(None);
+    };
+    if pixels.format != PixelFormat::Rgba {
+        return Err(OctoError::IndexedLayer(id));
+    }
+    let Some((cel, image)) = pixels.cel(0) else {
+        return Ok(None);
+    };
+    if cel.opacity != 255 {
+        return Err(OctoError::CelOpacity(id));
+    }
+    let at = image.area_at(i64::from(cel.x), i64::from(cel.y));
+    let Some(content) = image.content(None) else {
+        return Ok(None);
+    };
+    let canvas = model.canvas();
+    if !canvas.contains(content.offset(at.x, at.y)) {
+        return Err(OctoError::OffCanvas(id));
+    }
+    let mut out = RgbaBuffer::new(model.width, model.height, Rgba8::TRANSPARENT)
+        .map_err(DocumentError::from)?;
+    for_overlap(
+        out.as_bytes_mut(),
+        canvas,
+        4,
+        image.bytes(),
+        at,
+        4,
+        |d, s| {
+            d.copy_from_slice(s);
+        },
+    );
+    Ok(Some(out))
+}
+
+/// Returns the colors of Studio's palette, or one transparent color if there are none,
+/// more than 256 or one that is not a hex color.
+fn palette_from_hex<'a>(mut hex: impl Iterator<Item = &'a str>) -> Palette {
+    hex.try_fold(Vec::new(), |mut colors, hex| {
+        colors.push(parse_hex_color(hex)?);
+        Some(colors)
+    })
+    .and_then(|colors| Palette::new(colors).ok())
+    .unwrap_or_else(|| Palette::one(Rgba8::TRANSPARENT))
+}
+
+/// Returns Studio's palette for a document: the one in `info` if its colors are the
+/// document palette, otherwise the document palette with the ids of the swatches in `info`
+/// and their names where the color is the same.
+fn palette_json(palette: &Palette, info: &DocumentPalette) -> PaletteJson {
+    let mut json = PaletteJson::from(info);
+    if palette_from_hex(info.colors.iter().map(|c| c.hex.as_str())) == *palette {
+        return json;
+    }
+    json.colors = palette
+        .colors()
+        .iter()
+        .enumerate()
+        .map(|(i, &color)| {
+            let swatch = info.colors.get(i);
+            let same = swatch.filter(|s| parse_hex_color(&s.hex) == Some(color));
+            SwatchJson {
+                id: swatch.map_or_else(|| format!("color-{i}"), |s| s.id.clone()),
+                hex: same.map_or_else(|| hex_color(color), |s| s.hex.clone()),
+                name: same.and_then(|s| s.name.clone()),
+            }
+        })
+        .collect();
+    json
+}
+
+/// Writes a color as Studio does, `#rrggbb`, with alpha as `#rrggbbaa` below 255.
+fn hex_color(color: Rgba8) -> String {
+    let Rgba8 { r, g, b, a } = color;
+    if a == 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
 }
 
 fn length<T: TryFrom<usize>>(len: usize) -> Result<T, OctoError> {
@@ -679,6 +832,7 @@ impl<'a> Input<'a> {
 /// What [`read`] learns about the layer tree before it allocates anything.
 #[derive(Default)]
 struct Scan {
+    layers: usize,
     pixel_layers: usize,
     ids: BTreeSet<String>,
     /// Whether every id is a number as `write` writes it, from 1 to `u32::MAX`.
@@ -703,6 +857,7 @@ impl Scan {
                 Ok(n) if n > 0 && n.to_string() == layer.id => self.max_id = self.max_id.max(n),
                 _ => self.numeric = false,
             }
+            self.layers += 1;
             self.pixel_layers += usize::from(layer.kind == KindJson::Pixel);
             self.visit(&layer.children, depth + 1)?;
         }
@@ -717,8 +872,11 @@ struct Builder<'a> {
     used: BTreeSet<String>,
     /// Whether layers keep the numbers in their file ids, as in files from `write`.
     keep_ids: bool,
-    /// The next id when layers are numbered in file order, then the document's next id.
+    /// The next id when layers are numbered in file order.
     next_id: u64,
+    /// The next id of an image or a cel, above every layer id and the palette; at the end
+    /// the document's next id.
+    next_object: u64,
 }
 
 impl Builder<'_> {
@@ -741,7 +899,7 @@ impl Builder<'_> {
             };
             let content = match json.kind {
                 KindJson::Group => Content::Group,
-                KindJson::Pixel => Content::Pixel(vec![self.cel(&json.id)?]),
+                KindJson::Pixel => Content::Pixel(self.cel(&json.id)?),
             };
             let mut props = Props::new(&json.name);
             props.visible = json.visible;
@@ -765,25 +923,53 @@ impl Builder<'_> {
         Ok(ids)
     }
 
-    /// Returns the pixels of a pixel layer, from its blob or transparent.
-    fn cel(&mut self, layer: &str) -> Result<RgbaBuffer, OctoError> {
+    /// Returns the cels of a pixel layer: one cropped to the pixels of its blob that are not
+    /// transparent, or none.
+    fn cel(&mut self, layer: &str) -> Result<Pixels, OctoError> {
         let (width, height) = (self.model.width, self.model.height);
+        let mut pixels = Pixels::new(PixelFormat::Rgba, 1);
         let Some(png) = self.blobs.get(layer) else {
-            return Ok(
-                RgbaBuffer::new(width, height, Rgba8::TRANSPARENT).map_err(DocumentError::from)?
-            );
+            return Ok(pixels);
         };
         check_png_size(layer, png, width, height)?;
-        let cel = decode_rgba(png)?;
-        if (cel.width(), cel.height()) != (width, height) {
+        let mut canvas = decode_rgba(png)?;
+        if (canvas.width(), canvas.height()) != (width, height) {
             return Err(OctoError::BlobSize {
                 id: layer.to_owned(),
-                width: cel.width(),
-                height: cel.height(),
+                width: canvas.width(),
+                height: canvas.height(),
             });
         }
         self.used.insert(layer.to_owned());
-        Ok(cel)
+        for pixel in canvas.as_bytes_mut().as_chunks_mut::<4>().0 {
+            if pixel[3] == 0 {
+                *pixel = [0; 4];
+            }
+        }
+        let image = Image::Rgba(canvas);
+        let Some(content) = image.content(None) else {
+            return Ok(pixels);
+        };
+        let image = if content == image.area_at(0, 0) {
+            image
+        } else {
+            image.region(content, 0).map_err(DocumentError::from)?
+        };
+        let id = ImageId::new(self.object_id()?);
+        let cel_id = self.object_id()?;
+        // The content lies on the canvas, whose size fits in i32.
+        let (Ok(x), Ok(y)) = (i32::try_from(content.x), i32::try_from(content.y)) else {
+            return Err(DocumentError::PositionOutOfRange.into());
+        };
+        pixels.cels = vec![Some(CelData::new(cel_id, id, x, y))];
+        pixels.images.insert(id, image);
+        Ok(pixels)
+    }
+
+    fn object_id(&mut self) -> Result<u32, OctoError> {
+        let raw = u32::try_from(self.next_object).map_err(|_| DocumentError::IdsExhausted)?;
+        self.next_object += 1;
+        Ok(raw)
     }
 }
 

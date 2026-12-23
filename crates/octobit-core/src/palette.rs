@@ -71,6 +71,24 @@ impl Palette {
     pub fn colors(&self) -> &[Rgba8] {
         &self.colors
     }
+
+    /// Returns a palette of one color.
+    pub(crate) fn one(color: Rgba8) -> Self {
+        Self {
+            colors: vec![color],
+        }
+    }
+
+    /// Replaces the color at `index`. Returns `false` if the palette is shorter.
+    pub(crate) fn set(&mut self, index: u8, color: Rgba8) -> bool {
+        match self.colors.get_mut(usize::from(index)) {
+            Some(slot) => {
+                *slot = color;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 #[cfg(test)]

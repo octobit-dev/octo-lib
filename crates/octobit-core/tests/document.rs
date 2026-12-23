@@ -1,7 +1,8 @@
 //! Tests of documents: layer operations, frames, compositing and history.
 
 use octobit_core::{
-    BufferError, Change, Document, DocumentError, Flip, LayerId, LayerKind, Place, Rect, Rgba8,
+    BufferError, Change, Document, DocumentError, Flip, LayerId, LayerKind, Palette, PixelFormat,
+    Place, Rect, Rgba8,
 };
 use proptest::prelude::*;
 
@@ -25,7 +26,7 @@ fn full(doc: &Document) -> Rect {
 fn fill(doc: &mut Document, layer: LayerId, frame: usize, color: [u8; 4]) {
     let r = full(doc);
     let bytes = color.repeat((r.width * r.height) as usize);
-    doc.write_pixels(layer, frame, r, &bytes).unwrap();
+    doc.write_rgba(layer, frame, r, &bytes, None).unwrap();
 }
 
 fn pixel(doc: &Document, frame: usize, x: u32, y: u32) -> Rgba8 {
@@ -52,33 +53,47 @@ fn a_new_document_has_one_frame_and_no_layers() {
     assert!(!doc.can_undo());
     assert_eq!(
         Document::new(0, 1),
-        Err(DocumentError::Buffer(BufferError::ZeroSize))
+        Err(DocumentError::CanvasSize {
+            width: 0,
+            height: 1
+        })
     );
 }
 
 #[test]
 fn places_new_layers_bottom_to_top() {
     let mut doc = Document::new(2, 2).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
-    let b = doc.add_layer("b", Place::Top).unwrap();
-    let c = doc.add_layer("c", Place::Below(a)).unwrap();
-    let d = doc.add_layer("d", Place::Above(a)).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    let b = doc.add_layer("b", Place::Top, PixelFormat::Rgba).unwrap();
+    let c = doc
+        .add_layer("c", Place::Below(a), PixelFormat::Rgba)
+        .unwrap();
+    let d = doc
+        .add_layer("d", Place::Above(a), PixelFormat::Rgba)
+        .unwrap();
     assert_eq!(names(&doc, doc.roots()), ["c", "a", "d", "b"]);
 
     let g = doc.add_group("g", Place::Top).unwrap();
-    let e = doc.add_layer("e", Place::Inside(g)).unwrap();
-    let f = doc.add_layer("f", Place::Inside(g)).unwrap();
+    let e = doc
+        .add_layer("e", Place::Inside(g), PixelFormat::Rgba)
+        .unwrap();
+    let f = doc
+        .add_layer("f", Place::Inside(g), PixelFormat::Rgba)
+        .unwrap();
     let group = doc.layer(g).unwrap();
     assert_eq!(group.kind(), LayerKind::Group);
     assert_eq!(group.children(), &[e, f]);
     assert_eq!(doc.layer(e).unwrap().parent(), Some(g));
     assert_eq!(group.cel(0), None);
     assert_eq!(doc.layer(b).unwrap().kind(), LayerKind::Pixel);
-    assert_eq!(doc.layer(c).unwrap().cel(0).unwrap().width(), 2);
+    assert_eq!(doc.layer(c).unwrap().format(), Some(PixelFormat::Rgba));
+    assert_eq!(group.format(), None);
+    // A new layer has no cels.
+    assert_eq!(doc.layer(c).unwrap().cel(0), None);
     assert!(d.get() > a.get());
 
     assert_eq!(
-        doc.add_layer("x", Place::Above(LayerId::new(99))),
+        doc.add_layer("x", Place::Above(LayerId::new(99)), PixelFormat::Rgba),
         Err(DocumentError::UnknownLayer(LayerId::new(99)))
     );
 }
@@ -86,12 +101,12 @@ fn places_new_layers_bottom_to_top() {
 #[test]
 fn layer_ids_are_never_reused() {
     let mut doc = Document::new(1, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
-    doc.undo();
-    let b = doc.add_layer("b", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.undo().unwrap();
+    let b = doc.add_layer("b", Place::Top, PixelFormat::Rgba).unwrap();
     assert_ne!(a, b);
     doc.remove_layer(b).unwrap();
-    doc.undo();
+    doc.undo().unwrap();
     assert_eq!(doc.roots(), &[b]);
 }
 
@@ -99,14 +114,16 @@ fn layer_ids_are_never_reused() {
 fn removing_a_group_removes_its_children_and_undo_restores_them() {
     let mut doc = Document::new(2, 1).unwrap();
     let g = doc.add_group("g", Place::Top).unwrap();
-    let a = doc.add_layer("a", Place::Inside(g)).unwrap();
+    let a = doc
+        .add_layer("a", Place::Inside(g), PixelFormat::Rgba)
+        .unwrap();
     fill(&mut doc, a, 0, RED);
     let before = doc.clone();
 
-    assert_eq!(doc.remove_layer(g), Ok(Change::Layers));
+    assert_eq!(doc.remove_layer(g), Ok(vec![Change::Layers]));
     assert!(doc.roots().is_empty());
     assert!(doc.layer(a).is_none());
-    assert_eq!(doc.undo(), Some(vec![Change::Layers]));
+    assert_eq!(doc.undo(), Ok(vec![Change::Layers]));
     assert_eq!(doc, before);
     assert_eq!(pixel(&doc, 0, 1, 0), Rgba8::opaque(255, 0, 0));
 }
@@ -114,8 +131,8 @@ fn removing_a_group_removes_its_children_and_undo_restores_them() {
 #[test]
 fn moves_layers_and_rejects_moves_into_their_own_subtree() {
     let mut doc = Document::new(1, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
-    let b = doc.add_layer("b", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    let b = doc.add_layer("b", Place::Top, PixelFormat::Rgba).unwrap();
     let g = doc.add_group("g", Place::Top).unwrap();
     let inner = doc.add_group("inner", Place::Inside(g)).unwrap();
 
@@ -146,7 +163,7 @@ fn moves_layers_and_rejects_moves_into_their_own_subtree() {
 
 fn undo_count(doc: &mut Document) -> usize {
     let mut count = 0;
-    while doc.undo().is_some() {
+    while !doc.undo().unwrap().is_empty() {
         count += 1;
     }
     count
@@ -162,17 +179,20 @@ fn rejects_nesting_deeper_than_32_levels() {
             .unwrap();
     }
     assert_eq!(
-        doc.add_layer("deep", Place::Inside(parent)),
+        doc.add_layer("deep", Place::Inside(parent), PixelFormat::Rgba),
         Err(DocumentError::TooDeep)
     );
     let grandparent = doc.layer(parent).unwrap().parent().unwrap();
     let top = doc.add_group("top", Place::Top).unwrap();
-    doc.add_layer("child", Place::Inside(top)).unwrap();
+    doc.add_layer("child", Place::Inside(top), PixelFormat::Rgba)
+        .unwrap();
     assert_eq!(
         doc.move_layer(top, Place::Inside(grandparent)),
         Err(DocumentError::TooDeep)
     );
-    let sibling = doc.add_layer("sibling", Place::Above(parent)).unwrap();
+    let sibling = doc
+        .add_layer("sibling", Place::Above(parent), PixelFormat::Rgba)
+        .unwrap();
     assert_eq!(
         doc.group_layers(&[parent, sibling], "g"),
         Err(DocumentError::TooDeep)
@@ -182,10 +202,10 @@ fn rejects_nesting_deeper_than_32_levels() {
 #[test]
 fn layer_properties_change_and_undo() {
     let mut doc = Document::new(1, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     doc.clear_history();
 
-    assert_eq!(doc.rename_layer(a, "ink"), Ok(Change::Layer(a)));
+    assert_eq!(doc.rename_layer(a, "ink"), Ok(vec![Change::Layer(a)]));
     doc.set_visible(a, false).unwrap();
     doc.set_locked(a, true).unwrap();
     doc.set_collapsed(a, true).unwrap();
@@ -200,7 +220,7 @@ fn layer_properties_change_and_undo() {
     assert_eq!(undo_count(&mut doc.clone()), 5);
 
     for _ in 0..5 {
-        assert_eq!(doc.undo(), Some(vec![Change::Layer(a)]));
+        assert_eq!(doc.undo(), Ok(vec![Change::Layer(a)]));
     }
     let layer = doc.layer(a).unwrap();
     assert_eq!(layer.name(), "a");
@@ -215,9 +235,9 @@ fn layer_properties_change_and_undo() {
 #[test]
 fn frames_carry_cels_and_durations() {
     let mut doc = Document::new(1, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     fill(&mut doc, a, 0, RED);
-    assert_eq!(doc.add_frame(1), Ok(Change::Frames));
+    assert_eq!(doc.add_frame(1), Ok(vec![Change::Frames]));
     assert_eq!(doc.frame_count(), 2);
     assert_eq!(doc.frame_duration(1), Some(100));
     assert_eq!(pixel(&doc, 1, 0, 0), Rgba8::TRANSPARENT);
@@ -237,46 +257,66 @@ fn frames_carry_cels_and_durations() {
         Err(DocumentError::FrameOutOfRange { frame: 3, count: 1 })
     );
 
-    doc.undo();
+    doc.undo().unwrap();
     assert_eq!(doc.frame_count(), 2);
     assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(0, 0, 255));
 
-    // A layer added later gets a cel in every frame.
-    let b = doc.add_layer("b", Place::Top).unwrap();
-    assert!(doc.layer(b).unwrap().cel(1).is_some());
+    // A new frame has no cels.
+    doc.add_frame(2).unwrap();
+    assert!(doc.layer(a).unwrap().cel(2).is_none());
+    assert_eq!(pixel(&doc, 2, 0, 0), Rgba8::TRANSPARENT);
 }
 
 #[test]
 fn pixel_writes_check_their_target() {
     let mut doc = Document::new(4, 4).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     let g = doc.add_group("g", Place::Top).unwrap();
     let dot = rect(3, 3, 1, 1);
 
+    // The first write creates a cel, the second writes into it.
     assert_eq!(
-        doc.write_pixels(a, 0, dot, &RED),
-        Ok(Change::Pixels {
+        doc.write_rgba(a, 0, dot, &RED, None),
+        Ok(vec![
+            Change::Cel { layer: a, frame: 0 },
+            Change::Pixels {
+                layer: a,
+                frame: 0,
+                rect: dot
+            }
+        ])
+    );
+    assert_eq!(
+        doc.write_rgba(a, 0, dot, &BLUE, None),
+        Ok(vec![Change::Pixels {
             layer: a,
             frame: 0,
             rect: dot
+        }])
+    );
+    assert_eq!(
+        doc.write_indexed(a, 0, dot, &[0], None),
+        Err(DocumentError::FormatMismatch {
+            layer: a,
+            format: PixelFormat::Rgba
         })
     );
     assert_eq!(
-        doc.write_pixels(g, 0, dot, &RED),
+        doc.write_rgba(g, 0, dot, &RED, None),
         Err(DocumentError::NotPixelLayer(g))
     );
     assert_eq!(
-        doc.write_pixels(a, 1, dot, &RED),
+        doc.write_rgba(a, 1, dot, &RED, None),
         Err(DocumentError::FrameOutOfRange { frame: 1, count: 1 })
     );
     for bad in [rect(3, 3, 2, 1), rect(u32::MAX, 0, 2, 1)] {
         assert_eq!(
-            doc.write_pixels(a, 0, bad, &[0; 8]),
+            doc.write_rgba(a, 0, bad, &[0; 8], None),
             Err(DocumentError::RectOutOfBounds(bad))
         );
     }
     assert_eq!(
-        doc.write_pixels(a, 0, dot, &[0; 3]),
+        doc.write_rgba(a, 0, dot, &[0; 3], None),
         Err(DocumentError::Buffer(BufferError::LengthMismatch {
             expected: 4,
             actual: 3
@@ -284,7 +324,7 @@ fn pixel_writes_check_their_target() {
     );
     doc.set_locked(a, true).unwrap();
     assert_eq!(
-        doc.write_pixels(a, 0, dot, &RED),
+        doc.write_rgba(a, 0, dot, &RED, None),
         Err(DocumentError::Locked(a))
     );
     assert_eq!(
@@ -296,37 +336,49 @@ fn pixel_writes_check_their_target() {
 #[test]
 fn a_stroke_is_one_undo_step() {
     let mut doc = Document::new(4, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     doc.clear_history();
 
     doc.begin_step();
     for x in 0..4 {
-        doc.write_pixels(a, 0, rect(x, 0, 1, 1), &RED).unwrap();
+        doc.write_rgba(a, 0, rect(x, 0, 1, 1), &RED, None).unwrap();
     }
     doc.end_step();
-    let changes = doc.undo().unwrap();
-    assert_eq!(changes.len(), 4);
-    assert_eq!(
-        changes[0],
+    // Undo reports the stroke as one rectangle and the cel that grew.
+    let stroke = vec![
+        Change::Cel { layer: a, frame: 0 },
         Change::Pixels {
             layer: a,
             frame: 0,
-            rect: rect(3, 0, 1, 1)
-        }
-    );
+            rect: rect(0, 0, 4, 1),
+        },
+    ];
+    let mut changes = doc.undo().unwrap();
+    changes.sort_by_key(|c| format!("{c:?}"));
+    assert_eq!(changes, stroke);
     assert_eq!(doc.composite(0, full(&doc)).unwrap().as_bytes(), &[0; 16]);
+    assert!(doc.layer(a).unwrap().cel(0).is_none());
     assert!(!doc.can_undo());
-    assert_eq!(doc.redo().map(|c| c.len()), Some(4));
+    let mut changes = doc.redo().unwrap();
+    changes.sort_by_key(|c| format!("{c:?}"));
+    assert_eq!(changes, stroke);
     assert_eq!(pixel(&doc, 0, 2, 0), Rgba8::opaque(255, 0, 0));
 
     // Nested steps count as one; undo ends an open step.
     doc.begin_step();
     doc.begin_step();
-    doc.write_pixels(a, 0, rect(0, 0, 1, 1), &BLUE).unwrap();
+    doc.write_rgba(a, 0, rect(0, 0, 1, 1), &BLUE, None).unwrap();
     doc.end_step();
-    doc.write_pixels(a, 0, rect(1, 0, 1, 1), &BLUE).unwrap();
+    doc.write_rgba(a, 0, rect(1, 0, 1, 1), &BLUE, None).unwrap();
     assert!(doc.can_undo());
-    assert_eq!(doc.undo().map(|c| c.len()), Some(2));
+    assert_eq!(
+        doc.undo(),
+        Ok(vec![Change::Pixels {
+            layer: a,
+            frame: 0,
+            rect: rect(0, 0, 2, 1)
+        }])
+    );
     assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(255, 0, 0));
 }
 
@@ -334,7 +386,7 @@ fn a_stroke_is_one_undo_step() {
 fn history_keeps_a_limited_number_of_steps() {
     let mut doc = Document::new(1, 1).unwrap();
     assert_eq!(doc.history_limit(), 50);
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     for opacity in 0..60 {
         doc.set_opacity(a, opacity).unwrap();
     }
@@ -349,51 +401,59 @@ fn history_keeps_a_limited_number_of_steps() {
 #[test]
 fn a_new_change_clears_redo() {
     let mut doc = Document::new(1, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     doc.set_opacity(a, 1).unwrap();
-    doc.undo();
+    doc.undo().unwrap();
     assert!(doc.can_redo());
     doc.set_opacity(a, 2).unwrap();
     assert!(!doc.can_redo());
-    assert_eq!(doc.redo(), None);
+    assert_eq!(doc.redo(), Ok(vec![]));
 }
 
 #[test]
 fn merges_layers_like_studio() {
     let mut doc = Document::new(2, 1).unwrap();
-    let bottom = doc.add_layer("bottom", Place::Top).unwrap();
-    let hidden = doc.add_layer("hidden", Place::Top).unwrap();
-    let top = doc.add_layer("top", Place::Top).unwrap();
-    doc.write_pixels(bottom, 0, rect(0, 0, 1, 1), &BLUE)
+    let bottom = doc
+        .add_layer("bottom", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    let hidden = doc
+        .add_layer("hidden", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    let top = doc.add_layer("top", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.write_rgba(bottom, 0, rect(0, 0, 1, 1), &BLUE, None)
         .unwrap();
     fill(&mut doc, hidden, 0, [0, 255, 0, 255]);
     doc.set_visible(hidden, false).unwrap();
-    doc.write_pixels(top, 0, rect(0, 0, 2, 1), &[RED, RED].concat())
+    doc.write_rgba(top, 0, rect(0, 0, 2, 1), &[RED, RED].concat(), None)
         .unwrap();
     doc.set_opacity(top, 128).unwrap();
     let before = doc.clone();
     let composite = doc.composite(0, full(&doc)).unwrap();
 
-    assert_eq!(doc.merge_layers(&[top, bottom, hidden]), Ok(Change::Layers));
+    let changes = doc.merge_layers(&[top, bottom, hidden]).unwrap();
+    assert!(changes.contains(&Change::Cel {
+        layer: bottom,
+        frame: 0
+    }));
+    assert_eq!(changes.last(), Some(&Change::Layers));
     assert_eq!(doc.roots(), &[bottom]);
     let merged = doc.layer(bottom).unwrap();
     assert_eq!(merged.name(), "bottom");
     assert_eq!(merged.opacity(), 255);
     // The merged layer looks like the visible layers did.
-    assert_eq!(merged.cel(0).unwrap(), &composite);
-    assert_eq!(
-        merged.cel(0).unwrap().as_bytes(),
-        &[128, 0, 127, 255, 255, 0, 0, 128]
-    );
+    let cel = merged.cel(0).unwrap();
+    assert_eq!((cel.x(), cel.y(), cel.width(), cel.height()), (0, 0, 2, 1));
+    assert_eq!(cel.image().bytes(), composite.as_bytes());
+    assert_eq!(cel.image().bytes(), &[128, 0, 127, 255, 255, 0, 0, 128]);
 
-    assert!(doc.undo().is_some());
+    assert!(!doc.undo().unwrap().is_empty());
     assert_eq!(doc, before);
     assert_eq!(
         doc.merge_layers(&[top, top]),
         Err(DocumentError::InvalidSelection)
     );
 
-    assert_eq!(doc.merge_down(top), Ok(Change::Layers));
+    assert!(doc.merge_down(top).is_ok());
     assert_eq!(doc.roots(), &[bottom, hidden]);
     assert_eq!(
         doc.merge_down(bottom),
@@ -404,9 +464,11 @@ fn merges_layers_like_studio() {
 #[test]
 fn merging_needs_pixel_layers_and_an_unlocked_target() {
     let mut doc = Document::new(1, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     let g = doc.add_group("g", Place::Top).unwrap();
-    let b = doc.add_layer("b", Place::Inside(g)).unwrap();
+    let b = doc
+        .add_layer("b", Place::Inside(g), PixelFormat::Rgba)
+        .unwrap();
     assert_eq!(
         doc.merge_layers(&[a, g]),
         Err(DocumentError::NotPixelLayer(g))
@@ -422,17 +484,17 @@ fn merging_needs_pixel_layers_and_an_unlocked_target() {
 #[test]
 fn groups_layers_in_place_of_the_highest_one() {
     let mut doc = Document::new(1, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
-    let b = doc.add_layer("b", Place::Top).unwrap();
-    let c = doc.add_layer("c", Place::Top).unwrap();
-    let d = doc.add_layer("d", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    let b = doc.add_layer("b", Place::Top, PixelFormat::Rgba).unwrap();
+    let c = doc.add_layer("c", Place::Top, PixelFormat::Rgba).unwrap();
+    let d = doc.add_layer("d", Place::Top, PixelFormat::Rgba).unwrap();
     let before = doc.clone();
 
     let g = doc.group_layers(&[a, c], "group").unwrap();
     assert_eq!(doc.roots(), &[b, g, d]);
     assert_eq!(doc.layer(g).unwrap().children(), &[a, c]);
     assert_eq!(doc.layer(a).unwrap().parent(), Some(g));
-    assert_eq!(doc.undo().map(|c| c.len()), Some(4));
+    assert_eq!(doc.undo(), Ok(vec![Change::Layers]));
     assert_eq!(doc, before);
 
     // The topmost layer of a list leaves the group on top.
@@ -448,58 +510,100 @@ fn groups_layers_in_place_of_the_highest_one() {
 #[test]
 fn resizes_the_canvas_with_an_offset() {
     let mut doc = Document::new(2, 2).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     let bytes: Vec<u8> = (1..=16).collect();
-    doc.write_pixels(a, 0, full(&doc), &bytes).unwrap();
+    doc.write_rgba(a, 0, full(&doc), &bytes, None).unwrap();
     let before = doc.clone();
 
-    assert_eq!(doc.resize_canvas(3, 2, 1, -1), Ok(Change::Canvas));
+    assert_eq!(doc.resize_canvas(3, 2, 1, -1), Ok(vec![Change::Canvas]));
     assert_eq!((doc.width(), doc.height()), (3, 2));
-    let cel = doc.layer(a).unwrap().cel(0).unwrap();
     assert_eq!(
-        cel.as_bytes(),
+        doc.composite(0, full(&doc)).unwrap().as_bytes(),
         &[
             0, 0, 0, 0, 9, 10, 11, 12, 13, 14, 15, 16, //
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ]
     );
-    assert_eq!(doc.undo(), Some(vec![Change::Canvas]));
+    // The cel moved and kept the pixels that left the canvas.
+    let cel = doc.layer(a).unwrap().cel(0).unwrap();
+    assert_eq!((cel.x(), cel.y()), (1, -1));
+    assert_eq!(cel.image().bytes(), &bytes[..]);
+    assert_eq!(doc.undo(), Ok(vec![Change::Canvas]));
     assert_eq!(doc, before);
     assert_eq!(
         doc.resize_canvas(0, 2, 0, 0),
-        Err(DocumentError::Buffer(BufferError::ZeroSize))
+        Err(DocumentError::CanvasSize {
+            width: 0,
+            height: 2
+        })
     );
-    // Offsets far outside give an empty canvas.
+    assert_eq!(doc.resize_canvas(2, 2, 0, 0), Ok(vec![]));
+
+    // Offsets far outside give an empty canvas, and moving back restores it.
     doc.resize_canvas(2, 2, i32::MIN, i32::MAX).unwrap();
-    assert_eq!(doc.layer(a).unwrap().cel(0).unwrap().as_bytes(), &[0; 16]);
+    assert_eq!(doc.composite(0, full(&doc)).unwrap().as_bytes(), &[0; 16]);
+    assert_eq!(
+        doc.resize_canvas(2, 2, -1, 0),
+        Err(DocumentError::PositionOutOfRange)
+    );
+    doc.resize_canvas(2, 2, i32::MAX, i32::MIN).unwrap();
+    doc.resize_canvas(2, 2, 1, 1).unwrap();
+    assert_eq!(doc, before);
 }
 
 #[test]
 fn flips_a_cel() {
     let mut doc = Document::new(2, 2).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     let bytes: Vec<u8> = (1..=16).collect();
-    doc.write_pixels(a, 0, full(&doc), &bytes).unwrap();
+    doc.write_rgba(a, 0, full(&doc), &bytes, None).unwrap();
 
     doc.flip_layer(a, 0, Flip::Horizontal).unwrap();
     assert_eq!(
-        doc.layer(a).unwrap().cel(0).unwrap().as_bytes(),
+        doc.layer(a).unwrap().cel(0).unwrap().image().bytes(),
         &[5, 6, 7, 8, 1, 2, 3, 4, 13, 14, 15, 16, 9, 10, 11, 12]
     );
-    doc.undo();
+    doc.undo().unwrap();
     doc.flip_layer(a, 0, Flip::Vertical).unwrap();
     assert_eq!(
-        doc.layer(a).unwrap().cel(0).unwrap().as_bytes(),
+        doc.layer(a).unwrap().cel(0).unwrap().image().bytes(),
         &[9, 10, 11, 12, 13, 14, 15, 16, 1, 2, 3, 4, 5, 6, 7, 8]
     );
 }
 
 #[test]
+fn flipping_mirrors_the_cel_position_on_the_canvas() {
+    let mut doc = Document::new(5, 3).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.write_rgba(a, 0, rect(0, 0, 2, 1), &[RED, BLUE].concat(), None)
+        .unwrap();
+    let before = doc.composite(0, full(&doc)).unwrap();
+    doc.flip_layer(a, 0, Flip::Horizontal).unwrap();
+    let cel = doc.layer(a).unwrap().cel(0).unwrap();
+    assert_eq!((cel.x(), cel.y()), (3, 0));
+    assert_eq!(pixel(&doc, 0, 3, 0), Rgba8::opaque(0, 0, 255));
+    assert_eq!(pixel(&doc, 0, 4, 0), Rgba8::opaque(255, 0, 0));
+    doc.flip_layer(a, 0, Flip::Vertical).unwrap();
+    assert_eq!(doc.layer(a).unwrap().cel(0).unwrap().y(), 2);
+    doc.flip_layer(a, 0, Flip::Vertical).unwrap();
+    doc.flip_layer(a, 0, Flip::Horizontal).unwrap();
+    assert_eq!(doc.composite(0, full(&doc)).unwrap(), before);
+
+    // Without a cel there is nothing to flip.
+    let b = doc.add_layer("b", Place::Top, PixelFormat::Rgba).unwrap();
+    assert_eq!(doc.flip_layer(b, 0, Flip::Vertical), Ok(vec![]));
+}
+
+#[test]
 fn composites_opacity_hidden_layers_and_groups() {
     let mut doc = Document::new(1, 1).unwrap();
-    let back = doc.add_layer("back", Place::Top).unwrap();
+    let back = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
     fill(&mut doc, back, 0, [0, 0, 0, 255]);
-    let white = doc.add_layer("white", Place::Top).unwrap();
+    let white = doc
+        .add_layer("white", Place::Top, PixelFormat::Rgba)
+        .unwrap();
     fill(&mut doc, white, 0, [255, 255, 255, 255]);
     doc.set_opacity(white, 128).unwrap();
     assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(128, 128, 128));
@@ -512,7 +616,9 @@ fn composites_opacity_hidden_layers_and_groups() {
     // its own first, so the red layer inside covers the white one completely.
     let g = doc.group_layers(&[white], "g");
     assert_eq!(g, Err(DocumentError::InvalidSelection));
-    let red = doc.add_layer("red", Place::Above(white)).unwrap();
+    let red = doc
+        .add_layer("red", Place::Above(white), PixelFormat::Rgba)
+        .unwrap();
     fill(&mut doc, red, 0, RED);
     let g = doc.group_layers(&[white, red], "g").unwrap();
     doc.set_opacity(white, 255).unwrap();
@@ -526,9 +632,14 @@ fn composites_opacity_hidden_layers_and_groups() {
 #[test]
 fn children_of_a_pixel_layer_are_clipped_to_it() {
     let mut doc = Document::new(2, 1).unwrap();
-    let base = doc.add_layer("base", Place::Top).unwrap();
-    doc.write_pixels(base, 0, rect(0, 0, 1, 1), &BLUE).unwrap();
-    let clipped = doc.add_layer("clipped", Place::Inside(base)).unwrap();
+    let base = doc
+        .add_layer("base", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(base, 0, rect(0, 0, 1, 1), &BLUE, None)
+        .unwrap();
+    let clipped = doc
+        .add_layer("clipped", Place::Inside(base), PixelFormat::Rgba)
+        .unwrap();
     fill(&mut doc, clipped, 0, RED);
     assert_eq!(
         doc.composite(0, full(&doc)).unwrap().as_bytes(),
@@ -539,7 +650,7 @@ fn children_of_a_pixel_layer_are_clipped_to_it() {
 #[test]
 fn an_empty_rect_writes_nothing_anywhere() {
     let mut doc = Document::new(4, 4).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
     doc.clear_history();
     let before = doc.clone();
     for empty in [
@@ -548,16 +659,9 @@ fn an_empty_rect_writes_nothing_anywhere() {
         rect(9, 9, 0, 0),
         rect(u32::MAX, u32::MAX, 0, 5),
     ] {
+        assert_eq!(doc.write_rgba(a, 0, empty, &[], None), Ok(vec![]));
         assert_eq!(
-            doc.write_pixels(a, 0, empty, &[]),
-            Ok(Change::Pixels {
-                layer: a,
-                frame: 0,
-                rect: empty
-            })
-        );
-        assert_eq!(
-            doc.write_pixels(a, 0, empty, &RED),
+            doc.write_rgba(a, 0, empty, &RED, None),
             Err(DocumentError::Buffer(BufferError::LengthMismatch {
                 expected: 0,
                 actual: 4
@@ -568,42 +672,19 @@ fn an_empty_rect_writes_nothing_anywhere() {
     assert!(!doc.can_undo());
     // The target is still checked.
     assert_eq!(
-        doc.write_pixels(a, 1, rect(0, 0, 0, 0), &[]),
+        doc.write_rgba(a, 1, rect(0, 0, 0, 0), &[], None),
         Err(DocumentError::FrameOutOfRange { frame: 1, count: 1 })
     );
 }
 
 #[test]
-fn composite_reports_a_rect_too_large_for_memory() {
-    // On 32-bit targets the document itself is too large; on 64-bit targets its cel bytes
-    // fit in usize, but not in memory.
-    match Document::new(1 << 31, 1 << 30) {
-        Ok(mut doc) => {
-            let full = full(&doc);
-            let too_large = Err(DocumentError::Buffer(BufferError::TooLarge {
-                width: 1 << 31,
-                height: 1 << 30,
-            }));
-            assert_eq!(doc.composite(0, full), too_large);
-            let g = doc.add_group("g", Place::Top).unwrap();
-            doc.set_opacity(g, 128).unwrap();
-            assert_eq!(doc.composite(0, full), too_large);
-        }
-        Err(error) => assert!(matches!(
-            error,
-            DocumentError::Buffer(BufferError::TooLarge { .. })
-        )),
-    }
-}
-
-#[test]
-fn resize_checks_the_byte_count_like_new() {
+fn resize_checks_the_size_like_new() {
     let mut doc = Document::new(2, 2).unwrap();
     let max = u32::MAX;
-    let too_large = Err(DocumentError::Buffer(BufferError::TooLarge {
+    let too_large = Err(DocumentError::CanvasSize {
         width: max,
         height: max,
-    }));
+    });
     assert_eq!(Document::new(max, max).map(|_| ()), too_large);
     assert_eq!(doc.resize_canvas(max, max, 0, 0).map(|_| ()), too_large);
     assert_eq!((doc.width(), doc.height()), (2, 2));
@@ -612,27 +693,27 @@ fn resize_checks_the_byte_count_like_new() {
 #[test]
 fn can_undo_and_can_redo_match_undo_and_redo() {
     let mut doc = Document::new(2, 1).unwrap();
-    let a = doc.add_layer("a", Place::Top).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
 
     // Without history, an open step is dropped when it ends.
     doc.set_history_limit(0);
     doc.begin_step();
-    doc.write_pixels(a, 0, rect(0, 0, 1, 1), &RED).unwrap();
+    doc.write_rgba(a, 0, rect(0, 0, 1, 1), &RED, None).unwrap();
     assert!(!doc.can_undo());
-    assert_eq!(doc.undo(), None);
+    assert_eq!(doc.undo(), Ok(vec![]));
 
     // An open step with changes clears redo when it ends.
     doc.set_history_limit(50);
     doc.set_opacity(a, 1).unwrap();
-    doc.undo();
+    doc.undo().unwrap();
     assert!(doc.can_redo());
     doc.begin_step();
     assert!(doc.can_redo());
     doc.set_opacity(a, 2).unwrap();
     assert!(!doc.can_redo());
-    assert_eq!(doc.redo(), None);
+    assert_eq!(doc.redo(), Ok(vec![]));
     assert!(doc.can_undo());
-    assert!(doc.undo().is_some());
+    assert!(!doc.undo().unwrap().is_empty());
 }
 
 #[test]
@@ -671,8 +752,9 @@ fn random_document() -> impl Strategy<Value = Document> {
             } else {
                 Place::Top
             };
-            let id = doc.add_layer("l", place).unwrap();
-            doc.write_pixels(id, 0, rect(0, 0, 4, 4), &bytes).unwrap();
+            let id = doc.add_layer("l", place, PixelFormat::Rgba).unwrap();
+            doc.write_rgba(id, 0, rect(0, 0, 4, 4), &bytes, None)
+                .unwrap();
             doc.set_opacity(id, opacity).unwrap();
             doc.set_visible(id, visible).unwrap();
         }
@@ -686,9 +768,9 @@ proptest! {
         mut doc in random_document(),
         colors in prop::collection::vec(any::<[u8; 3]>(), 16),
     ) {
-        let top = doc.add_layer("top", Place::Top).unwrap();
+        let top = doc.add_layer("top", Place::Top, PixelFormat::Rgba).unwrap();
         let bytes: Vec<u8> = colors.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
-        doc.write_pixels(top, 0, rect(0, 0, 4, 4), &bytes).unwrap();
+        doc.write_rgba(top, 0, rect(0, 0, 4, 4), &bytes, None).unwrap();
         let composite = doc.composite(0, rect(0, 0, 4, 4)).unwrap();
         prop_assert_eq!(composite.as_bytes(), &bytes[..]);
     }
@@ -703,9 +785,9 @@ proptest! {
         let before = doc.composite(0, rect(0, 0, 4, 4)).unwrap();
         let roots = doc.roots().to_vec();
         let place = roots.get(position).map_or(Place::Top, |&id| Place::Below(id));
-        let layer = doc.add_layer("clear", place).unwrap();
+        let layer = doc.add_layer("clear", place, PixelFormat::Rgba).unwrap();
         if zero_opacity {
-            doc.write_pixels(layer, 0, rect(0, 0, 4, 4), &[255; 64]).unwrap();
+            doc.write_rgba(layer, 0, rect(0, 0, 4, 4), &[255; 64], None).unwrap();
             doc.set_opacity(layer, 0).unwrap();
         } else {
             doc.set_opacity(layer, opacity).unwrap();
@@ -732,13 +814,8 @@ proptest! {
     fn undo_and_redo_walk_back_and_forth_through_random_edits(
         ops in prop::collection::vec(op(), 1..40),
     ) {
-        let mut doc = Document::new(4, 3).unwrap();
+        let mut doc = start_document();
         doc.set_history_limit(usize::MAX);
-        let a = doc.add_layer("a", Place::Top).unwrap();
-        doc.write_pixels(a, 0, rect(0, 0, 2, 2), &[7; 16]).unwrap();
-        let g = doc.add_group("g", Place::Top).unwrap();
-        doc.add_layer("b", Place::Inside(g)).unwrap();
-        doc.clear_history();
         let start = doc.clone();
 
         let mut steps = 0;
@@ -750,20 +827,136 @@ proptest! {
         let end = doc.clone();
 
         let mut undone = 0;
-        while doc.undo().is_some() {
+        while !doc.undo().unwrap().is_empty() {
             undone += 1;
         }
         prop_assert!(undone <= steps);
         prop_assert_eq!(&doc, &start);
-        while doc.redo().is_some() {}
+        while doc.can_redo() {
+        doc.redo().unwrap();
+    }
         prop_assert_eq!(&doc, &end);
     }
+
+    #[test]
+    fn changes_cover_every_pixel_that_looks_different(
+        setup in prop::collection::vec(op(), 0..12),
+        op in op(),
+    ) {
+        let mut doc = start_document();
+        for op in &setup {
+            apply(&mut doc, op);
+        }
+        let before = doc.clone();
+        let mut changes = Vec::new();
+        apply_with(&mut doc, &op, &mut changes);
+        let broad = changes.iter().any(|c| {
+            !matches!(c, Change::Pixels { .. } | Change::Cel { .. } | Change::ColorMode)
+        });
+        if broad {
+            // Layer, frame, canvas and palette changes ask for a full redraw.
+            return Ok(());
+        }
+        for frame in 0..doc.frame_count() {
+            let old = before.composite(frame, full(&before)).unwrap();
+            let new = doc.composite(frame, full(&doc)).unwrap();
+            for y in 0..doc.height() {
+                for x in 0..doc.width() {
+                    if old.get(x, y) == new.get(x, y) {
+                        continue;
+                    }
+                    let covered = changes.iter().any(|c| match *c {
+                        Change::Pixels { frame: f, rect: r, .. } => {
+                            f == frame && x >= r.x && y >= r.y && x - r.x < r.width && y - r.y < r.height
+                        }
+                        _ => false,
+                    });
+                    prop_assert!(covered, "pixel ({}, {}) of frame {} changed unreported", x, y, frame);
+                }
+            }
+        }
+        // Undo reports what the operation reported, apart from order, once per layer and
+        // frame.
+        if !changes.is_empty() {
+            let undone = doc.undo().unwrap();
+            prop_assert_eq!(merged(&undone), undone.len());
+            prop_assert_eq!(sorted(undone), sorted(changes));
+            prop_assert_eq!(&doc, &before);
+        }
+    }
+}
+
+/// Returns how many changes a list holds once rectangles of the same layer and frame are
+/// joined and repeated changes dropped.
+fn merged(changes: &[Change]) -> usize {
+    let mut keys: Vec<String> = changes
+        .iter()
+        .map(|c| match *c {
+            Change::Pixels { layer, frame, .. } => format!("pixels {layer} {frame}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys.len()
+}
+
+/// Sorts changes, with the rectangles of one layer and frame joined.
+fn sorted(changes: Vec<Change>) -> Vec<String> {
+    let mut rects: std::collections::BTreeMap<(LayerId, usize), Rect> = Default::default();
+    let mut out: Vec<String> = Vec::new();
+    for change in changes {
+        match change {
+            Change::Pixels {
+                layer,
+                frame,
+                rect: r,
+            } => {
+                let joined = rects.entry((layer, frame)).or_insert(r);
+                let right = (joined.x + joined.width).max(r.x + r.width);
+                let bottom = (joined.y + joined.height).max(r.y + r.height);
+                joined.x = joined.x.min(r.x);
+                joined.y = joined.y.min(r.y);
+                joined.width = right - joined.x;
+                joined.height = bottom - joined.y;
+            }
+            other => out.push(format!("{other:?}")),
+        }
+    }
+    out.extend(rects.iter().map(|(key, r)| format!("{key:?} {r:?}")));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A 4x3 indexed document with a 4-color palette, an RGBA layer with pixels and a group
+/// with an indexed layer, and no history.
+fn start_document() -> Document {
+    let palette = Palette::new(vec![
+        Rgba8::TRANSPARENT,
+        Rgba8::opaque(255, 0, 0),
+        Rgba8::new(0, 255, 0, 128),
+        Rgba8::opaque(0, 0, 255),
+    ])
+    .unwrap();
+    let mut doc = Document::with_palette(4, 3, palette, Some(0)).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.write_rgba(a, 0, rect(0, 0, 2, 2), &[7; 16], None)
+        .unwrap();
+    let g = doc.add_group("g", Place::Top).unwrap();
+    let b = doc
+        .add_layer("b", Place::Inside(g), PixelFormat::Indexed)
+        .unwrap();
+    doc.write_indexed(b, 0, rect(1, 1, 2, 1), &[1, 2], None)
+        .unwrap();
+    doc.clear_history();
+    doc
 }
 
 /// One random operation. Numbers pick layers and frames modulo what exists.
 #[derive(Debug, Clone)]
 enum Op {
-    AddLayer(usize, u8),
+    AddLayer(usize, u8, bool),
     AddGroup(usize, u8),
     Remove(usize),
     Move(usize, usize, u8),
@@ -775,19 +968,30 @@ enum Op {
     RemoveFrame(usize),
     MoveFrame(usize, usize),
     Duration(usize, u32),
-    Write(usize, usize, u32, u32, u8),
+    Write(usize, usize, Rect, u8),
     Merge(Vec<usize>),
     MergeDown(usize),
     Group(Vec<usize>),
     Resize(u32, u32, i32, i32),
     Flip(usize, usize, bool),
     Stroke(usize, Vec<(u32, u32)>),
+    Link(usize, usize, usize),
+    Unlink(usize, usize),
+    Crop(usize, usize),
+    RemoveCel(usize, usize),
+    MoveCel(usize, usize, i32, i32),
+    CelOpacity(usize, usize, u8),
+    PaletteColor(u8, u8),
+    Palette(usize),
+    Transparent(Option<u8>),
+    ColorMode(bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
     let i = || 0usize..16;
+    let area = (0u32..5, 0u32..4, 0u32..4, 0u32..3).prop_map(|(x, y, w, h)| rect(x, y, w, h));
     prop_oneof![
-        (i(), 0u8..4).prop_map(|(a, p)| Op::AddLayer(a, p)),
+        (i(), 0u8..4, any::<bool>()).prop_map(|(a, p, f)| Op::AddLayer(a, p, f)),
         (i(), 0u8..4).prop_map(|(a, p)| Op::AddGroup(a, p)),
         i().prop_map(Op::Remove),
         (i(), i(), 0u8..4).prop_map(|(a, b, p)| Op::Move(a, b, p)),
@@ -799,14 +1003,24 @@ fn op() -> impl Strategy<Value = Op> {
         i().prop_map(Op::RemoveFrame),
         (i(), i()).prop_map(|(a, b)| Op::MoveFrame(a, b)),
         (i(), 0u32..500).prop_map(|(a, d)| Op::Duration(a, d)),
-        (i(), i(), 0u32..4, 0u32..3, any::<u8>())
-            .prop_map(|(a, f, x, y, v)| Op::Write(a, f, x, y, v)),
+        (i(), i(), area.clone(), any::<u8>()).prop_map(|(a, f, r, v)| Op::Write(a, f, r, v)),
         prop::collection::vec(i(), 0..4).prop_map(Op::Merge),
         i().prop_map(Op::MergeDown),
         prop::collection::vec(i(), 0..4).prop_map(Op::Group),
         (1u32..6, 1u32..6, -3i32..3, -3i32..3).prop_map(|(w, h, x, y)| Op::Resize(w, h, x, y)),
         (i(), i(), any::<bool>()).prop_map(|(a, f, h)| Op::Flip(a, f, h)),
         (i(), prop::collection::vec((0u32..4, 0u32..3), 1..5)).prop_map(|(a, p)| Op::Stroke(a, p)),
+        (i(), i(), area, any::<u8>()).prop_map(|(a, f, r, v)| Op::Write(a, f, r, v)),
+        (i(), i(), i()).prop_map(|(a, f, t)| Op::Link(a, f, t)),
+        (i(), i()).prop_map(|(a, f)| Op::Unlink(a, f)),
+        (i(), i()).prop_map(|(a, f)| Op::Crop(a, f)),
+        (i(), i()).prop_map(|(a, f)| Op::RemoveCel(a, f)),
+        (i(), i(), -5i32..5, -4i32..4).prop_map(|(a, f, x, y)| Op::MoveCel(a, f, x, y)),
+        (i(), i(), any::<u8>()).prop_map(|(a, f, o)| Op::CelOpacity(a, f, o)),
+        (0u8..5, any::<u8>()).prop_map(|(i, v)| Op::PaletteColor(i, v)),
+        (1usize..6).prop_map(Op::Palette),
+        prop::option::of(0u8..6).prop_map(Op::Transparent),
+        any::<bool>().prop_map(Op::ColorMode),
     ]
 }
 
@@ -836,59 +1050,141 @@ fn place(layers: &[LayerId], index: usize, kind: u8) -> Place {
 
 /// Applies an operation and returns whether it succeeded.
 fn apply(doc: &mut Document, op: &Op) -> bool {
+    apply_with(doc, op, &mut Vec::new())
+}
+
+/// Pixels of one value for a layer, in its format.
+fn pixels_for(doc: &Document, layer: LayerId, pixels: u32, value: u8) -> Vec<u8> {
+    match doc.layer(layer).and_then(|l| l.format()) {
+        Some(PixelFormat::Indexed) => vec![value % 5; pixels as usize],
+        _ => [value, 0, 255 - value, value].repeat(pixels as usize),
+    }
+}
+
+/// Applies an operation, collects what changed and returns whether it succeeded.
+fn apply_with(doc: &mut Document, op: &Op, changes: &mut Vec<Change>) -> bool {
     let layers = all_layers(doc);
     let pick = |i: usize| layers.get(i % layers.len().max(1)).copied();
     let missing = LayerId::new(u32::MAX);
     let frame = |f: usize| f % (doc.frame_count() + 1);
+    let mut keep = |result: Result<Vec<Change>, DocumentError>| match result {
+        Ok(list) => {
+            changes.extend(list);
+            true
+        }
+        Err(_) => false,
+    };
+    let write = |doc: &mut Document, layer: LayerId, frame: usize, r: Rect, value: u8| {
+        let bytes = pixels_for(doc, layer, r.width * r.height, value);
+        match doc.layer(layer).and_then(|l| l.format()) {
+            Some(PixelFormat::Indexed) => doc.write_indexed(layer, frame, r, &bytes, None),
+            _ => doc.write_rgba(layer, frame, r, &bytes, None),
+        }
+    };
     match op {
-        Op::AddLayer(a, p) => doc.add_layer("n", place(&layers, *a, *p)).is_ok(),
-        Op::AddGroup(a, p) => doc.add_group("n", place(&layers, *a, *p)).is_ok(),
-        Op::Remove(a) => doc.remove_layer(pick(*a).unwrap_or(missing)).is_ok(),
-        Op::Move(a, b, p) => doc
-            .move_layer(pick(*a).unwrap_or(missing), place(&layers, *b, *p))
-            .is_ok(),
-        Op::Rename(a) => doc.rename_layer(pick(*a).unwrap_or(missing), "r").is_ok(),
-        Op::Visible(a, v) => doc.set_visible(pick(*a).unwrap_or(missing), *v).is_ok(),
-        Op::Locked(a, v) => doc.set_locked(pick(*a).unwrap_or(missing), *v).is_ok(),
-        Op::Opacity(a, v) => doc.set_opacity(pick(*a).unwrap_or(missing), *v).is_ok(),
-        Op::AddFrame(f) => doc.add_frame(frame(*f)).is_ok(),
-        Op::RemoveFrame(f) => doc.remove_frame(frame(*f)).is_ok(),
-        Op::MoveFrame(f, t) => doc.move_frame(frame(*f), frame(*t)).is_ok(),
-        Op::Duration(f, d) => doc.set_frame_duration(frame(*f), *d).is_ok(),
-        Op::Write(a, f, x, y, v) => doc
-            .write_pixels(
-                pick(*a).unwrap_or(missing),
-                frame(*f),
-                rect(*x, *y, 1, 1),
-                &[*v, 0, 255 - *v, *v],
-            )
-            .is_ok(),
+        Op::AddLayer(a, p, indexed) => {
+            let format = if *indexed {
+                PixelFormat::Indexed
+            } else {
+                PixelFormat::Rgba
+            };
+            let added = doc.add_layer("n", place(&layers, *a, *p), format).is_ok();
+            if added {
+                changes.push(Change::Layers);
+            }
+            added
+        }
+        Op::AddGroup(a, p) => {
+            let added = doc.add_group("n", place(&layers, *a, *p)).is_ok();
+            if added {
+                changes.push(Change::Layers);
+            }
+            added
+        }
+        Op::Remove(a) => keep(doc.remove_layer(pick(*a).unwrap_or(missing))),
+        Op::Move(a, b, p) => {
+            keep(doc.move_layer(pick(*a).unwrap_or(missing), place(&layers, *b, *p)))
+        }
+        Op::Rename(a) => keep(doc.rename_layer(pick(*a).unwrap_or(missing), "r")),
+        Op::Visible(a, v) => keep(doc.set_visible(pick(*a).unwrap_or(missing), *v)),
+        Op::Locked(a, v) => keep(doc.set_locked(pick(*a).unwrap_or(missing), *v)),
+        Op::Opacity(a, v) => keep(doc.set_opacity(pick(*a).unwrap_or(missing), *v)),
+        Op::AddFrame(f) => keep(doc.add_frame(frame(*f))),
+        Op::RemoveFrame(f) => keep(doc.remove_frame(frame(*f))),
+        Op::MoveFrame(f, t) => keep(doc.move_frame(frame(*f), frame(*t))),
+        Op::Duration(f, d) => keep(doc.set_frame_duration(frame(*f), *d)),
+        Op::Write(a, f, r, v) => {
+            let f = frame(*f);
+            keep(write(doc, pick(*a).unwrap_or(missing), f, *r, *v))
+        }
         Op::Merge(ids) => {
             let ids: Vec<_> = ids.iter().filter_map(|&i| pick(i)).collect();
-            doc.merge_layers(&ids).is_ok()
+            keep(doc.merge_layers(&ids))
         }
-        Op::MergeDown(a) => doc.merge_down(pick(*a).unwrap_or(missing)).is_ok(),
+        Op::MergeDown(a) => keep(doc.merge_down(pick(*a).unwrap_or(missing))),
         Op::Group(ids) => {
             let ids: Vec<_> = ids.iter().filter_map(|&i| pick(i)).collect();
-            doc.group_layers(&ids, "g").is_ok()
+            let grouped = doc.group_layers(&ids, "g").is_ok();
+            if grouped {
+                changes.push(Change::Layers);
+            }
+            grouped
         }
-        Op::Resize(w, h, x, y) => doc.resize_canvas(*w, *h, *x, *y).is_ok(),
+        Op::Resize(w, h, x, y) => keep(doc.resize_canvas(*w, *h, *x, *y)),
         Op::Flip(a, f, h) => {
             let flip = if *h { Flip::Horizontal } else { Flip::Vertical };
-            doc.flip_layer(pick(*a).unwrap_or(missing), frame(*f), flip)
-                .is_ok()
+            let f = frame(*f);
+            keep(doc.flip_layer(pick(*a).unwrap_or(missing), f, flip))
         }
         Op::Stroke(a, points) => {
             let layer = pick(*a).unwrap_or(missing);
             doc.begin_step();
             let mut any = false;
             for &(x, y) in points {
-                any |= doc
-                    .write_pixels(layer, 0, rect(x, y, 1, 1), &[1, 2, 3, 4])
-                    .is_ok();
+                any |= keep(write(doc, layer, 0, rect(x, y, 1, 1), 3));
             }
             doc.end_step();
             any
+        }
+        Op::Link(a, f, t) => {
+            let (f, t) = (frame(*f), frame(*t));
+            keep(doc.link_cel(pick(*a).unwrap_or(missing), f, t))
+        }
+        Op::Unlink(a, f) => {
+            let f = frame(*f);
+            keep(doc.unlink_cel(pick(*a).unwrap_or(missing), f))
+        }
+        Op::Crop(a, f) => {
+            let f = frame(*f);
+            keep(doc.crop_cel(pick(*a).unwrap_or(missing), f))
+        }
+        Op::RemoveCel(a, f) => {
+            let f = frame(*f);
+            keep(doc.remove_cel(pick(*a).unwrap_or(missing), f))
+        }
+        Op::MoveCel(a, f, x, y) => {
+            let f = frame(*f);
+            keep(doc.set_cel_position(pick(*a).unwrap_or(missing), f, *x, *y))
+        }
+        Op::CelOpacity(a, f, o) => {
+            let f = frame(*f);
+            keep(doc.set_cel_opacity(pick(*a).unwrap_or(missing), f, *o))
+        }
+        Op::PaletteColor(i, v) => keep(doc.set_palette_color(*i, Rgba8::new(*v, 9, 255 - *v, *v))),
+        Op::Palette(len) => {
+            let colors = (0..*len)
+                .map(|i| Rgba8::opaque(i as u8 * 40, 0, 0))
+                .collect();
+            keep(doc.set_palette(Palette::new(colors).unwrap()))
+        }
+        Op::Transparent(index) => keep(doc.set_transparent_index(*index)),
+        Op::ColorMode(indexed) => {
+            let format = if *indexed {
+                PixelFormat::Indexed
+            } else {
+                PixelFormat::Rgba
+            };
+            keep(Ok(doc.set_color_mode(format)))
         }
     }
 }

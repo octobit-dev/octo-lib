@@ -2,27 +2,66 @@
 //!
 //! Every change to a [`Document`](crate::Document) is made by applying an [`Edit`]. Applying
 //! an edit returns its inverse, which history stores: pixel edits keep the bytes of the
-//! changed rectangle that the document no longer holds, structural edits keep a command and
-//! the data needed to reverse it, such as a removed subtree. Undo applies the inverses of a
-//! step in reverse order and keeps their inverses for redo.
+//! changed rectangle that the document no longer holds, image resizes keep only the old
+//! size, and structural edits keep a command and the data needed to reverse it, such as a
+//! removed subtree or the image of a removed cel. Undo applies the inverses of a step in
+//! reverse order and keeps their inverses for redo.
+//!
+//! Applying an edit never fails and never allocates pixels. An image that grows needs a
+//! larger buffer, so [`prepare`] allocates every such buffer of a step first, and a step
+//! that does not fit in memory is not applied at all.
 
 use std::collections::VecDeque;
 
-use crate::document::{Change, Content, Layer, LayerId, Model, Props};
-use crate::{Rect, RgbaBuffer};
+use crate::document::{CelData, Change, Content, Layer, LayerId, Model, Pixels, Props};
+use crate::image::Area;
+use crate::{BufferError, Image, ImageId, Palette, PixelFormat, Rect};
 
 /// Number of steps history keeps unless the caller sets another limit, as in Studio.
 pub(crate) const DEFAULT_LIMIT: usize = 50;
 
+/// A cel with the image it brings into a layer, if the layer does not have it yet.
+pub(crate) type CelWithImage = (LayerId, CelData, Option<(ImageId, Image)>);
+
+/// Where a [`Edit::Resize`] puts the resized pixels.
+#[derive(Debug, Clone)]
+pub(crate) enum Buffer {
+    /// `area` lies inside the image, which shrinks in place.
+    Crop,
+    /// A buffer of the size of `area`, which the edit clears and fills.
+    Blank(Image),
+    /// A buffer of this format is needed. [`prepare`] allocates it.
+    Missing(PixelFormat),
+}
+
 /// One reversible change of the document model.
 #[derive(Debug, Clone)]
 pub(crate) enum Edit {
-    /// Swaps `bytes` with the pixels of `rect` in one cel.
+    /// Changes nothing. The inverse of an edit that found nothing to change.
+    Nothing,
+    /// Swaps `bytes` with the pixels of `rect` in one image, so in every cel that shows it.
     Pixels {
         layer: LayerId,
-        frame: usize,
+        image: ImageId,
         rect: Rect,
         bytes: Vec<u8>,
+    },
+    /// Replaces an image with its pixels inside `area`, in the image's own coordinates, and
+    /// moves every cel that shows it by the top left corner of `area`. Pixels outside the
+    /// old image are empty; pixels outside `area` are dropped and must be empty.
+    Resize {
+        layer: LayerId,
+        image: ImageId,
+        area: Area,
+        buffer: Buffer,
+    },
+    /// Puts `cel` into the slot of a frame and adds `image` to the layer. An image that no
+    /// cel shows any more leaves the layer.
+    SetCel {
+        layer: LayerId,
+        frame: usize,
+        cel: Option<CelData>,
+        image: Option<(ImageId, Image)>,
     },
     /// Swaps the properties of a layer.
     Props { layer: LayerId, props: Props },
@@ -40,11 +79,11 @@ pub(crate) enum Edit {
         parent: Option<LayerId>,
         index: usize,
     },
-    /// Inserts a frame with one cel for every pixel layer.
+    /// Inserts a frame with no cels, then puts `cels` into it.
     InsertFrame {
         index: usize,
         duration: u32,
-        cels: Vec<(LayerId, RgbaBuffer)>,
+        cels: Vec<CelWithImage>,
     },
     /// Removes a frame and its cels.
     RemoveFrame { index: usize },
@@ -52,46 +91,160 @@ pub(crate) enum Edit {
     MoveFrame { from: usize, to: usize },
     /// Swaps the duration of a frame.
     Duration { frame: usize, duration: u32 },
-    /// Swaps the canvas size and the cels of every pixel layer.
+    /// Swaps the canvas size and moves every cel by (`dx`, `dy`).
     Canvas {
         width: u32,
         height: u32,
-        cels: Vec<(LayerId, Vec<RgbaBuffer>)>,
+        dx: i64,
+        dy: i64,
     },
+    /// Swaps the palette.
+    Palette { palette: Palette },
+    /// Swaps the transparent index.
+    Transparent { index: Option<u8> },
+    /// Swaps the color mode.
+    ColorMode { format: PixelFormat },
 }
 
 impl Edit {
-    /// Applies the edit and returns its inverse and what changed.
+    /// Applies the edit, adds what changed to `changes` and returns the inverse.
     ///
     /// History is linear, so the model always has the state the edit was made for, and the
     /// lookups below always succeed. Should one fail anyway, the edit changes nothing.
-    pub(crate) fn apply(self, m: &mut Model) -> (Edit, Change) {
+    pub(crate) fn apply(self, m: &mut Model, changes: &mut Vec<Change>) -> Edit {
+        let canvas = m.canvas();
         match self {
+            Edit::Nothing => Edit::Nothing,
             Edit::Pixels {
                 layer,
-                frame,
+                image,
                 rect,
                 mut bytes,
             } => {
-                if let Some(cel) = m.cel_mut(layer, frame) {
-                    swap_rect(cel, rect, &mut bytes);
+                let Some(pixels) = m.pixels_mut(layer) else {
+                    return Edit::Nothing;
+                };
+                if let Some(target) = pixels.images.get_mut(&image) {
+                    swap_rect(target, rect, &mut bytes);
                 }
-                let change = Change::Pixels { layer, frame, rect };
-                (
-                    Edit::Pixels {
-                        layer,
-                        frame,
-                        rect,
-                        bytes,
+                // A frame whose changed pixels lie off the canvas still reports its cel, so a
+                // change is never silent.
+                for (frame, cel) in pixels.showing(image) {
+                    let shown = Area::from_rect(rect)
+                        .offset(i64::from(cel.x), i64::from(cel.y))
+                        .intersect(canvas);
+                    changes.push(match shown.to_rect() {
+                        Some(rect) => Change::Pixels { layer, frame, rect },
+                        None => Change::Cel { layer, frame },
+                    });
+                }
+                Edit::Pixels {
+                    layer,
+                    image,
+                    rect,
+                    bytes,
+                }
+            }
+            Edit::Resize {
+                layer,
+                image,
+                area,
+                buffer,
+            } => {
+                let empty = m.empty_byte();
+                // Without a transparent index, the pixels a resize adds or removes are seen.
+                let visible = m.transparent.is_none();
+                let Some(pixels) = m.pixels_mut(layer) else {
+                    return Edit::Nothing;
+                };
+                let Some(old) = pixels.images.get_mut(&image) else {
+                    return Edit::Nothing;
+                };
+                let format = old.format();
+                let visible = visible && format == PixelFormat::Indexed;
+                let old_size = old.area_at(0, 0);
+                let previous = old_size.offset(-area.x, -area.y);
+                match buffer {
+                    Buffer::Crop => {
+                        if !old.crop(area) {
+                            return Edit::Nothing;
+                        }
+                    }
+                    Buffer::Blank(mut new) => {
+                        new.clear(empty);
+                        new.paste(old, area);
+                        *old = new;
+                    }
+                    Buffer::Missing(_) => return Edit::Nothing,
+                }
+                for (frame, cel) in pixels.cels.iter_mut().enumerate() {
+                    if let Some(cel) = cel.as_mut().filter(|c| c.image == image) {
+                        let (x, y) = (i64::from(cel.x), i64::from(cel.y));
+                        cel.x = shift(cel.x, area.x);
+                        cel.y = shift(cel.y, area.y);
+                        changes.push(Change::Cel { layer, frame });
+                        let seen = old_size.union(area).offset(x, y).intersect(canvas);
+                        if let Some(rect) = seen.to_rect().filter(|_| visible) {
+                            changes.push(Change::Pixels { layer, frame, rect });
+                        }
+                    }
+                }
+                let size = Area::new(0, 0, area.width, area.height);
+                Edit::Resize {
+                    layer,
+                    image,
+                    area: previous,
+                    buffer: if size.contains(previous) {
+                        Buffer::Crop
+                    } else {
+                        Buffer::Missing(format)
                     },
-                    change,
-                )
+                }
+            }
+            Edit::SetCel {
+                layer,
+                frame,
+                cel,
+                image,
+            } => {
+                let Some(pixels) = m.pixels_mut(layer) else {
+                    return Edit::Nothing;
+                };
+                let Some(&old) = pixels.cels.get(frame) else {
+                    return Edit::Nothing;
+                };
+                let old_area = old.map(|c| pixels.area(c));
+                if let Some((id, image)) = image {
+                    pixels.images.insert(id, image);
+                }
+                if let Some(slot) = pixels.cels.get_mut(frame) {
+                    *slot = cel;
+                }
+                let removed = old.and_then(|old| take_unshown(pixels, old.image));
+                let new_area = cel.map(|c| pixels.area(c));
+                changes.push(Change::Cel { layer, frame });
+                // Clipped first, so a cel that moves between two places off the canvas
+                // reports nothing to redraw.
+                let clip = |area: Option<Area>| {
+                    area.map_or(Area::new(0, 0, 0, 0), |a| a.intersect(canvas))
+                };
+                let area = clip(old_area).union(clip(new_area));
+                if let Some(rect) = area.to_rect() {
+                    changes.push(Change::Pixels { layer, frame, rect });
+                }
+                Edit::SetCel {
+                    layer,
+                    frame,
+                    cel: old,
+                    image: removed,
+                }
             }
             Edit::Props { layer, mut props } => {
                 if let Some(node) = m.layers.get_mut(&layer) {
                     std::mem::swap(&mut node.props, &mut props);
                 }
-                (Edit::Props { layer, props }, Change::Layer(layer))
+                changes.push(Change::Layer(layer));
+                Edit::Props { layer, props }
             }
             Edit::Attach {
                 parent,
@@ -100,41 +253,37 @@ impl Edit {
             } => {
                 let root = nodes.first().map(|node| node.id);
                 m.attach(parent, index, nodes);
-                let inverse = match root {
+                changes.push(Change::Layers);
+                match root {
                     Some(layer) => Edit::Detach { layer },
-                    None => Edit::Attach {
-                        parent,
-                        index,
-                        nodes: Vec::new(),
-                    },
-                };
-                (inverse, Change::Layers)
+                    None => Edit::Nothing,
+                }
             }
             Edit::Detach { layer } => {
-                let inverse = match m.detach(layer) {
+                changes.push(Change::Layers);
+                match m.detach(layer) {
                     Some((parent, index, nodes)) => Edit::Attach {
                         parent,
                         index,
                         nodes,
                     },
-                    None => Edit::Detach { layer },
-                };
-                (inverse, Change::Layers)
+                    None => Edit::Nothing,
+                }
             }
             Edit::Move {
                 layer,
                 parent,
                 index,
             } => {
-                let (parent, index) = m.relocate(layer, parent, index).unwrap_or((parent, index));
-                (
-                    Edit::Move {
+                changes.push(Change::Layers);
+                match m.relocate(layer, parent, index) {
+                    Some((parent, index)) => Edit::Move {
                         layer,
                         parent,
                         index,
                     },
-                    Change::Layers,
-                )
+                    None => Edit::Nothing,
+                }
             }
             Edit::InsertFrame {
                 index,
@@ -143,47 +292,60 @@ impl Edit {
             } => {
                 let index = index.min(m.durations.len());
                 m.durations.insert(index, duration);
-                for (id, cel) in cels {
-                    if let Some(Content::Pixel(layer_cels)) =
-                        m.layers.get_mut(&id).map(|node| &mut node.content)
-                    {
-                        let at = index.min(layer_cels.len());
-                        layer_cels.insert(at, cel);
+                for node in m.layers.values_mut() {
+                    if let Content::Pixel(pixels) = &mut node.content {
+                        let at = index.min(pixels.cels.len());
+                        pixels.cels.insert(at, None);
                     }
                 }
-                (Edit::RemoveFrame { index }, Change::Frames)
+                for (layer, cel, image) in cels {
+                    let Some(pixels) = m.pixels_mut(layer) else {
+                        continue;
+                    };
+                    if let Some(slot) = pixels.cels.get_mut(index) {
+                        *slot = Some(cel);
+                    }
+                    if let Some((id, image)) = image {
+                        pixels.images.insert(id, image);
+                    }
+                }
+                changes.push(Change::Frames);
+                Edit::RemoveFrame { index }
             }
             Edit::RemoveFrame { index } => {
-                let duration = if index < m.durations.len() {
-                    m.durations.remove(index)
-                } else {
-                    0
-                };
+                if index >= m.durations.len() {
+                    return Edit::Nothing;
+                }
+                let duration = m.durations.remove(index);
                 let mut cels = Vec::new();
-                for (id, node) in &mut m.layers {
-                    if let Content::Pixel(layer_cels) = &mut node.content
-                        && index < layer_cels.len()
-                    {
-                        cels.push((*id, layer_cels.remove(index)));
+                for (&id, node) in &mut m.layers {
+                    let Content::Pixel(pixels) = &mut node.content else {
+                        continue;
+                    };
+                    if index >= pixels.cels.len() {
+                        continue;
+                    }
+                    if let Some(cel) = pixels.cels.remove(index) {
+                        let image = take_unshown(pixels, cel.image);
+                        cels.push((id, cel, image));
                     }
                 }
-                (
-                    Edit::InsertFrame {
-                        index,
-                        duration,
-                        cels,
-                    },
-                    Change::Frames,
-                )
+                changes.push(Change::Frames);
+                Edit::InsertFrame {
+                    index,
+                    duration,
+                    cels,
+                }
             }
             Edit::MoveFrame { from, to } => {
                 move_item(&mut m.durations, from, to);
                 for node in m.layers.values_mut() {
-                    if let Content::Pixel(cels) = &mut node.content {
-                        move_item(cels, from, to);
+                    if let Content::Pixel(pixels) = &mut node.content {
+                        move_item(&mut pixels.cels, from, to);
                     }
                 }
-                (Edit::MoveFrame { from: to, to: from }, Change::Frames)
+                changes.push(Change::Frames);
+                Edit::MoveFrame { from: to, to: from }
             }
             Edit::Duration {
                 frame,
@@ -192,46 +354,76 @@ impl Edit {
                 if let Some(current) = m.durations.get_mut(frame) {
                     std::mem::swap(current, &mut duration);
                 }
-                (Edit::Duration { frame, duration }, Change::Frames)
+                changes.push(Change::Frames);
+                Edit::Duration { frame, duration }
             }
             Edit::Canvas {
                 mut width,
                 mut height,
-                cels,
+                dx,
+                dy,
             } => {
                 std::mem::swap(&mut m.width, &mut width);
                 std::mem::swap(&mut m.height, &mut height);
-                let mut old = Vec::with_capacity(cels.len());
-                for (id, mut layer_cels) in cels {
-                    if let Some(Content::Pixel(current)) =
-                        m.layers.get_mut(&id).map(|node| &mut node.content)
-                    {
-                        std::mem::swap(current, &mut layer_cels);
-                        old.push((id, layer_cels));
+                for node in m.layers.values_mut() {
+                    if let Content::Pixel(pixels) = &mut node.content {
+                        for cel in pixels.cels.iter_mut().flatten() {
+                            cel.x = shift(cel.x, dx);
+                            cel.y = shift(cel.y, dy);
+                        }
                     }
                 }
-                (
-                    Edit::Canvas {
-                        width,
-                        height,
-                        cels: old,
-                    },
-                    Change::Canvas,
-                )
+                changes.push(Change::Canvas);
+                Edit::Canvas {
+                    width,
+                    height,
+                    dx: -dx,
+                    dy: -dy,
+                }
+            }
+            Edit::Palette { mut palette } => {
+                std::mem::swap(&mut m.palette, &mut palette);
+                changes.push(Change::Palette);
+                Edit::Palette { palette }
+            }
+            Edit::Transparent { mut index } => {
+                std::mem::swap(&mut m.transparent, &mut index);
+                changes.push(Change::Palette);
+                Edit::Transparent { index }
+            }
+            Edit::ColorMode { mut format } => {
+                std::mem::swap(&mut m.color_mode, &mut format);
+                changes.push(Change::ColorMode);
+                Edit::ColorMode { format }
             }
         }
     }
 }
 
-/// Swaps the pixels of `rect` in `cel` with `bytes`, which hold the rectangle row by row.
-fn swap_rect(cel: &mut RgbaBuffer, rect: Rect, bytes: &mut [u8]) {
-    let stride = cel.width() as usize * 4;
-    let start = rect.x as usize * 4;
-    let len = rect.width as usize * 4;
+/// Removes an image from a layer if no cel shows it any more, and returns it.
+fn take_unshown(pixels: &mut Pixels, image: ImageId) -> Option<(ImageId, Image)> {
+    if pixels.showing(image).next().is_some() {
+        return None;
+    }
+    pixels.images.remove(&image).map(|removed| (image, removed))
+}
+
+/// Moves a cel coordinate. Documents check positions before they record an edit, so the
+/// result fits; should it not, the coordinate stays.
+fn shift(value: i32, by: i64) -> i32 {
+    i32::try_from(i64::from(value) + by).unwrap_or(value)
+}
+
+/// Swaps the pixels of `rect` in `image` with `bytes`, which hold the rectangle row by row.
+fn swap_rect(image: &mut Image, rect: Rect, bytes: &mut [u8]) {
+    let bpp = image.format().bytes_per_pixel();
+    let stride = image.width() as usize * bpp;
+    let start = rect.x as usize * bpp;
+    let len = rect.width as usize * bpp;
     if len == 0 {
         return;
     }
-    let pixels = cel.as_bytes_mut();
+    let pixels = image.bytes_mut();
     for (row, patch) in bytes.chunks_exact_mut(len).enumerate() {
         let offset = (rect.y as usize + row) * stride + start;
         if let Some(target) = pixels.get_mut(offset..offset + len) {
@@ -255,6 +447,15 @@ pub(crate) struct History {
     open: Vec<Edit>,
     depth: usize,
     limit: usize,
+    /// How often an open step was closed, so a [`Mark`] can tell that its step is gone.
+    closed: u64,
+}
+
+/// A position in the open step, to roll back to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mark {
+    closed: u64,
+    len: usize,
 }
 
 impl Default for History {
@@ -265,6 +466,7 @@ impl Default for History {
             open: Vec::new(),
             depth: 0,
             limit: DEFAULT_LIMIT,
+            closed: 0,
         }
     }
 }
@@ -284,9 +486,37 @@ impl History {
         }
     }
 
+    /// Returns how many steps are open, nested ones included.
+    pub(crate) fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Returns the current position in the open step.
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            closed: self.closed,
+            len: self.open.len(),
+        }
+    }
+
+    /// Takes the edits recorded since `mark`, oldest first, or `None` if the step of `mark`
+    /// has been closed since.
+    pub(crate) fn take_since(&mut self, mark: Mark) -> Option<Vec<Edit>> {
+        if mark.closed != self.closed || mark.len > self.open.len() {
+            return None;
+        }
+        Some(self.open.split_off(mark.len))
+    }
+
+    /// Puts back edits from [`take_since`](Self::take_since).
+    pub(crate) fn put_back(&mut self, edits: Vec<Edit>) {
+        self.open.extend(edits);
+    }
+
     /// Ends every open step.
     pub(crate) fn close(&mut self) {
         self.depth = 0;
+        self.closed += 1;
         if self.open.is_empty() {
             return;
         }
@@ -307,6 +537,11 @@ impl History {
     pub(crate) fn pop_undo(&mut self) -> Option<Vec<Edit>> {
         self.close();
         self.undo.pop_back()
+    }
+
+    /// Puts back a step from [`pop_undo`](Self::pop_undo) that could not be applied.
+    pub(crate) fn unpop_undo(&mut self, step: Vec<Edit>) {
+        self.undo.push_back(step);
     }
 
     pub(crate) fn push_redo(&mut self, step: Vec<Edit>) {
@@ -340,16 +575,24 @@ impl History {
         self.limit
     }
 
+    /// Returns the number of closed steps that undo can take back.
+    #[cfg(test)]
+    pub(crate) fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
     pub(crate) fn set_limit(&mut self, limit: usize) {
         self.limit = limit;
         self.trim();
     }
 
+    /// Forgets every step. An open step ends, so its marks no longer roll anything back.
     pub(crate) fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
         self.open.clear();
         self.depth = 0;
+        self.closed += 1;
     }
 
     fn trim(&mut self) {
@@ -359,14 +602,48 @@ impl History {
     }
 }
 
+/// Allocates the buffers that the resizes of a step need, so applying it cannot run out of
+/// memory halfway. On failure the step is as before.
+pub(crate) fn prepare(step: &mut [Edit]) -> Result<(), BufferError> {
+    for i in 0..step.len() {
+        let Some(Edit::Resize { area, buffer, .. }) = step.get_mut(i) else {
+            continue;
+        };
+        let Buffer::Missing(format) = *buffer else {
+            continue;
+        };
+        match area
+            .size()
+            .and_then(|(w, h)| Image::filled(format, w, h, 0))
+        {
+            Ok(image) => *buffer = Buffer::Blank(image),
+            Err(error) => {
+                release(step.get_mut(..i).unwrap_or_default());
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Frees the buffers [`prepare`] allocated.
+fn release(step: &mut [Edit]) {
+    for edit in step {
+        if let Edit::Resize { buffer, .. } = edit
+            && let Buffer::Blank(image) = buffer
+        {
+            *buffer = Buffer::Missing(image.format());
+        }
+    }
+}
+
 /// Applies a step, last edit first, and returns the step that reverses it and the changes.
+/// The step must be prepared.
 pub(crate) fn apply_step(step: Vec<Edit>, m: &mut Model) -> (Vec<Edit>, Vec<Change>) {
     let mut inverse = Vec::with_capacity(step.len());
     let mut changes = Vec::with_capacity(step.len());
     for edit in step.into_iter().rev() {
-        let (undo, change) = edit.apply(m);
-        inverse.push(undo);
-        changes.push(change);
+        inverse.push(edit.apply(m, &mut changes));
     }
     (inverse, changes)
 }
