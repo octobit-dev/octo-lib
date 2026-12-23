@@ -461,17 +461,24 @@ fn cels_move_off_the_canvas_and_keep_their_pixels() {
     assert_eq!(pixel(&doc, 0, 0, 2), GREEN);
     assert_eq!(pixel(&doc, 0, 0, 3), RED);
 
-    // Fully off the canvas nothing shows and nothing needs a redraw.
-    doc.set_cel_position(ink, 0, i32::MIN, i32::MAX).unwrap();
+    // Fully off the canvas nothing shows and nothing needs a redraw. The image must end
+    // within i32 coordinates.
+    let (_, _, width, height) = bounds(&doc, ink, 0).unwrap();
+    let (far_x, far_y) = (i32::MAX - width as i32 + 1, i32::MAX - height as i32 + 1);
+    doc.set_cel_position(ink, 0, i32::MIN, far_y).unwrap();
     assert_eq!(
-        doc.set_cel_position(ink, 0, i32::MAX, i32::MIN),
+        doc.set_cel_position(ink, 0, i32::MIN, far_y + 1),
+        Err(DocumentError::PositionOutOfRange)
+    );
+    assert_eq!(
+        doc.set_cel_position(ink, 0, far_x, i32::MIN),
         Ok(vec![Change::Cel {
             layer: ink,
             frame: 0
         }])
     );
     assert_eq!(doc.composite(0, full(&doc)).unwrap().as_bytes(), &[0; 64]);
-    assert_eq!(doc.set_cel_position(ink, 0, i32::MAX, i32::MIN), Ok(vec![]));
+    assert_eq!(doc.set_cel_position(ink, 0, far_x, i32::MIN), Ok(vec![]));
 
     doc.set_cel_position(ink, 0, 1, 1).unwrap();
     assert_eq!(doc.composite(0, full(&doc)).unwrap(), composite);

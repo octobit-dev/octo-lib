@@ -331,6 +331,11 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | `Document::step` takes back the edits of a closure that returns an error; `begin_step` and `end_step` stay for strokes across events | a failed tool leaves no half-done step; pointer events cannot sit in one closure |
 | 2026-12-23 | `with_palette` takes the transparent index explicitly | a palette without a transparent color is valid, so the index cannot be guessed |
 | 2026-12-23 | `octo::write` writes the document palette and keeps swatch ids and names where the color did not change | Studio shows the palette the user edited |
+| 2026-12-23 | `octo::read` reads both versions into `OctoFile`; `octo::write` writes version 2 and `write_v1` the legacy one | one call opens any file; new files are version 2, and Studio still opens only version 1 |
+| 2026-12-23 | The M1 reader refuses version 2 features a document cannot show and drops editor-only data it cannot hold | a file must never look wrong; M2 adds the dropped parts |
+| 2026-12-23 | A pixel layer keeps its cels in a map by frame, not one slot per frame | memory follows the cels; 65535 layers and frames would need about 100 GB |
+| 2026-12-23 | A cel's image ends within `i32` coordinates: x + width and y + height at most 2^31 | a writer can crop and offset any cel without overflow |
+| 2026-12-23 | Unknown ancillary chunks that are safe to copy stay in `Info` and are written back; unsafe ones are dropped | spec 3.5; the library cannot tell whether an edit broke what an unsafe chunk refers to |
 
 ## Links
 

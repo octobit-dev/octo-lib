@@ -1,6 +1,7 @@
 //! The state of a document without its history: layers, cels, images and the palette.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use super::{DEFAULT_DURATION, LayerId, LayerKind};
 use crate::image::Area;
@@ -52,28 +53,104 @@ impl CelData {
     }
 }
 
+/// The cels of a pixel layer by frame. Only frames with a cel take memory, so a document
+/// with many layers and frames but few cels stays small.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Cels(BTreeMap<usize, CelData>);
+
+impl Cels {
+    /// Returns the cel of `frame`.
+    pub(crate) fn get(&self, frame: usize) -> Option<CelData> {
+        self.0.get(&frame).copied()
+    }
+
+    /// Sets or removes the cel of `frame`.
+    pub(crate) fn set(&mut self, frame: usize, cel: Option<CelData>) {
+        match cel {
+            Some(cel) => self.0.insert(frame, cel),
+            None => self.0.remove(&frame),
+        };
+    }
+
+    /// Returns the cels with their frames, in frame order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (usize, CelData)> + '_ {
+        self.0.iter().map(|(&frame, &cel)| (frame, cel))
+    }
+
+    /// Returns the cels with their frames, in frame order, to change them.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (usize, &mut CelData)> + '_ {
+        self.0.iter_mut().map(|(&frame, cel)| (frame, cel))
+    }
+
+    /// Makes room for a frame at `index`: cels from `index` on move one frame later.
+    pub(crate) fn insert_frame(&mut self, index: usize) {
+        let later = self.0.split_off(&index);
+        self.0
+            .extend(later.into_iter().map(|(frame, cel)| (frame + 1, cel)));
+    }
+
+    /// Removes the frame at `index` and returns its cel: later cels move one frame earlier.
+    pub(crate) fn remove_frame(&mut self, index: usize) -> Option<CelData> {
+        let mut later = self.0.split_off(&index);
+        let removed = later.remove(&index);
+        self.0
+            .extend(later.into_iter().map(|(frame, cel)| (frame - 1, cel)));
+        removed
+    }
+
+    /// Moves the cel of frame `from` so it ends up at frame `to`, as removing the frame and
+    /// inserting it again at `to` would.
+    pub(crate) fn move_frame(&mut self, from: usize, to: usize) {
+        let cel = self.remove_frame(from);
+        self.insert_frame(to);
+        self.set(to, cel);
+    }
+
+    /// Returns whether the frames in `range` all have the same cel or all have none.
+    pub(crate) fn alike(&self, range: RangeInclusive<usize>) -> bool {
+        if range.is_empty() {
+            return true;
+        }
+        let frames = range.end().saturating_sub(*range.start()).saturating_add(1);
+        let mut cels = self.0.range(range).map(|(_, cel)| cel);
+        match cels.next() {
+            None => true,
+            Some(first) => {
+                let mut count = 1;
+                for cel in cels {
+                    if cel != first {
+                        return false;
+                    }
+                    count += 1;
+                }
+                count == frames
+            }
+        }
+    }
+}
+
 /// The cels and images of a pixel layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pixels {
     pub(crate) format: PixelFormat,
-    /// One slot per frame.
-    pub(crate) cels: Vec<Option<CelData>>,
+    /// The cels by frame. Every frame of a cel exists in the document.
+    pub(crate) cels: Cels,
     /// Every image that a cel in `cels` shows, and no other.
     pub(crate) images: BTreeMap<ImageId, Image>,
 }
 
 impl Pixels {
-    pub(crate) fn new(format: PixelFormat, frames: usize) -> Self {
+    pub(crate) fn new(format: PixelFormat) -> Self {
         Self {
             format,
-            cels: vec![None; frames],
+            cels: Cels::default(),
             images: BTreeMap::new(),
         }
     }
 
     /// Returns the cel of `frame` and its image.
     pub(crate) fn cel(&self, frame: usize) -> Option<(CelData, &Image)> {
-        let cel = (*self.cels.get(frame)?)?;
+        let cel = self.cels.get(frame)?;
         Some((cel, self.images.get(&cel.image)?))
     }
 
@@ -86,10 +163,7 @@ impl Pixels {
 
     /// Returns the frames whose cel shows `image`, with those cels.
     pub(crate) fn showing(&self, image: ImageId) -> impl Iterator<Item = (usize, CelData)> + '_ {
-        self.cels
-            .iter()
-            .enumerate()
-            .filter_map(move |(frame, cel)| cel.filter(|c| c.image == image).map(|c| (frame, c)))
+        self.cels.iter().filter(move |(_, cel)| cel.image == image)
     }
 }
 
@@ -296,16 +370,17 @@ impl Model {
         }
     }
 
-    /// Returns every cel of every pixel layer.
-    pub(crate) fn cels(&self) -> impl Iterator<Item = CelData> + '_ {
-        self.layers
-            .values()
-            .flat_map(|layer| match &layer.content {
-                Content::Pixel(pixels) => pixels.cels.as_slice(),
-                Content::Group => &[],
-            })
-            .flatten()
-            .copied()
+    /// Returns every cel of every pixel layer with the canvas area it covers.
+    pub(crate) fn cels(&self) -> impl Iterator<Item = (CelData, Area)> + '_ {
+        self.layers.values().flat_map(|layer| {
+            let pixels = match &layer.content {
+                Content::Pixel(pixels) => Some(pixels),
+                Content::Group => None,
+            };
+            pixels
+                .into_iter()
+                .flat_map(|p| p.cels.iter().map(move |(_, cel)| (cel, p.area(cel))))
+        })
     }
 
     /// Returns the smallest index that an indexed pixel uses and that a palette of `colors`

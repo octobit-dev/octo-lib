@@ -64,7 +64,8 @@ pub enum DocumentError {
     },
     /// An indexed image would need empty pixels, and the document has no transparent index.
     NoTransparentIndex,
-    /// A cel position would not fit in `i32`.
+    /// A cel would reach past `i32` coordinates: its position does not fit in `i32`, or
+    /// x + width or y + height of its image is above 2^31.
     PositionOutOfRange,
     /// Merging this layer into an indexed layer would need blended colors, which indices
     /// cannot hold: the layer is RGBA, or its layer or cel opacity is below 255.
@@ -125,7 +126,7 @@ impl fmt::Display for DocumentError {
             Self::NoTransparentIndex => {
                 write!(f, "empty indexed pixels need a transparent index")
             }
-            Self::PositionOutOfRange => write!(f, "a cel position would not fit in i32"),
+            Self::PositionOutOfRange => write!(f, "a cel would reach past i32 coordinates"),
             Self::IndexedBlend(id) => write!(
                 f,
                 "layer {id} cannot be merged into an indexed layer without blending colors"

@@ -177,8 +177,8 @@ impl Edit {
                     }
                     Buffer::Missing(_) => return Edit::Nothing,
                 }
-                for (frame, cel) in pixels.cels.iter_mut().enumerate() {
-                    if let Some(cel) = cel.as_mut().filter(|c| c.image == image) {
+                for (frame, cel) in pixels.cels.iter_mut() {
+                    if cel.image == image {
                         let (x, y) = (i64::from(cel.x), i64::from(cel.y));
                         cel.x = shift(cel.x, area.x);
                         cel.y = shift(cel.y, area.y);
@@ -207,19 +207,18 @@ impl Edit {
                 cel,
                 image,
             } => {
+                if frame >= m.durations.len() {
+                    return Edit::Nothing;
+                }
                 let Some(pixels) = m.pixels_mut(layer) else {
                     return Edit::Nothing;
                 };
-                let Some(&old) = pixels.cels.get(frame) else {
-                    return Edit::Nothing;
-                };
+                let old = pixels.cels.get(frame);
                 let old_area = old.map(|c| pixels.area(c));
                 if let Some((id, image)) = image {
                     pixels.images.insert(id, image);
                 }
-                if let Some(slot) = pixels.cels.get_mut(frame) {
-                    *slot = cel;
-                }
+                pixels.cels.set(frame, cel);
                 let removed = old.and_then(|old| take_unshown(pixels, old.image));
                 let new_area = cel.map(|c| pixels.area(c));
                 changes.push(Change::Cel { layer, frame });
@@ -294,17 +293,14 @@ impl Edit {
                 m.durations.insert(index, duration);
                 for node in m.layers.values_mut() {
                     if let Content::Pixel(pixels) = &mut node.content {
-                        let at = index.min(pixels.cels.len());
-                        pixels.cels.insert(at, None);
+                        pixels.cels.insert_frame(index);
                     }
                 }
                 for (layer, cel, image) in cels {
                     let Some(pixels) = m.pixels_mut(layer) else {
                         continue;
                     };
-                    if let Some(slot) = pixels.cels.get_mut(index) {
-                        *slot = Some(cel);
-                    }
+                    pixels.cels.set(index, Some(cel));
                     if let Some((id, image)) = image {
                         pixels.images.insert(id, image);
                     }
@@ -322,10 +318,7 @@ impl Edit {
                     let Content::Pixel(pixels) = &mut node.content else {
                         continue;
                     };
-                    if index >= pixels.cels.len() {
-                        continue;
-                    }
-                    if let Some(cel) = pixels.cels.remove(index) {
+                    if let Some(cel) = pixels.cels.remove_frame(index) {
                         let image = take_unshown(pixels, cel.image);
                         cels.push((id, cel, image));
                     }
@@ -338,10 +331,13 @@ impl Edit {
                 }
             }
             Edit::MoveFrame { from, to } => {
-                move_item(&mut m.durations, from, to);
-                for node in m.layers.values_mut() {
-                    if let Content::Pixel(pixels) = &mut node.content {
-                        move_item(&mut pixels.cels, from, to);
+                let frames = m.durations.len();
+                if from < frames && to < frames {
+                    move_item(&mut m.durations, from, to);
+                    for node in m.layers.values_mut() {
+                        if let Content::Pixel(pixels) = &mut node.content {
+                            pixels.cels.move_frame(from, to);
+                        }
                     }
                 }
                 changes.push(Change::Frames);
@@ -367,7 +363,7 @@ impl Edit {
                 std::mem::swap(&mut m.height, &mut height);
                 for node in m.layers.values_mut() {
                     if let Content::Pixel(pixels) = &mut node.content {
-                        for cel in pixels.cels.iter_mut().flatten() {
+                        for (_, cel) in pixels.cels.iter_mut() {
                             cel.x = shift(cel.x, dx);
                             cel.y = shift(cel.y, dy);
                         }

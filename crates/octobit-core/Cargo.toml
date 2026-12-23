@@ -10,6 +10,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+crc32fast = { version = "1.5.0", optional = true }
 flate2 = { version = "1.1.5", optional = true }
 gif = { version = "0.14.2", optional = true, default-features = false, features = ["std", "raii_no_panic"] }
 png = { version = "0.18.1", optional = true }
@@ -26,8 +27,8 @@ default = ["gif", "json", "octo", "png"]
 gif = ["dep:gif"]
 # JSON data for sprite sheets, as Aseprite writes it.
 json = ["dep:serde", "dep:serde_json"]
-# OctoBit Studio's .octo files, read and write.
-octo = ["png", "dep:flate2", "dep:serde", "dep:serde_json"]
+# .octo files: version 2, and version 1 from the legacy Studio, read and write.
+octo = ["png", "dep:crc32fast", "dep:flate2", "dep:serde", "dep:serde_json"]
 # PNG read and write, indexed and RGBA.
 png = ["dep:png"]
 
@@ -54,3 +55,8 @@ harness = false
 [[bench]]
 name = "selection"
 harness = false
+
+[[bench]]
+name = "octo"
+harness = false
+required-features = ["octo"]

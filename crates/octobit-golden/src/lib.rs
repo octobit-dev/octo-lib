@@ -4,7 +4,8 @@
 //! the expected file and compares pixels and palette exactly, so a different PNG encoder
 //! setting never fails a test, but a single changed pixel does.
 //!
-//! [`check_text`] compares text, such as JSON, line by line.
+//! [`check_text`] compares text, such as JSON, line by line, and [`check_bytes`] compares
+//! files byte by byte, such as `.octo` files from a canonical writer.
 //!
 //! When a check fails, the actual image or text is written to `target/golden-actual/` with the
 //! same name, so the pull request can show before and after. To accept an intended change,
@@ -154,6 +155,28 @@ pub fn check_text(name: &str, actual: &str) {
     let expected = String::from_utf8_lossy(&read(name)).replace("\r\n", "\n");
     if let Some(problem) = text_problem(&expected, actual) {
         fail(name, &problem, actual.as_bytes());
+    }
+}
+
+/// Reads a file from `tests/golden/` as bytes.
+pub fn read_bytes(name: &str) -> Vec<u8> {
+    read(name)
+}
+
+/// Checks bytes, for example a file written by a canonical writer, against the expected file
+/// `tests/golden/<name>`: the same length and the same byte everywhere.
+pub fn check_bytes(name: &str, actual: &[u8]) {
+    if blessing() {
+        write(&expected_path(name), actual);
+        return;
+    }
+    let expected = read(name);
+    if expected != actual {
+        let problem = match expected.iter().zip(actual).position(|(e, a)| e != a) {
+            Some(at) => format!("byte {at} differs"),
+            None => format!("{} bytes, expected {}", actual.len(), expected.len()),
+        };
+        fail(name, &problem, actual);
     }
 }
 

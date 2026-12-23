@@ -539,14 +539,19 @@ fn resizes_the_canvas_with_an_offset() {
     );
     assert_eq!(doc.resize_canvas(2, 2, 0, 0), Ok(vec![]));
 
-    // Offsets far outside give an empty canvas, and moving back restores it.
-    doc.resize_canvas(2, 2, i32::MIN, i32::MAX).unwrap();
+    // Offsets far outside give an empty canvas, and moving back restores it. The 2x2 cel
+    // must end within i32 coordinates.
+    doc.resize_canvas(2, 2, i32::MIN, i32::MAX - 1).unwrap();
     assert_eq!(doc.composite(0, full(&doc)).unwrap().as_bytes(), &[0; 16]);
     assert_eq!(
         doc.resize_canvas(2, 2, -1, 0),
         Err(DocumentError::PositionOutOfRange)
     );
-    doc.resize_canvas(2, 2, i32::MAX, i32::MIN).unwrap();
+    assert_eq!(
+        doc.resize_canvas(2, 2, 0, 1),
+        Err(DocumentError::PositionOutOfRange)
+    );
+    doc.resize_canvas(2, 2, i32::MAX, i32::MIN + 1).unwrap();
     doc.resize_canvas(2, 2, 1, 1).unwrap();
     assert_eq!(doc, before);
 }
