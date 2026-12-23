@@ -4,7 +4,8 @@ name: Release
 # share the version in the root Cargo.toml (docs.md, Versioning). Crates go to crates.io,
 # the npm package to npm and the Python package to PyPI, all through trusted publishing, so
 # no token is stored. The GitHub release takes its notes from the matching CHANGELOG.md
-# section.
+# section and carries the `octo` binaries from cli-binaries.yml. Nothing is published until
+# the binaries build.
 on:
   push:
     tags: ["v*"]
@@ -19,7 +20,13 @@ env:
   CRATES: octobit-core octobit-pixel octobit-lint octobit-cli
 
 jobs:
+  cli-binaries:
+    uses: ./.github/workflows/cli-binaries.yml
+    permissions:
+      contents: read
+
   crates-io:
+    needs: cli-binaries
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -196,7 +203,7 @@ jobs:
           skip-existing: true
 
   github-release:
-    needs: [crates-io, npm, pypi]
+    needs: [cli-binaries, crates-io, npm, pypi]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -204,6 +211,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: dist
       - name: Create the release from the changelog
         env:
           GH_TOKEN: ${{ github.token }}
@@ -213,5 +225,10 @@ jobs:
           awk -v heading="## [$version] - " \
             'index($0, heading) == 1 { on = 1; next } /^## \[/ { if (on) exit } on' \
             CHANGELOG.md > notes.md
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
-            --notes-file notes.md --verify-tag
+          # A re-run after a failed upload finds the release and only uploads the files.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+              --notes-file notes.md --verify-tag dist/*
+          fi
