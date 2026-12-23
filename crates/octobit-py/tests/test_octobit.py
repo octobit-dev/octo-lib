@@ -555,6 +555,14 @@ def test_invalid_templates(image, x, y, skip):
         octobit.Template(image, x, y, skip)
 
 
+@pytest.mark.parametrize("value", [256, -1, 2**40])
+def test_template_values_outside_bytes_are_invalid_arguments(value):
+    # A template image has no palette, so a value outside 0 to 255 is not out of a palette.
+    with pytest.raises(OctoError) as excinfo:
+        octobit.Template(np.array([[0, value]], dtype=np.int64), 0, 0)
+    assert excinfo.value.code == "invalid-argument"
+
+
 def test_template_rejects_float_images():
     with pytest.raises(TypeError):
         octobit.Template(np.zeros((2, 2)), 0, 0)
@@ -681,7 +689,7 @@ def test_generate_palette():
     assert octobit.generate_palette(image, 8) == Palette([(0, 0, 0, 0), RED, WHITE])
     assert len(octobit.generate_palette(image, 1)) == 1
     for colors in (0, 257, -1, 2**70):
-        with pytest.raises((OctoError, OverflowError)):
+        with pytest.raises(OctoError):
             octobit.generate_palette(image, colors)
     with pytest.raises(OctoError):
         octobit.generate_palette(np.zeros((2, 2, 3), dtype=np.uint8), 4)

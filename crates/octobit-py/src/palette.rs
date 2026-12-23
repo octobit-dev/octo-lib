@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use octobit_core::{Palette, Rgba8, palette_file};
 
 use crate::arrays::{self, IntArray};
-use crate::{OctoError, octo_error};
+use crate::errors::{Code, Int, error, octo_error};
 
 /// An ordered list of 1 to 256 RGBA colors. Canvas pixels refer to colors by index.
 #[pyclass(name = "Palette", module = "octobit", frozen, eq)]
@@ -29,18 +29,21 @@ impl PyPalette {
         }
         let array = IntArray::new(colors, "colors")?;
         if array.is_empty() {
-            return Err(OctoError::new_err("palette has no colors"));
+            return Err(error(Code::InvalidPalette, "palette has no colors"));
         }
         let channels = match array.shape[..] {
             [_, channels @ (3 | 4)] => channels,
             _ => {
-                return Err(OctoError::new_err(format!(
-                    "colors must have the shape (n, 3) or (n, 4), not {:?}",
-                    array.shape
-                )));
+                return Err(error(
+                    Code::InvalidArgument,
+                    format!(
+                        "colors must have the shape (n, 3) or (n, 4), not {:?}",
+                        array.shape
+                    ),
+                ));
             }
         };
-        let bytes = array.to_bytes(256, "a color channel")?;
+        let bytes = array.to_bytes(256, Code::InvalidArgument, "a color channel")?;
         let colors = bytes
             .chunks_exact(channels)
             .map(|c| Rgba8::new(c[0], c[1], c[2], c.get(3).copied().unwrap_or(255)))
@@ -66,7 +69,7 @@ impl PyPalette {
 
     /// Returns the index of the first color equal to `color`, an `(r, g, b)` or
     /// `(r, g, b, a)` tuple, or `None` if the palette does not hold it.
-    fn index_of(&self, color: Vec<i64>) -> PyResult<Option<u8>> {
+    fn index_of(&self, color: Vec<Int>) -> PyResult<Option<u8>> {
         Ok(self.0.index_of(rgba(color)?))
     }
 
@@ -130,22 +133,28 @@ impl PyPalette {
 /// first and takes one of the slots. An image with few colors gets exactly those. Counting the
 /// colors needs up to 8 bytes of scratch memory per pixel.
 #[pyfunction]
-pub fn generate_palette(image: &Bound<'_, PyAny>, colors: i64) -> PyResult<PyPalette> {
+pub fn generate_palette(image: &Bound<'_, PyAny>, colors: Int) -> PyResult<PyPalette> {
+    let Int(colors) = colors;
     let image = arrays::rgba_image(image)?;
-    let colors = usize::try_from(colors)
-        .map_err(|_| OctoError::new_err(format!("colors is {colors}, it must be from 1 to 256")))?;
+    let colors = usize::try_from(colors).map_err(|_| {
+        error(
+            Code::InvalidArgument,
+            format!("colors is {colors}, it must be from 1 to 256"),
+        )
+    })?;
     octobit_pixel::generate_palette(&image, colors)
         .map(PyPalette)
         .map_err(octo_error)
 }
 
 /// Reads a color from 3 or 4 channels. Without alpha the color is opaque.
-fn rgba(channels: Vec<i64>) -> PyResult<Rgba8> {
-    let channel = |value: i64| {
+fn rgba(channels: Vec<Int>) -> PyResult<Rgba8> {
+    let channel = |Int(value): Int| {
         u8::try_from(value).map_err(|_| {
-            OctoError::new_err(format!(
-                "a color channel holds {value}, outside the range 0 to 255"
-            ))
+            error(
+                Code::InvalidArgument,
+                format!("a color channel holds {value}, outside the range 0 to 255"),
+            )
         })
     };
     match channels[..] {
@@ -156,9 +165,9 @@ fn rgba(channels: Vec<i64>) -> PyResult<Rgba8> {
             channel(b)?,
             channel(a)?,
         )),
-        _ => Err(OctoError::new_err(format!(
-            "a color has 3 or 4 channels, not {}",
-            channels.len()
-        ))),
+        _ => Err(error(
+            Code::InvalidArgument,
+            format!("a color has 3 or 4 channels, not {}", channels.len()),
+        )),
     }
 }

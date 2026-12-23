@@ -16,7 +16,7 @@ doctest = false
 
 # PyO3 cannot build for WebAssembly, so the crate is empty there.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-octobit-core = { workspace = true, features = ["png"] }
+octobit-core = { workspace = true, features = ["octo", "png"] }
 octobit-pixel.workspace = true
 octobit-lint.workspace = true
 numpy = "0.30.0"

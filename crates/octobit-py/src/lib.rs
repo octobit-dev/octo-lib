@@ -25,12 +25,18 @@
 //!   as text (`octobit_core::palette_file`).
 //! - `Canvas.upscale` and `Canvas.scale2x` enlarge a canvas (`octobit_pixel`).
 //! - `line` returns the pixels of a straight line as `(x, y)` rows (`octobit_core::line`).
+//! - `Document` wraps `octobit_core::Document`: layers, frames, a palette, pixel writes and
+//!   undo. Edits return `Change` values; `layers`, `layer` and `cel` return `Layer` and
+//!   `Cel` values. `read_octo` and `write_octo` read and write `.octo` files
+//!   (`octobit_core::octo`), with what a file keeps next to the document in `OctoInfo`.
 //!
 //! Arrays of rows are `uint32`, except the `int32` points of `line`, which may be negative.
 //! They have one row per item, so an empty result has the shape `(0, columns)`.
 //!
-//! Errors: every invalid value (size, palette, coordinate, index, PNG data) raises
-//! `octobit.OctoError`, a subclass of `ValueError`. Arguments of the wrong type, such as a
+//! Errors: every invalid value (size, palette, coordinate, index, layer, frame, PNG data,
+//! `.octo` file) raises `octobit.OctoError`, a subclass of `ValueError`, whose `code` is the
+//! stable code of the npm package, such as `unknown-layer`. An integer argument outside `i64`
+//! raises it too, with the code `invalid-argument`. Arguments of the wrong type, such as a
 //! float array where integers are needed, raise `TypeError`.
 //!
 //! PyO3 does not build for WebAssembly, so the crate is empty on `wasm32` targets. The tests
@@ -41,34 +47,27 @@
 
 mod arrays;
 mod canvas;
+mod document;
+mod errors;
 mod lint;
 mod palette;
 mod replay;
 mod shapes;
 mod template;
 
-use pyo3::exceptions::PyValueError;
-
-pyo3::create_exception!(
-    octobit,
-    OctoError,
-    PyValueError,
-    "An invalid size, palette, coordinate, palette index, PNG or palette file."
-);
-
-/// Turns any error of the engine into an [`OctoError`] with its message.
-fn octo_error(error: impl std::fmt::Display) -> pyo3::PyErr {
-    OctoError::new_err(error.to_string())
-}
-
 /// Deterministic pixel art engine: palettes, indexed canvases, replay of pixel changes,
-/// regions, lint rules and fixes, masks, templates and palette files.
+/// regions, lint rules and fixes, masks, templates, palette files, layered documents with
+/// undo and `.octo` files.
 #[pyo3::pymodule]
 mod octobit {
     #[pymodule_export]
-    use super::OctoError;
-    #[pymodule_export]
     use super::canvas::{PyCanvas, decode_png};
+    #[pymodule_export]
+    use super::document::{
+        PyCel, PyChange, PyDocument, PyLayer, PyOctoInfo, read_octo, write_octo,
+    };
+    #[pymodule_export]
+    use super::errors::OctoError;
     #[pymodule_export]
     use super::lint::{
         double_pixels, fix_double_pixels, fix_near_duplicate_colors, fix_off_palette,
@@ -87,10 +86,13 @@ mod octobit {
     use octobit_lint::Rule;
     use pyo3::prelude::*;
 
-    /// Adds the stable ids of the lint rules as constants such as `ORPHAN_PIXEL`, and the
-    /// default threshold of `near_duplicate_colors` as `NEAR_DUPLICATE_DISTANCE`.
+    /// Adds the stable ids of the lint rules as constants such as `ORPHAN_PIXEL`, the
+    /// default threshold of `near_duplicate_colors` as `NEAR_DUPLICATE_DISTANCE`, and
+    /// `OctoError.code`, `None` for an `OctoError` raised from Python code.
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        use pyo3::PyTypeInfo;
+        super::errors::OctoError::type_object(module.py()).setattr("code", module.py().None())?;
         for (name, rule) in [
             ("ORPHAN_PIXEL", Rule::OrphanPixel),
             ("OFF_PALETTE", Rule::OffPalette),

@@ -8,8 +8,8 @@ use octobit_core::{Connectivity, IndexedBuffer, Palette, Rect, Regions, png};
 use octobit_pixel::{Dither, OutlineSide, downscale, map_to_palette, outline, scale2x, upscale};
 
 use crate::arrays;
+use crate::errors::{Code, Int, error, octo_error};
 use crate::palette::PyPalette;
-use crate::{OctoError, octo_error};
 
 /// A grid of palette indices and the palette they refer to. Every index is inside the
 /// palette.
@@ -24,9 +24,12 @@ pub struct PyCanvas {
 type RegionArrays<'py> = (Bound<'py, PyArray2<u32>>, Bound<'py, PyArray2<u32>>);
 
 /// Converts a size or coordinate from Python, which may be negative or too large.
-pub(crate) fn coordinate(value: i64, what: &str) -> PyResult<u32> {
+pub(crate) fn coordinate(Int(value): Int, what: &str) -> PyResult<u32> {
     u32::try_from(value).map_err(|_| {
-        OctoError::new_err(format!("{what} is {value}, outside the range 0 to 2^32-1"))
+        error(
+            Code::InvalidArgument,
+            format!("{what} is {value}, outside the range 0 to 2^32-1"),
+        )
     })
 }
 
@@ -34,9 +37,12 @@ pub(crate) fn coordinate(value: i64, what: &str) -> PyResult<u32> {
 impl PyCanvas {
     /// Creates a canvas of `width` x `height` pixels, all set to the palette index `fill`.
     #[new]
-    #[pyo3(signature = (width, height, palette, fill = 0))]
-    fn new(width: i64, height: i64, palette: PyRef<'_, PyPalette>, fill: i64) -> PyResult<Self> {
-        let fill = palette_index(&palette.0, fill, "fill index")?;
+    #[pyo3(
+        signature = (width, height, palette, fill = Int(0)),
+        text_signature = "(width, height, palette, fill=0)"
+    )]
+    fn new(width: Int, height: Int, palette: PyRef<'_, PyPalette>, fill: Int) -> PyResult<Self> {
+        let fill = palette_index(&palette.0, fill.0, "fill index")?;
         let pixels = IndexedBuffer::new(
             coordinate(width, "width")?,
             coordinate(height, "height")?,
@@ -53,7 +59,7 @@ impl PyCanvas {
     #[staticmethod]
     fn from_array(array: &Bound<'_, PyAny>, palette: PyRef<'_, PyPalette>) -> PyResult<Self> {
         let limit = palette.0.colors().len() as u16;
-        let pixels = arrays::indexed(array, limit, "array")?;
+        let pixels = arrays::indexed(array, limit, Code::IndexOutOfPalette, "array")?;
         Ok(Self {
             pixels,
             palette: palette.0.clone(),
@@ -92,7 +98,8 @@ impl PyCanvas {
     }
 
     /// Returns the palette index at column `x` and row `y`.
-    fn get(&self, x: i64, y: i64) -> PyResult<u8> {
+    fn get(&self, x: Int, y: Int) -> PyResult<u8> {
+        let (Int(x), Int(y)) = (x, y);
         u32::try_from(x)
             .ok()
             .zip(u32::try_from(y).ok())
@@ -126,10 +133,10 @@ impl PyCanvas {
         &self,
         py: Python<'py>,
         other: &Self,
-        x: i64,
-        y: i64,
-        width: i64,
-        height: i64,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
     ) -> PyResult<Bound<'py, PyArray2<u32>>> {
         let rect = Rect {
             x: coordinate(x, "x")?,
@@ -175,7 +182,7 @@ impl PyCanvas {
 
     /// Returns a new canvas `factor` times as wide and high, with the same palette. Every
     /// pixel becomes a `factor` x `factor` block.
-    fn upscale(&self, factor: i64) -> PyResult<Self> {
+    fn upscale(&self, factor: Int) -> PyResult<Self> {
         let pixels = upscale(&self.pixels, coordinate(factor, "factor")?).map_err(octo_error)?;
         Ok(self.with_pixels(pixels))
     }
@@ -196,8 +203,8 @@ impl PyCanvas {
     #[pyo3(signature = (index, transparent, side = "outside", connectivity = "four"))]
     fn outline(
         &self,
-        index: i64,
-        transparent: i64,
+        index: Int,
+        transparent: Int,
         side: &str,
         connectivity: &str,
     ) -> PyResult<Self> {
@@ -205,14 +212,15 @@ impl PyCanvas {
             "outside" => OutlineSide::Outside,
             "inside" => OutlineSide::Inside,
             other => {
-                return Err(OctoError::new_err(format!(
-                    "unknown side {other:?}, expected \"outside\" or \"inside\""
-                )));
+                return Err(error(
+                    Code::InvalidArgument,
+                    format!("unknown side {other:?}, expected \"outside\" or \"inside\""),
+                ));
             }
         };
         let connectivity = connectivity_from(connectivity)?;
-        let index = palette_index(&self.palette, index, "index")?;
-        let transparent = palette_index(&self.palette, transparent, "transparent")?;
+        let index = palette_index(&self.palette, index.0, "index")?;
+        let transparent = palette_index(&self.palette, transparent.0, "transparent")?;
         let pixels =
             outline(&self.pixels, index, transparent, side, connectivity).map_err(octo_error)?;
         Ok(self.with_pixels(pixels))
@@ -246,19 +254,23 @@ impl PyCanvas {
                 let mut table = arrays::try_vec(values.len())?;
                 for value in values {
                     let index = u8::try_from(value).map_err(|_| {
-                        OctoError::new_err(format!(
-                            "remap holds {value}, outside the range 0 to 255"
-                        ))
+                        error(
+                            Code::InvalidArgument,
+                            format!("remap holds {value}, outside the range 0 to 255"),
+                        )
                     })?;
                     table.push(index);
                 }
                 let mut pixels = arrays::try_vec(self.pixels.pixels().len())?;
                 for &old in self.pixels.pixels() {
                     let Some(&new) = table.get(usize::from(old)) else {
-                        return Err(OctoError::new_err(format!(
-                            "remap has {} entries, but the canvas uses index {old}",
-                            table.len()
-                        )));
+                        return Err(error(
+                            Code::InvalidArgument,
+                            format!(
+                                "remap has {} entries, but the canvas uses index {old}",
+                                table.len()
+                            ),
+                        ));
                     };
                     pixels.push(palette_index(&palette.0, i64::from(new), "remap value")?);
                 }
@@ -292,8 +304,8 @@ impl PyCanvas {
     fn template(
         &self,
         image: &Bound<'_, PyAny>,
-        width: i64,
-        height: i64,
+        width: Int,
+        height: Int,
         dither: &str,
     ) -> PyResult<Self> {
         let dither = match dither {
@@ -301,9 +313,12 @@ impl PyCanvas {
             "bayer" => Dither::Bayer,
             "floyd-steinberg" => Dither::FloydSteinberg,
             other => {
-                return Err(OctoError::new_err(format!(
-                    "unknown dither {other:?}, expected \"none\", \"bayer\" or \"floyd-steinberg\""
-                )));
+                return Err(error(
+                    Code::InvalidArgument,
+                    format!(
+                        "unknown dither {other:?}, expected \"none\", \"bayer\" or \"floyd-steinberg\""
+                    ),
+                ));
             }
         };
         let (width, height) = (coordinate(width, "width")?, coordinate(height, "height")?);
@@ -337,11 +352,14 @@ impl PyCanvas {
     }
 
     fn outside(&self, x: i64, y: i64) -> PyErr {
-        OctoError::new_err(format!(
-            "({x}, {y}) is outside the {}x{} canvas",
-            self.pixels.width(),
-            self.pixels.height()
-        ))
+        error(
+            Code::OutOfBounds,
+            format!(
+                "({x}, {y}) is outside the {}x{} canvas",
+                self.pixels.width(),
+                self.pixels.height()
+            ),
+        )
     }
 }
 
@@ -350,9 +368,10 @@ fn connectivity_from(name: &str) -> PyResult<Connectivity> {
     match name {
         "four" => Ok(Connectivity::Four),
         "eight" => Ok(Connectivity::Eight),
-        other => Err(OctoError::new_err(format!(
-            "unknown connectivity {other:?}, expected \"four\" or \"eight\""
-        ))),
+        other => Err(error(
+            Code::InvalidArgument,
+            format!("unknown connectivity {other:?}, expected \"four\" or \"eight\""),
+        )),
     }
 }
 
@@ -363,9 +382,10 @@ pub(crate) fn palette_index(palette: &Palette, value: i64, what: &str) -> PyResu
         .ok()
         .filter(|&i| usize::from(i) < colors)
         .ok_or_else(|| {
-            OctoError::new_err(format!(
-                "{what} {value} is outside the palette of {colors} colors"
-            ))
+            error(
+                Code::IndexOutOfPalette,
+                format!("{what} {value} is outside the palette of {colors} colors"),
+            )
         })
 }
 
@@ -387,16 +407,22 @@ pub(crate) fn apply_rows(
             .zip(u32::try_from(y).ok())
             .filter(|&(x, y)| x < width && y < height);
         let Some((x, y)) = position else {
-            return Err(OctoError::new_err(format!(
-                "change {}: ({x}, {y}) is outside the {width}x{height} canvas",
-                first + n
-            )));
+            return Err(error(
+                Code::OutOfBounds,
+                format!(
+                    "change {}: ({x}, {y}) is outside the {width}x{height} canvas",
+                    first + n
+                ),
+            ));
         };
         if !usize::try_from(index).is_ok_and(|i| i < colors) {
-            return Err(OctoError::new_err(format!(
-                "change {}: index {index} is outside the palette of {colors} colors",
-                first + n
-            )));
+            return Err(error(
+                Code::IndexOutOfPalette,
+                format!(
+                    "change {}: index {index} is outside the palette of {colors} colors",
+                    first + n
+                ),
+            ));
         }
         bounds = Some(match bounds {
             None => [x, y, x, y],
@@ -425,5 +451,5 @@ pub(crate) fn apply_rows(
 pub fn decode_png<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyArray3<u8>>> {
     let image = png::decode_rgba(data).map_err(octo_error)?;
     let shape = [image.height() as usize, image.width() as usize, 4];
-    PyArray1::from_slice(py, image.as_bytes()).reshape(shape)
+    PyArray1::from_vec(py, image.into_bytes()).reshape(shape)
 }

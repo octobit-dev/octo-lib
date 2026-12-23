@@ -72,6 +72,20 @@ impl RgbaBuffer {
         &self.bytes
     }
 
+    /// Returns all pixels as RGBA bytes, row by row, without copying them.
+    ///
+    /// ```
+    /// use octobit_core::{Rgba8, RgbaBuffer};
+    ///
+    /// let buffer = RgbaBuffer::new(2, 1, Rgba8::opaque(255, 0, 0))?;
+    /// assert_eq!(buffer.into_bytes(), [255, 0, 0, 255, 255, 0, 0, 255]);
+    /// # Ok::<(), octobit_core::BufferError>(())
+    /// ```
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     /// Returns all pixels as mutable RGBA bytes, for code in this crate that writes rows.
     pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
@@ -170,6 +184,14 @@ mod tests {
         assert_eq!(buffer.get(0, 1), Some(Rgba8::new(8, 9, 10, 11)));
         assert_eq!(buffer.get(2, 0), None);
         assert_eq!(buffer.get(0, 2), None);
+    }
+
+    #[test]
+    fn into_bytes_returns_the_bytes_from_bytes_took() {
+        let bytes: Vec<u8> = (0..24).collect();
+        let buffer = RgbaBuffer::from_bytes(3, 2, bytes.clone()).unwrap();
+        assert_eq!(buffer.as_bytes(), bytes);
+        assert_eq!(buffer.into_bytes(), bytes);
     }
 
     #[test]

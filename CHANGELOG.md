@@ -17,6 +17,9 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `Selection`, a mask with an `i32` offset, with set operations, invert, translate and `to_mask` for masked writes.
 - `octobit-core`: `Document::cancel_step` takes back the open step without recording it, and `step_token` names the open step.
 - `octobit-core`: `Document::write_spans` writes scattered row spans as one edit that records only those pixels.
+- `octobit` on PyPI: `Document` with layers, frames, pixel writes and undo, and `read_octo` and `write_octo` for `.octo` files.
+- `octobit` on PyPI: every `OctoError` has a stable `code`, the same as in the npm package, and an integer outside int64 raises `OctoError` instead of `OverflowError`.
+- `octobit-core`: `RgbaBuffer::into_bytes` returns the pixels without a copy.
 
 ## [0.5.0] - 2026-12-23
 

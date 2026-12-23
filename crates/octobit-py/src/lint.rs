@@ -6,9 +6,9 @@ use pyo3::prelude::*;
 use octobit_core::Palette;
 use octobit_lint::{Finding, PaletteFinding, PaletteFix, RgbaChange, Rule};
 
-use crate::OctoError;
 use crate::arrays;
 use crate::canvas::{PyCanvas, palette_index};
+use crate::errors::{Code, error};
 use crate::palette::PyPalette;
 
 /// The new palette and the remap table that a palette fix returns.
@@ -37,9 +37,10 @@ fn pixel_findings(
             .zip(u32::try_from(y).ok())
             .filter(|&(x, y)| x < width && y < height);
         let Some((x, y)) = position else {
-            return Err(OctoError::new_err(format!(
-                "finding {n}: ({x}, {y}) is outside the {width}x{height} image"
-            )));
+            return Err(error(
+                Code::OutOfBounds,
+                format!("finding {n}: ({x}, {y}) is outside the {width}x{height} image"),
+            ));
         };
         findings.push(Finding { rule, x, y });
     }
@@ -149,9 +150,10 @@ pub fn near_duplicate_colors<'py>(
     threshold: f64,
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
     if threshold.is_nan() || threshold < 0.0 {
-        return Err(OctoError::new_err(format!(
-            "threshold is {threshold}, it must be 0 or more"
-        )));
+        return Err(error(
+            Code::InvalidArgument,
+            format!("threshold is {threshold}, it must be 0 or more"),
+        ));
     }
     // The rule works in `f32`; large values become infinity, which still finds every pair, and
     // a positive value too small for `f32` becomes the smallest one, which still finds exact

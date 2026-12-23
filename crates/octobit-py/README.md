@@ -72,7 +72,45 @@ rows = octobit.fix_semi_transparent_pixels(photo, octobit.semi_transparent_pixel
 photo[rows[:, 1], rows[:, 0]] = rows[:, 2:]
 ```
 
-`Canvas.apply` applies a batch at once, `Canvas.diff` and `Canvas.diff_rect` list the changes between two canvases, and `Canvas.to_png` and `Canvas.from_png` read and write indexed PNG. Invalid sizes, palettes, coordinates, indices, PNG data and palette files raise `octobit.OctoError`, a subclass of `ValueError`.
+`Canvas.apply` applies a batch at once, `Canvas.diff` and `Canvas.diff_rect` list the changes between two canvases, and `Canvas.to_png` and `Canvas.from_png` read and write indexed PNG.
+
+## Documents and .octo
+
+A `Document` has layers, groups, frames, a palette and undo history, and reads and writes `.octo` files, the format of OctoBit Studio:
+
+```python
+import numpy as np
+import octobit
+
+palette = octobit.Palette([(0, 0, 0, 0), (255, 0, 77), (41, 173, 255)])
+doc = octobit.Document.with_palette(32, 32, palette, 0)  # index 0 is transparent
+
+ground = doc.add_layer("ground", "indexed")
+doc.write_indexed(ground, 0, x=0, y=28, pixels=np.full((4, 32), 2))
+fx = doc.add_layer("fx", "group")
+glow = doc.add_layer("glow", "rgba", inside=fx)
+doc.write_rgba(glow, 0, x=10, y=10, image=np.full((4, 4, 4), 255, dtype=np.uint8))
+
+with doc.step():  # one undo step
+    doc.set_opacity(fx, 128)
+    doc.rename_layer(glow, "light")
+doc.undo()
+
+doc.add_frame()
+doc.set_frame_duration(1, 250)
+picture = doc.composite(0)  # uint8 array of shape (32, 32, 4)
+
+data = octobit.write_octo(doc)
+again, info = octobit.read_octo(data, allow_draft=True)
+assert again == doc
+print([(layer.id, layer.name, layer.kind) for layer in again.layers()])
+```
+
+Every edit returns a list of `Change` that tells a UI what to redraw. A layer's `children` are the layers of a group or the layers clipped to a pixel layer, and `remove_layer` removes them with it. `cel`, `cel_pixels`, `composite` and the `write_` methods raise `OctoError` with the code `frame-out-of-range` for a frame the document lacks. Version 2 files are drafts until the format is frozen, so `read_octo` opens them only with `allow_draft=True`. Pass the `info` from `read_octo` back to `write_octo` to keep the file's name, metadata and editor state.
+
+## Errors
+
+Invalid sizes, palettes, coordinates, indices, layers, frames, PNG data, palette files and `.octo` files, and integers outside int64, raise `octobit.OctoError`, a subclass of `ValueError`. Its `code` is a stable string, the same as in the npm package, for example `unknown-layer`, `locked` or `draft`. Arguments of the wrong type raise `TypeError`.
 
 ## License
 

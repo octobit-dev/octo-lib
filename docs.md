@@ -354,6 +354,8 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | Selection changes become undoable in the `octobit-editor` pull request, where the editor owns the selection; `Context.selection` and `Update.selection` may change then | the tools crate has no place to keep them, and the editor will |
 | 2026-12-23 | A `Selection` mask is cropped to its pixels and covers at most 64 Mi pixels | equal pixel sets compare equal, and a union of two selections far apart fails instead of allocating gigabytes |
 | 2026-12-23 | During a stroke only the tool writes to the document; other edits wait for pointer up | a preview gives back pixels it read at pointer down, and the editor will queue remote edits |
+| 2026-12-23 | Every Python `OctoError` carries the npm error `code`, the older API included | scripts can tell errors apart without parsing messages, the same way in both languages |
+| 2026-12-23 | Python `Document.step()` ends the step when its block raises and keeps the edits made so far | matching npm's begin and end |
 
 ## Links
 
