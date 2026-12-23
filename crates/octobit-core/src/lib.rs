@@ -16,6 +16,8 @@
 //! [`RgbaBuffer`] holds any image as RGBA bytes. The `png` module, on by default, reads and
 //! writes indexed PNG for a canvas and its palette, and RGBA PNG for everything else. The
 //! `gif` module, also on by default, writes animated GIF, for example a canvas timelapse.
+//! The `palette_file` module reads and writes palette files: Lospec `.hex`, GIMP `.gpl`
+//! and JASC `.pal`.
 //!
 //! ```
 //! use octobit_core::{IndexedBuffer, Palette, PixelChange, Rgba8};
@@ -49,6 +51,7 @@ mod indexed;
 mod line;
 mod mask;
 mod palette;
+pub mod palette_file;
 #[cfg(feature = "png")]
 pub mod png;
 mod rect;
