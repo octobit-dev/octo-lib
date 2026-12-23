@@ -10,6 +10,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-pixel`, a new crate for turning images into pixel art: `downscale` averages the covered area in linear light, and `map_to_palette` picks the nearest palette color in OKLab, with optional Bayer or Floyd-Steinberg dithering.
 - `@octobit-dev/lib`, the npm package, built from the new `octobit-wasm` bindings: `Canvas` with batches of pixel changes that return the changed rectangle, RGBA of a rectangle for drawing, indexed PNG read and write, and photo to template in the canvas palette; `decodePng` for any PNG. 99 KB gzipped, with TypeScript types.
 - `octobit-core`: `line` returns the pixels of a straight line between two points (Bresenham) in drawing order, the same pixels in both directions.
+- `octobit-core`: `Template` compares an image placed on a canvas with the canvas: `progress` lists the pixels still missing and `damage` the ones lost between two snapshots. `IndexedBuffer::diff_rect` lists the changes inside one rectangle, for example to bring it back to a snapshot.
 
 ## [0.3.0] - 2026-12-16
 

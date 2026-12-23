@@ -229,6 +229,56 @@ impl IndexedBuffer {
         Ok(())
     }
 
+    /// Returns the pixels inside `rect` that differ from `snapshot`, in row order, each with
+    /// the snapshot index. Applying them with [`apply`](Self::apply) brings the rectangle back
+    /// to its state in the snapshot and leaves the rest of the buffer unchanged.
+    ///
+    /// An empty `rect`, with zero width or height, returns no changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BufferError::SizeMismatch`] if the buffers have different sizes and
+    /// [`BufferError::OutOfBounds`] if `rect` does not lie fully inside the buffer. The error
+    /// holds the top left corner of `rect` if that lies outside, otherwise the bottom right
+    /// corner.
+    pub fn diff_rect(&self, snapshot: &Self, rect: Rect) -> Result<Vec<PixelChange>, BufferError> {
+        if (self.width, self.height) != (snapshot.width, snapshot.height) {
+            return Err(BufferError::SizeMismatch);
+        }
+        if rect.width == 0 || rect.height == 0 {
+            return Ok(Vec::new());
+        }
+        if rect.x >= self.width || rect.y >= self.height {
+            return Err(BufferError::OutOfBounds {
+                x: rect.x,
+                y: rect.y,
+            });
+        }
+        let right = rect.x.saturating_add(rect.width - 1);
+        let bottom = rect.y.saturating_add(rect.height - 1);
+        if right >= self.width || bottom >= self.height {
+            return Err(BufferError::OutOfBounds {
+                x: right,
+                y: bottom,
+            });
+        }
+        let (left, width) = (rect.x as usize, rect.width as usize);
+        let mut changes = Vec::new();
+        let rows = self.rows().zip(snapshot.rows()).skip(rect.y as usize);
+        for ((current, old), y) in rows.zip(rect.y..=bottom) {
+            let span = left..left + width;
+            let (Some(current), Some(old)) = (current.get(span.clone()), old.get(span)) else {
+                continue;
+            };
+            for ((&now, &then), x) in current.iter().zip(old).zip(rect.x..) {
+                if now != then {
+                    changes.push(PixelChange { x, y, index: then });
+                }
+            }
+        }
+        Ok(changes)
+    }
+
     fn offset(&self, x: u32, y: u32) -> Option<usize> {
         (x < self.width && y < self.height).then(|| y as usize * self.width as usize + x as usize)
     }
@@ -404,6 +454,80 @@ mod tests {
         assert_eq!(a.changed_rect(&b), Err(BufferError::SizeMismatch));
     }
 
+    #[test]
+    fn diff_rect_lists_snapshot_pixels_inside_the_rect() {
+        let snapshot = IndexedBuffer::new(4, 3, 0).unwrap();
+        let mut canvas = snapshot.clone();
+        canvas.set(1, 1, 5).unwrap();
+        canvas.set(3, 1, 5).unwrap();
+        canvas.set(2, 2, 5).unwrap();
+        let rect = Rect {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        };
+
+        assert_eq!(
+            canvas.diff_rect(&snapshot, rect),
+            Ok(vec![
+                PixelChange {
+                    x: 1,
+                    y: 1,
+                    index: 0
+                },
+                PixelChange {
+                    x: 2,
+                    y: 2,
+                    index: 0
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn diff_rect_rejects_rects_outside_the_buffer() {
+        let canvas = IndexedBuffer::new(4, 3, 0).unwrap();
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+
+        assert_eq!(
+            canvas.diff_rect(&canvas, rect(4, 0, 1, 1)),
+            Err(BufferError::OutOfBounds { x: 4, y: 0 })
+        );
+        assert_eq!(
+            canvas.diff_rect(&canvas, rect(2, 1, 3, 2)),
+            Err(BufferError::OutOfBounds { x: 4, y: 2 })
+        );
+        assert_eq!(
+            canvas.diff_rect(&canvas, rect(3, 2, u32::MAX, u32::MAX)),
+            Err(BufferError::OutOfBounds {
+                x: u32::MAX,
+                y: u32::MAX
+            })
+        );
+        assert_eq!(canvas.diff_rect(&canvas, rect(9, 9, 0, 5)), Ok(Vec::new()));
+        assert_eq!(canvas.diff_rect(&canvas, rect(0, 0, 4, 3)), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn diff_rect_rejects_buffers_of_different_sizes() {
+        let a = IndexedBuffer::new(2, 3, 0).unwrap();
+        let b = IndexedBuffer::new(3, 2, 0).unwrap();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+
+        assert_eq!(a.diff_rect(&b, rect), Err(BufferError::SizeMismatch));
+    }
+
     fn two_buffers_of_one_size() -> impl Strategy<Value = (IndexedBuffer, IndexedBuffer)> {
         (1u32..16, 1u32..16).prop_flat_map(|(width, height)| {
             let len = (width * height) as usize;
@@ -434,6 +558,35 @@ mod tests {
                         prop_assert!(c.x >= r.x && c.x < r.x + r.width);
                         prop_assert!(c.y >= r.y && c.y < r.y + r.height);
                     }
+                }
+            }
+        }
+
+        #[test]
+        fn diff_rect_brings_the_rect_back_and_nothing_else(
+            (current, snapshot) in two_buffers_of_one_size(),
+            corners in (0u32..16, 0u32..16, 0u32..16, 0u32..16),
+        ) {
+            let (x0, x1) = (corners.0.min(corners.1), corners.0.max(corners.1));
+            let (y0, y1) = (corners.2.min(corners.3), corners.2.max(corners.3));
+            let x1 = x1.min(current.width());
+            let y1 = y1.min(current.height());
+            let rect = Rect {
+                x: x0.min(x1),
+                y: y0.min(y1),
+                width: x1 - x0.min(x1),
+                height: y1 - y0.min(y1),
+            };
+            let mut restored = current.clone();
+            restored.apply(&current.diff_rect(&snapshot, rect).unwrap()).unwrap();
+            for y in 0..current.height() {
+                for x in 0..current.width() {
+                    let inside = x >= rect.x
+                        && x < rect.x + rect.width
+                        && y >= rect.y
+                        && y < rect.y + rect.height;
+                    let expected = if inside { &snapshot } else { &current };
+                    prop_assert_eq!(restored.get(x, y), expected.get(x, y));
                 }
             }
         }
