@@ -305,6 +305,10 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | `pack_indexed` takes the transparent index; with `None` nothing is trimmed and gaps get index 0 | a document has one transparent index, as in Aseprite and `.octo`, and a color with alpha 0 may still be drawn |
 | 2026-12-23 | Sheet frames are named `0`, `1`, ... without a title, `<title> <i>` with one, and a single frame just `<title>` | Phaser looks frames up by index; Aseprite names frames this way |
 | 2026-12-23 | `Tag` lives in `animation`, with repeat and color as in `.octo` | sheets use it now and `Document` will |
+| 2026-12-23 | npm and Python return lint findings as x, y rows, RGBA fixes as x, y, r, g, b, a rows, palette fixes as a palette and a 256-entry remap table; `Canvas.setPalette` and `Canvas.set_palette` apply them | the shapes of `apply` and NumPy indexing; the table also remaps other layers on the same palette |
+| 2026-12-23 | Binding fixes reject findings outside the image or palette and NaN or negative thresholds, where the engine skips or finds nothing | as in `apply`, such input is a caller bug |
+| 2026-12-23 | npm throws `RangeError` for a number argument or array value that is not an integer in range | the module would wrap it, so NaN, 1.9 and 2^32 + 1 acted as 0 or 1 |
+| 2026-12-23 | The npm size budget goes from 128 to 160 KB gzipped | the lint rules, fixes, palette generation and outlines add 33 KB; the package is now 145 KB |
 
 ## Links
 

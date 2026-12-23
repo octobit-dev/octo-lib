@@ -6,6 +6,15 @@ export type Dither = 'none' | 'bayer' | 'floyd-steinberg';
 /** A canvas outline for `mask`. Every shape is as large as the canvas allows. */
 export type Shape = 'full' | 'square' | 'circle' | 'triangle';
 
+/** Which side of a shape's edge `Canvas.outline` draws on. */
+export type OutlineSide = 'outside' | 'inside';
+
+/**
+ * Which pixels are next to each other: `four` for left, right, above and below, `eight` with
+ * the diagonal ones too.
+ */
+export type Connectivity = 'four' | 'eight';
+
 /** A rectangle of pixels. */
 export interface Rect {
   x: number;
@@ -35,6 +44,11 @@ export type ErrorCode =
 /**
  * Every error from the engine. A failed call changes nothing. For `invalid-palette-file` the
  * message names the format and line, for example `HEX line 2 is not valid, expected a color line`.
+ *
+ * Arguments of the wrong form throw `RangeError` before the engine runs: a size, coordinate,
+ * index or count, or a value in a list of them, that is not an integer from 0 to 2^32 - 1,
+ * color bytes that are not integers from 0 to 255, a list with the wrong number of values per
+ * item or an unknown option name.
  */
 export class OctoError extends Error {
   readonly name: 'OctoError';
@@ -52,6 +66,42 @@ export class OctoError extends Error {
 export function init(
   source?: URL | string | Response | Promise<Response> | BufferSource | WebAssembly.Module,
 ): Promise<void>;
+
+/**
+ * The stable ids of the lint rules, for naming them in JSON or SARIF. Ids never change once
+ * released.
+ */
+export const RULES: {
+  readonly orphanPixel: 'orphan-pixel';
+  readonly offPalette: 'off-palette';
+  readonly doublePixel: 'double-pixel';
+  readonly unusedColor: 'unused-color';
+  readonly nearDuplicateColor: 'near-duplicate-color';
+  readonly semiTransparentPixel: 'semi-transparent-pixel';
+};
+
+/** A lint rule id. */
+export type RuleId = (typeof RULES)[keyof typeof RULES];
+
+/**
+ * The default threshold of `nearDuplicateColors`: an OKLab distance of 0.02, about the
+ * smallest difference people see between two colors side by side.
+ */
+export const NEAR_DUPLICATE_DISTANCE: number;
+
+/**
+ * A palette edit from `fixUnusedColors` or `fixNearDuplicateColors`. `canvas.setPalette(palette,
+ * remap)` applies it to a canvas.
+ */
+export interface PaletteFix {
+  /** The new palette, 4 bytes (RGBA) per color. A copy. */
+  palette: Uint8Array;
+  /**
+   * 256 bytes: the new index for every old index. Removed colors map to the nearest or merged
+   * remaining color. A copy.
+   */
+  remap: Uint8Array;
+}
 
 /** Decodes any PNG to RGBA. Returns a copy. */
 export function decodePng(png: Uint8Array): { width: number; height: number; data: Uint8ClampedArray };
@@ -127,8 +177,8 @@ export function line(x0: number, y0: number, x1: number, y1: number): Uint32Arra
  * `free()` when done; JavaScript's garbage collector does not see that memory.
  *
  * Methods that return `Uint8Array` or `Uint8ClampedArray` views say so. A view shows WebAssembly
- * memory directly and is valid only until the next call into the library. Copy it with
- * `.slice()` to keep it.
+ * memory directly and is valid only until the next call into the library, which may take it
+ * as an argument. Copy it with `.slice()` to keep it.
  */
 export class Canvas {
   private constructor();
@@ -197,6 +247,135 @@ export class Canvas {
    */
   damage(template: Canvas, x: number, y: number, before: Uint8Array, skip?: number): Uint32Array;
 
+  /**
+   * Replaces the palette. With `remap`, every pixel first takes `remap[index]`, as after
+   * `fixUnusedColors` or `fixNearDuplicateColors`. Either every pixel ends up inside the new
+   * palette and the canvas changes, or the call throws and nothing changes. It throws
+   * `invalid-argument` if `remap` does not cover an index the canvas uses, and
+   * `index-out-of-palette` if a pixel would end up outside the new palette or `remap` holds an
+   * index above 255. A `remap` value that is not an integer from 0 to 2^32 - 1 throws
+   * `RangeError`.
+   * @param palette 1 to 256 colors, 4 bytes (RGBA) each.
+   * @param remap the new index for every old index. It must cover every index the canvas
+   * uses, not the whole old palette. Empty or left out, the indices stay as they are.
+   */
+  setPalette(palette: ArrayLike<number>, remap?: ArrayLike<number>): void;
+
+  /**
+   * Draws a 1-pixel outline of palette index `index` around the shapes: every pixel whose
+   * index is not `transparent`. `outside` turns transparent pixels next to a shape into the
+   * outline, `inside` the shape's own edge pixels. The image border is not an edge. Returns a
+   * new canvas with the same palette. Both indices must be in the palette.
+   */
+  outline(index: number, transparent: number, side?: OutlineSide, connectivity?: Connectivity): Canvas;
+
+  /**
+   * Finds orphan pixels: pixels with no neighbour of their own index among the 8 around them.
+   * Returns x and y for every pixel, in row order. A copy. Rule id `orphan-pixel`.
+   */
+  orphanPixels(): Uint32Array;
+
+  /**
+   * Finds doubles: the corner pixel of an L in a 1-pixel line, which makes the line look 2
+   * pixels thick. Returns x and y for every pixel, in row order. A copy. Rule id `double-pixel`.
+   */
+  doublePixels(): Uint32Array;
+
+  /** Returns the palette indices no pixel uses, in order. A copy. Rule id `unused-color`. */
+  unusedColors(): Uint32Array;
+
+  /**
+   * Returns the changes that fix orphan findings: each orphan takes the most common index
+   * among its neighbours. Returns x, y and index for every changed pixel, in row order: the
+   * format `apply` takes. A copy.
+   * @param findings x and y for every pixel, as `orphanPixels` returns them. Each must lie
+   * inside the canvas; pixels that are not orphans are skipped.
+   */
+  fixOrphanPixels(findings: ArrayLike<number>): Uint32Array;
+
+  /**
+   * Returns the changes that fix double findings: each double takes the most common other
+   * index among its neighbours, so the line stays connected. Returns x, y and index for every changed pixel,
+   * in row order: the format `apply` takes. A copy.
+   * @param findings x and y for every pixel, as `doublePixels` returns them. Each must lie
+   * inside the canvas; pixels that are not doubles are skipped.
+   */
+  fixDoublePixels(findings: ArrayLike<number>): Uint32Array;
+
   /** Frees the canvas. Later calls on it throw `invalid-handle`; `free()` again does nothing. */
   free(): void;
 }
+
+/**
+ * Picks a palette of at most `colors` colors, 1 to 256, for an image with k-means in OKLab,
+ * with no randomness. Colors are opaque and sorted by lightness; if the image has pixels with
+ * alpha below 128, transparent black comes first and takes one of the slots. An image with
+ * few colors gets exactly those. Returns the colors, 4 bytes (RGBA) each, in the form
+ * `Canvas.create` takes. A copy.
+ */
+export function generatePalette(image: RgbaImage, colors: number): Uint8Array;
+
+/**
+ * Finds pixels of an image whose exact RGBA color is not in `palette`. A fully transparent
+ * pixel is on the palette when the palette has any fully transparent color. Returns x and y
+ * for every pixel, in row order. A copy. Rule id `off-palette`.
+ * @param palette 1 to 256 colors, 4 bytes (RGBA) each.
+ */
+export function offPalette(image: RgbaImage, palette: ArrayLike<number>): Uint32Array;
+
+/**
+ * Finds pixels with alpha between 1 and 254. Returns x and y for every pixel, in row order.
+ * A copy. Rule id `semi-transparent-pixel`.
+ */
+export function semiTransparentPixels(image: RgbaImage): Uint32Array;
+
+/**
+ * Returns the changes that fix off-palette findings: each pixel takes the nearest palette
+ * color in OKLab, as `Canvas.template` maps colors without dithering. Returns x, y, red,
+ * green, blue and alpha for every changed pixel, in row order. A copy.
+ * @param findings x and y for every pixel, as `offPalette` returns them. Each must lie inside
+ * the image; pixels that are not off the palette are skipped.
+ */
+export function fixOffPalette(
+  image: RgbaImage,
+  palette: ArrayLike<number>,
+  findings: ArrayLike<number>,
+): Uint32Array;
+
+/**
+ * Returns the changes that fix semi-transparent findings: alpha 128 and above becomes 255,
+ * below 128 becomes 0. Returns x, y, red, green, blue and alpha for every changed pixel, in row
+ * order. A copy.
+ * @param findings x and y for every pixel, as `semiTransparentPixels` returns them. Each must
+ * lie inside the image; pixels that are not semi-transparent are skipped.
+ */
+export function fixSemiTransparentPixels(image: RgbaImage, findings: ArrayLike<number>): Uint32Array;
+
+/**
+ * Finds pairs of palette colors with the same alpha and an OKLab distance below `threshold`.
+ * Two fully transparent colors and exact duplicates are always pairs when `threshold` is
+ * above 0, however small. Returns the lower and the higher index of every pair, sorted. A copy. Rule id
+ * `near-duplicate-color`. Throws `invalid-argument` for a threshold below 0 or NaN.
+ * @param palette 1 to 256 colors, 4 bytes (RGBA) each.
+ */
+export function nearDuplicateColors(palette: ArrayLike<number>, threshold?: number): Uint32Array;
+
+/**
+ * Returns the palette without the unused colors in `findings`. Later colors move down to fill
+ * the gaps; if every color is listed, color 0 stays. Throws `index-out-of-palette` for an index
+ * outside the palette.
+ * @param findings one palette index per color, as `Canvas.unusedColors` returns them.
+ */
+export function fixUnusedColors(palette: ArrayLike<number>, findings: ArrayLike<number>): PaletteFix;
+
+/**
+ * Merges every pair in `findings` into its lower index and removes the higher color. Pairs
+ * that share a color merge into the lowest index among them. Throws `index-out-of-palette` for
+ * an index outside the palette.
+ * @param findings two palette indices per pair, in either order, as `nearDuplicateColors`
+ * returns them.
+ */
+export function fixNearDuplicateColors(
+  palette: ArrayLike<number>,
+  findings: ArrayLike<number>,
+): PaletteFix;

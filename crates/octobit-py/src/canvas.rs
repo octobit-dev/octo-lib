@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use octobit_core::{Connectivity, IndexedBuffer, Palette, Rect, Regions, png};
-use octobit_pixel::{Dither, downscale, map_to_palette, scale2x, upscale};
+use octobit_pixel::{Dither, OutlineSide, downscale, map_to_palette, outline, scale2x, upscale};
 
 use crate::arrays;
 use crate::palette::PyPalette;
@@ -36,15 +36,7 @@ impl PyCanvas {
     #[new]
     #[pyo3(signature = (width, height, palette, fill = 0))]
     fn new(width: i64, height: i64, palette: PyRef<'_, PyPalette>, fill: i64) -> PyResult<Self> {
-        let colors = palette.0.colors().len();
-        let fill = u8::try_from(fill)
-            .ok()
-            .filter(|&f| usize::from(f) < colors)
-            .ok_or_else(|| {
-                OctoError::new_err(format!(
-                    "fill index {fill} is outside the palette of {colors} colors"
-                ))
-            })?;
+        let fill = palette_index(&palette.0, fill, "fill index")?;
         let pixels = IndexedBuffer::new(
             coordinate(width, "width")?,
             coordinate(height, "height")?,
@@ -162,16 +154,8 @@ impl PyCanvas {
     /// the order a row-by-row scan meets their first pixel.
     #[pyo3(signature = (connectivity = "four"))]
     fn regions<'py>(&self, py: Python<'py>, connectivity: &str) -> PyResult<RegionArrays<'py>> {
-        let connectivity = match connectivity {
-            "four" => Connectivity::Four,
-            "eight" => Connectivity::Eight,
-            other => {
-                return Err(OctoError::new_err(format!(
-                    "unknown connectivity {other:?}, expected \"four\" or \"eight\""
-                )));
-            }
-        };
-        let regions = Regions::find(&self.pixels, connectivity).map_err(octo_error)?;
+        let regions =
+            Regions::find(&self.pixels, connectivity_from(connectivity)?).map_err(octo_error)?;
         let mut labels = arrays::try_vec(regions.labels().len())?;
         labels.extend_from_slice(regions.labels());
         let mut rows = arrays::try_vec(regions.regions().len().saturating_mul(6))?;
@@ -201,6 +185,92 @@ impl PyCanvas {
     fn scale2x(&self) -> PyResult<Self> {
         let pixels = scale2x(&self.pixels).map_err(octo_error)?;
         Ok(self.with_pixels(pixels))
+    }
+
+    /// Returns a new canvas with a 1-pixel outline of palette index `index` around the
+    /// shapes: every pixel whose index is not `transparent`. `side` is `"outside"`, where
+    /// transparent pixels next to a shape become the outline, or `"inside"`, where the shape's
+    /// own edge pixels do. `connectivity` is `"four"` (edge neighbours) or `"eight"` (edge and
+    /// corner neighbours). The image border is not an edge. Both indices must be in the
+    /// palette.
+    #[pyo3(signature = (index, transparent, side = "outside", connectivity = "four"))]
+    fn outline(
+        &self,
+        index: i64,
+        transparent: i64,
+        side: &str,
+        connectivity: &str,
+    ) -> PyResult<Self> {
+        let side = match side {
+            "outside" => OutlineSide::Outside,
+            "inside" => OutlineSide::Inside,
+            other => {
+                return Err(OctoError::new_err(format!(
+                    "unknown side {other:?}, expected \"outside\" or \"inside\""
+                )));
+            }
+        };
+        let connectivity = connectivity_from(connectivity)?;
+        let index = palette_index(&self.palette, index, "index")?;
+        let transparent = palette_index(&self.palette, transparent, "transparent")?;
+        let pixels =
+            outline(&self.pixels, index, transparent, side, connectivity).map_err(octo_error)?;
+        Ok(self.with_pixels(pixels))
+    }
+
+    /// Replaces the palette. With `remap`, a 1D integer array of new indices by old index,
+    /// every pixel first takes `remap[index]`, as after `fix_unused_colors` or
+    /// `fix_near_duplicate_colors`. `remap` must hold values from 0 to 255 and cover every
+    /// index the canvas uses. Either every pixel ends up inside the new palette and the canvas
+    /// changes, or the call raises `OctoError` and nothing changes.
+    #[pyo3(signature = (palette, remap = None))]
+    fn set_palette(
+        &mut self,
+        palette: PyRef<'_, PyPalette>,
+        remap: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let pixels = match remap {
+            None => {
+                if let Some(&index) = self
+                    .pixels
+                    .pixels()
+                    .iter()
+                    .find(|&&i| usize::from(i) >= palette.0.colors().len())
+                {
+                    palette_index(&palette.0, i64::from(index), "index")?;
+                }
+                None
+            }
+            Some(remap) => {
+                let values = arrays::values(remap, "remap")?;
+                let mut table = arrays::try_vec(values.len())?;
+                for value in values {
+                    let index = u8::try_from(value).map_err(|_| {
+                        OctoError::new_err(format!(
+                            "remap holds {value}, outside the range 0 to 255"
+                        ))
+                    })?;
+                    table.push(index);
+                }
+                let mut pixels = arrays::try_vec(self.pixels.pixels().len())?;
+                for &old in self.pixels.pixels() {
+                    let Some(&new) = table.get(usize::from(old)) else {
+                        return Err(OctoError::new_err(format!(
+                            "remap has {} entries, but the canvas uses index {old}",
+                            table.len()
+                        )));
+                    };
+                    pixels.push(palette_index(&palette.0, i64::from(new), "remap value")?);
+                }
+                let (width, height) = (self.pixels.width(), self.pixels.height());
+                Some(IndexedBuffer::from_pixels(width, height, pixels).map_err(octo_error)?)
+            }
+        };
+        if let Some(pixels) = pixels {
+            self.pixels = pixels;
+        }
+        self.palette = palette.0.clone();
+        Ok(())
     }
 
     /// Returns an independent copy of the canvas.
@@ -273,6 +343,30 @@ impl PyCanvas {
             self.pixels.height()
         ))
     }
+}
+
+/// Reads `"four"` or `"eight"`.
+fn connectivity_from(name: &str) -> PyResult<Connectivity> {
+    match name {
+        "four" => Ok(Connectivity::Four),
+        "eight" => Ok(Connectivity::Eight),
+        other => Err(OctoError::new_err(format!(
+            "unknown connectivity {other:?}, expected \"four\" or \"eight\""
+        ))),
+    }
+}
+
+/// Checks that `value` is an index of `palette`.
+pub(crate) fn palette_index(palette: &Palette, value: i64, what: &str) -> PyResult<u8> {
+    let colors = palette.colors().len();
+    u8::try_from(value)
+        .ok()
+        .filter(|&i| usize::from(i) < colors)
+        .ok_or_else(|| {
+            OctoError::new_err(format!(
+                "{what} {value} is outside the palette of {colors} colors"
+            ))
+        })
 }
 
 /// Applies `(x, y, index)` rows to `pixels`, all or nothing. `first` is the number of the

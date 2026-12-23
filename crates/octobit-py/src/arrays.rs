@@ -118,18 +118,43 @@ fn out_of_range(what: &str, value: i64, limit: u16) -> PyErr {
 /// Reads rows of integer pixel changes `(x, y, index)` as a C-contiguous `int64` array of
 /// shape `(n, 3)`.
 pub(crate) fn changes<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray2<i64>>> {
-    let array = IntArray::new(value, "changes")?;
+    rows(value, 3, "changes")
+}
+
+/// Reads rows of `columns` integers as a C-contiguous `int64` array of shape `(n, columns)`.
+/// An empty input of any shape gives no rows.
+pub(crate) fn rows<'py>(
+    value: &Bound<'py, PyAny>,
+    columns: usize,
+    what: &str,
+) -> PyResult<Bound<'py, PyArray2<i64>>> {
+    let array = IntArray::new(value, what)?;
     let py = value.py();
     if array.is_empty() {
-        return Ok(PyArray2::zeros(py, [0, 3], false));
+        return Ok(PyArray2::zeros(py, [0, columns], false));
     }
-    if array.shape.len() != 2 || array.shape[1] != 3 {
+    if array.shape.len() != 2 || array.shape[1] != columns {
         return Err(OctoError::new_err(format!(
-            "changes must have the shape (n, 3), not {:?}",
+            "{what} must have the shape (n, {columns}), not {:?}",
             array.shape
         )));
     }
     Ok(array.to_i64()?.cast_into::<PyArray2<i64>>()?)
+}
+
+/// Reads a 1D array of integers. An empty input of any shape gives no values.
+pub(crate) fn values(value: &Bound<'_, PyAny>, what: &str) -> PyResult<Vec<i64>> {
+    let array = IntArray::new(value, what)?;
+    if array.is_empty() {
+        return Ok(Vec::new());
+    }
+    if array.shape.len() != 1 {
+        return Err(OctoError::new_err(format!(
+            "{what} must have the shape (n,), not {:?}",
+            array.shape
+        )));
+    }
+    Ok(array.to_i64()?.readonly().as_slice()?.to_vec())
 }
 
 /// Returns a copy of the pixels of `buffer` as a NumPy array of shape `(height, width)`.

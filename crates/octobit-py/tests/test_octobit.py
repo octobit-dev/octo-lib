@@ -660,6 +660,293 @@ def test_upscale(palette):
         canvas.upscale(2**31)
 
 
+# Palette generation and outlines, checked against the golden files of octobit-pixel.
+
+
+@pytest.mark.parametrize("colors", [8, 16])
+def test_generated_palettes_match_the_golden_images(colors):
+    photo = octobit.decode_png((GOLDEN / "pixel" / "sweep.png").read_bytes())
+    expected = load(f"pixel/sweep-palette-{colors}.png")
+
+    palette = octobit.generate_palette(photo, colors)
+
+    assert palette == expected.palette
+    holder = Canvas(1, 1, palette)
+    assert holder.template(photo, photo.shape[1], photo.shape[0]) == expected
+
+
+def test_generate_palette():
+    image = np.array([[RED, RED], [WHITE, (9, 9, 9, 0)]], dtype=np.uint8)
+
+    assert octobit.generate_palette(image, 8) == Palette([(0, 0, 0, 0), RED, WHITE])
+    assert len(octobit.generate_palette(image, 1)) == 1
+    for colors in (0, 257, -1, 2**70):
+        with pytest.raises((OctoError, OverflowError)):
+            octobit.generate_palette(image, colors)
+    with pytest.raises(OctoError):
+        octobit.generate_palette(np.zeros((2, 2, 3), dtype=np.uint8), 4)
+    with pytest.raises(OctoError):
+        octobit.generate_palette(np.zeros((0, 2, 4), dtype=np.uint8), 4)
+    with pytest.raises(TypeError):
+        octobit.generate_palette(image.astype(np.int32), 4)
+    with pytest.raises(TypeError):
+        octobit.generate_palette(image, 4.5)
+
+
+@pytest.mark.parametrize("side", ["outside", "inside"])
+@pytest.mark.parametrize("connectivity", ["four", "eight"])
+def test_outlines_match_the_golden_images(side, connectivity):
+    neighbours = 4 if connectivity == "four" else 8
+    expected = load(f"pixel/sprite-outline-{side}-{neighbours}.png")
+    # The sprite palette plus the outline color at index 4.
+    sprite = Canvas.from_array(load("pixel/sprite.png").pixels(), expected.palette)
+
+    assert sprite.outline(4, 0, side, connectivity) == expected
+
+
+def test_outline(palette):
+    canvas = Canvas.from_array([[0, 0, 0], [0, 1, 0], [0, 0, 0]], palette)
+
+    outlined = canvas.outline(2, 0)
+    assert outlined.pixels().tolist() == [[0, 2, 0], [2, 1, 2], [0, 2, 0]]
+    assert outlined.palette == canvas.palette
+    inside = canvas.outline(2, 0, side="inside")
+    assert inside.pixels().tolist() == [[0, 0, 0], [0, 2, 0], [0, 0, 0]]
+    assert canvas.outline(2, 0, connectivity="eight").pixels().tolist() == [
+        [2, 2, 2],
+        [2, 1, 2],
+        [2, 2, 2],
+    ]
+    for index, transparent in [(3, 0), (2, 3), (-1, 0), (2, 256)]:
+        with pytest.raises(OctoError, match="outside the palette"):
+            canvas.outline(index, transparent)
+    with pytest.raises(OctoError, match="side"):
+        canvas.outline(2, 0, "around")
+    with pytest.raises(OctoError, match="connectivity"):
+        canvas.outline(2, 0, "outside", "six")
+
+
+def test_set_palette(palette):
+    canvas = Canvas.from_array([[0, 1, 2]], palette)
+    two = Palette([BLACK, RED])
+
+    # A table that moves 2 to 1 and 1 to 0.
+    canvas.set_palette(two, np.array([0, 0, 1], dtype=np.uint8))
+    assert canvas.pixels().tolist() == [[0, 0, 1]]
+    assert canvas.palette == two
+    # Without a table the indices stay.
+    canvas.set_palette(Palette([WHITE, BLACK]))
+    assert canvas.pixels().tolist() == [[0, 0, 1]]
+    assert canvas.palette == Palette([WHITE, BLACK])
+    # The table only has to cover the indices in use, and accepts any integer type.
+    canvas.set_palette(two, [1, 0])
+    assert canvas.pixels().tolist() == [[1, 1, 0]]
+
+
+@pytest.mark.parametrize(
+    "remap, match",
+    [
+        ([0, 9, 1], "outside the palette"),
+        ([0, 0], "uses index 2"),
+        ([0, 1, 256], "outside the range 0 to 255"),
+        ([0, 1, -1], "outside the range 0 to 255"),
+        (np.array([0, 1, 2**63], dtype=np.uint64), "outside the range 0 to 255"),
+        ([[0, 1, 1]], "shape"),
+        (None, "outside the palette"),
+    ],
+)
+def test_set_palette_is_all_or_nothing(palette, remap, match):
+    canvas = Canvas.from_array([[0, 1, 2]], palette)
+    with pytest.raises(OctoError, match=match):
+        canvas.set_palette(Palette([BLACK, RED]), remap)
+    assert canvas.pixels().tolist() == [[0, 1, 2]]
+    assert canvas.palette == palette
+
+
+def test_set_palette_rejects_floats(palette):
+    canvas = Canvas.from_array([[0, 1, 2]], palette)
+    with pytest.raises(TypeError):
+        canvas.set_palette(palette, [0.5, 1, 2])
+    assert canvas.palette == palette
+
+
+# Lint fixes, checked against the golden files of octobit-lint.
+
+# The palette of the outline sprite in crates/octobit-lint/tests/golden.rs, and the colors it
+# uses that are not in the palette.
+OUTLINE_PALETTE = [(0, 0, 0, 0)] + [
+    hex_color(c) for c in (0x1D2B53, 0x29ADFF, 0xFFF1E8, 0x00E436, 0x2AADFF)
+]
+OUTLINE_EXTRAS = [(0x1D, 0x2B, 0x53, 200), hex_color(0x7E2553), (0x29, 0xAD, 0xFF, 60)]
+
+
+def indexed(image, colors):
+    """Returns the palette index of every pixel of an RGBA image, found with NumPy."""
+    colors = np.array(colors, dtype=np.uint8)
+    matches = (image[:, :, None, :] == colors[None, None, :, :]).all(axis=3)
+    assert (matches.sum(axis=2) == 1).all()
+    return matches.argmax(axis=2)
+
+
+def set_rgba(image, rows):
+    image[rows[:, 1], rows[:, 0]] = rows[:, 2:]
+
+
+def test_lint_fixes_match_the_golden_image():
+    # As crates/octobit-lint/tests/golden.rs fixes it: palette first, then the indexed rules,
+    # then the RGBA rules.
+    image = octobit.decode_png((GOLDEN / "lint" / "outline.png").read_bytes())
+    palette = Palette(OUTLINE_PALETTE)
+    extended = OUTLINE_PALETTE + OUTLINE_EXTRAS
+    canvas = Canvas.from_array(indexed(image, extended), Palette(extended))
+
+    assert octobit.orphan_pixels(canvas).tolist() == [[12, 9], [0, 15]]
+    assert octobit.double_pixels(canvas).tolist() == [[4, 2], [15, 13]]
+    assert octobit.off_palette(image, palette).tolist() == [
+        [10, 11], [11, 11], [9, 14], [10, 14], [0, 15]
+    ]
+    assert octobit.semi_transparent_pixels(image).tolist() == [[9, 14], [10, 14], [0, 15]]
+    # Index 4 of the palette is unused; the extras after it are used.
+    assert octobit.unused_colors(canvas).tolist() == [4]
+    near = octobit.near_duplicate_colors(palette)
+    assert near.dtype == np.uint32
+    assert near.tolist() == [[2, 5]]
+
+    merged, remap = octobit.fix_near_duplicate_colors(palette, near)
+    assert remap.dtype == np.uint8 and remap.shape == (256,)
+    assert remap[:9].tolist() == [0, 1, 2, 3, 4, 2, 5, 6, 7]
+    pixels = remap[canvas.pixels()]
+    with_extras = Palette(merged.colors().tolist() + OUTLINE_EXTRAS)
+    unused = octobit.unused_colors(Canvas.from_array(pixels, with_extras))
+    palette, remap = octobit.fix_unused_colors(merged, unused)
+    pixels = remap[pixels]
+    kept = [(0, 0, 0, 0)] + [hex_color(c) for c in (0x1D2B53, 0x29ADFF, 0xFFF1E8)]
+    assert palette == Palette(kept)
+
+    full = Palette(palette.colors().tolist() + OUTLINE_EXTRAS)
+    canvas = Canvas.from_array(pixels, full)
+    canvas.apply(octobit.fix_orphan_pixels(canvas, octobit.orphan_pixels(canvas)))
+    canvas.apply(octobit.fix_double_pixels(canvas, octobit.double_pixels(canvas)))
+
+    output = full.colors()[canvas.pixels()]
+    semi = octobit.semi_transparent_pixels(output)
+    set_rgba(output, octobit.fix_semi_transparent_pixels(output, semi))
+    changes = octobit.fix_off_palette(output, palette, octobit.off_palette(output, palette))
+    assert changes.dtype == np.uint32 and changes.shape[1] == 6
+    set_rgba(output, changes)
+    expected = octobit.decode_png((GOLDEN / "lint" / "outline-fixed.png").read_bytes())
+    assert (output == expected).all()
+
+    assert octobit.orphan_pixels(canvas).shape == (0, 2)
+    assert octobit.double_pixels(canvas).shape == (0, 2)
+    assert octobit.off_palette(output, palette).shape == (0, 2)
+    assert octobit.semi_transparent_pixels(output).shape == (0, 2)
+    assert octobit.near_duplicate_colors(palette).shape == (0, 2)
+
+
+def test_lint_fixes(palette):
+    canvas = Canvas(4, 3, palette)
+    canvas.apply([(1, 1, 1), (3, 2, 1)])
+    image = np.array([[RED, (9, 9, 9, 100)]], dtype=np.uint8)
+
+    # Findings that the rule does not report are skipped.
+    assert octobit.fix_orphan_pixels(canvas, [(0, 0), (3, 2)]).tolist() == [[3, 2, 0]]
+    assert octobit.fix_orphan_pixels(canvas, []).shape == (0, 3)
+    int8 = np.array([[3, 2]], dtype=np.int8)
+    assert octobit.fix_double_pixels(canvas, int8).shape == (0, 3)
+    assert octobit.fix_semi_transparent_pixels(image, [(0, 0), (1, 0)]).tolist() == [
+        [1, 0, 9, 9, 9, 0]
+    ]
+    on_palette = Palette([RED, (9, 9, 9, 100)])
+    assert octobit.fix_off_palette(image, on_palette, [(0, 0)]).shape == (0, 6)
+    black = Palette([BLACK])
+    assert octobit.fix_off_palette(image, black, [(1, 0)]).tolist() == [[1, 0, 0, 0, 0, 255]]
+    assert octobit.unused_colors(canvas).dtype == np.uint32
+    assert octobit.unused_colors(canvas).tolist() == [2]
+
+    # A pair merges into its lower index in either order.
+    merged, remap = octobit.fix_near_duplicate_colors(palette, [(2, 0)])
+    same, same_remap = octobit.fix_near_duplicate_colors(palette, [(0, 2)])
+    assert merged == same and (remap == same_remap).all()
+    assert merged == Palette([BLACK, WHITE])
+    assert remap[:3].tolist() == [0, 1, 0]
+    reduced, remap = octobit.fix_unused_colors(palette, [0, 1, 2])
+    assert reduced == Palette([BLACK])
+    assert remap[:3].tolist() == [0, 0, 0]
+    reduced, remap = octobit.fix_unused_colors(palette, np.array([], dtype=np.float64))
+    assert reduced == palette
+
+
+@pytest.mark.parametrize(
+    "call, error",
+    [
+        (lambda c, i, p: octobit.fix_orphan_pixels(c, [(4, 0)]), OctoError),
+        (lambda c, i, p: octobit.fix_double_pixels(c, [(0, -1)]), OctoError),
+        (lambda c, i, p: octobit.fix_orphan_pixels(c, [(0, 0, 1)]), OctoError),
+        (lambda c, i, p: octobit.fix_orphan_pixels(c, [0, 0]), OctoError),
+        (lambda c, i, p: octobit.fix_orphan_pixels(c, np.array([[0.0, 0.0]])), TypeError),
+        (lambda c, i, p: octobit.fix_orphan_pixels(i, [(0, 0)]), TypeError),
+        (lambda c, i, p: octobit.fix_semi_transparent_pixels(i, [(2, 0)]), OctoError),
+        (lambda c, i, p: octobit.fix_semi_transparent_pixels(i.astype(np.int16), []), TypeError),
+        (lambda c, i, p: octobit.fix_off_palette(i, p, [(0, 1)]), OctoError),
+        (lambda c, i, p: octobit.fix_off_palette(i[:, :, :3], p, []), OctoError),
+        (lambda c, i, p: octobit.semi_transparent_pixels(i[:, :, :3]), OctoError),
+        (lambda c, i, p: octobit.semi_transparent_pixels(i.astype(np.float32)), TypeError),
+        (lambda c, i, p: octobit.fix_unused_colors(p, [3]), OctoError),
+        (lambda c, i, p: octobit.fix_unused_colors(p, [-1]), OctoError),
+        (lambda c, i, p: octobit.fix_unused_colors(p, [[0]]), OctoError),
+        (lambda c, i, p: octobit.fix_unused_colors(p, [0.5]), TypeError),
+        (lambda c, i, p: octobit.fix_near_duplicate_colors(p, [(0, 3)]), OctoError),
+        (lambda c, i, p: octobit.fix_near_duplicate_colors(p, [0, 1]), OctoError),
+        (lambda c, i, p: octobit.near_duplicate_colors(p, float("nan")), OctoError),
+        (lambda c, i, p: octobit.near_duplicate_colors(p, -0.1), OctoError),
+        (lambda c, i, p: octobit.near_duplicate_colors(p, "0.1"), TypeError),
+        (lambda c, i, p: octobit.unused_colors(p), TypeError),
+    ],
+)
+def test_lint_rejects_bad_findings(palette, call, error):
+    canvas = Canvas(4, 3, palette)
+    image = np.array([[RED, (9, 9, 9, 100)]], dtype=np.uint8)
+    with pytest.raises(error):
+        call(canvas, image, palette)
+
+
+def test_near_duplicate_threshold():
+    palette = Palette([BLACK, RED, (231, 40, 40), (0, 0, 0, 0), (9, 9, 9, 0)])
+
+    assert octobit.NEAR_DUPLICATE_DISTANCE == 0.02
+    assert octobit.near_duplicate_colors(palette).tolist() == [[1, 2], [3, 4]]
+    assert octobit.near_duplicate_colors(palette, 0.02).tolist() == [[1, 2], [3, 4]]
+    assert octobit.near_duplicate_colors(palette, 0).shape == (0, 2)
+    every_pair = [[0, 1], [0, 2], [1, 2], [3, 4]]
+    assert octobit.near_duplicate_colors(palette, 1).tolist() == every_pair
+    assert octobit.near_duplicate_colors(palette, float("inf")).tolist() == every_pair
+    assert octobit.near_duplicate_colors(palette, 1e300).shape == (4, 2)
+    # A threshold too small for f32 still finds exact duplicates and transparent pairs.
+    twins = Palette([BLACK, BLACK, RED])
+    for tiny in [1e-50, 5e-324, 7e-46]:
+        assert octobit.near_duplicate_colors(twins, tiny).tolist() == [[0, 1]]
+    assert octobit.near_duplicate_colors(twins, 0.0).shape == (0, 2)
+
+
+def test_rule_ids():
+    assert [
+        octobit.ORPHAN_PIXEL,
+        octobit.OFF_PALETTE,
+        octobit.DOUBLE_PIXEL,
+        octobit.UNUSED_COLOR,
+        octobit.NEAR_DUPLICATE_COLOR,
+        octobit.SEMI_TRANSPARENT_PIXEL,
+    ] == [
+        "orphan-pixel",
+        "off-palette",
+        "double-pixel",
+        "unused-color",
+        "near-duplicate-color",
+        "semi-transparent-pixel",
+    ]
+
+
 # Lines, checked against the golden file of octobit-core.
 
 

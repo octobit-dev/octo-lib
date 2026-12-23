@@ -10,13 +10,23 @@ import { gzipSync } from 'node:zlib';
 
 import {
   Canvas,
+  NEAR_DUPLICATE_DISTANCE,
   OctoError,
+  RULES,
   decodePng,
+  fixNearDuplicateColors,
+  fixOffPalette,
+  fixSemiTransparentPixels,
+  fixUnusedColors,
+  generatePalette,
   init,
   line,
   mask,
   maskFromAlpha,
+  nearDuplicateColors,
+  offPalette,
   readPalette,
+  semiTransparentPixels,
   writeGpl,
   writeHex,
   writePal,
@@ -306,6 +316,280 @@ test('palette file errors carry the line', () => {
   assert.throws(() => writeHex([0, 0, 0]), RangeError);
 });
 
+test('generated palettes match the golden images', () => {
+  const photo = decodePng(golden('pixel/sweep.png'));
+  for (const colors of [8, 16]) {
+    const expected = Canvas.decodePng(golden(`pixel/sweep-palette-${colors}.png`));
+
+    const palette = generatePalette(photo, colors);
+
+    assert.deepEqual(palette, expected.palette());
+    const holder = Canvas.create(1, 1, palette);
+    const template = holder.template(photo);
+    assertGolden(template, `pixel/sweep-palette-${colors}.png`);
+    template.free();
+    holder.free();
+    expected.free();
+  }
+});
+
+test('generatePalette checks the image and the color count', () => {
+  const data = new Uint8Array([...RED, ...RED, ...WHITE, 9, 9, 9, 0]);
+  const image = { width: 2, height: 2, data };
+
+  assert.deepEqual(generatePalette(image, 8), new Uint8Array([0, 0, 0, 0, ...RED, ...WHITE]));
+  assert.equal(generatePalette(image, 1).length, 4);
+  assert.throws(() => generatePalette(image, 0), { code: 'invalid-argument' });
+  assert.throws(() => generatePalette(image, 257), { code: 'invalid-argument' });
+  assert.throws(() => generatePalette({ width: 3, height: 2, data }, 4), RangeError);
+  assert.throws(() => generatePalette({ width: 0, height: 0, data: new Uint8Array() }, 4), {
+    code: 'invalid-argument',
+  });
+});
+
+for (const side of ['outside', 'inside']) {
+  for (const connectivity of ['four', 'eight']) {
+    test(`outline ${side} with ${connectivity} neighbours matches the golden image`, () => {
+      const neighbours = connectivity === 'four' ? 4 : 8;
+      const name = `pixel/sprite-outline-${side}-${neighbours}.png`;
+      const expected = Canvas.decodePng(golden(name));
+      const sprite = Canvas.decodePng(golden('pixel/sprite.png'));
+      // The sprite palette plus the outline color at index 4.
+      sprite.setPalette(expected.palette());
+
+      const outlined = sprite.outline(4, 0, side, connectivity);
+
+      assertGolden(outlined, name);
+      outlined.free();
+      sprite.free();
+      expected.free();
+    });
+  }
+}
+
+test('outline checks its indices and options', () => {
+  const canvas = Canvas.create(3, 3, [...BLACK, ...WHITE, ...RED]);
+  canvas.apply([1, 1, 1]);
+
+  const outlined = canvas.outline(2, 0);
+  assert.deepEqual([...outlined.pixels()], [0, 2, 0, 2, 1, 2, 0, 2, 0]);
+  assert.deepEqual(outlined.palette(), canvas.palette());
+  outlined.free();
+  assert.throws(() => canvas.outline(3, 0), { code: 'index-out-of-palette' });
+  assert.throws(() => canvas.outline(2, 3), { code: 'index-out-of-palette' });
+  assert.throws(() => canvas.outline(2, 0, 'around'), RangeError);
+  assert.throws(() => canvas.outline(2, 0, 'outside', 'six'), RangeError);
+  canvas.free();
+  assert.throws(() => canvas.outline(2, 0), { code: 'invalid-handle' });
+});
+
+test('setPalette remaps all or nothing', () => {
+  const canvas = Canvas.create(3, 1, [...BLACK, ...WHITE, ...RED]);
+  canvas.apply([1, 0, 1, 2, 0, 2]);
+
+  assert.throws(() => canvas.setPalette([...BLACK, ...RED]), { code: 'index-out-of-palette' });
+  assert.throws(() => canvas.setPalette([...BLACK, ...RED], [0, 1, 2]), { code: 'index-out-of-palette' });
+  assert.throws(() => canvas.setPalette([...BLACK, ...RED], [0, 0]), { code: 'invalid-argument' });
+  assert.throws(() => canvas.setPalette([]), { code: 'invalid-palette' });
+  assert.throws(() => canvas.setPalette([0, 0, 0]), RangeError);
+  assert.deepEqual([...canvas.pixels()], [0, 1, 2]);
+  assert.equal(canvas.palette().length, 12);
+
+  canvas.setPalette([...BLACK, ...RED], [0, 0, 1]);
+  assert.deepEqual([...canvas.pixels()], [0, 0, 1]);
+  assert.deepEqual([...canvas.rgba()], [...BLACK, ...BLACK, ...RED]);
+  // The table only has to cover the indices in use.
+  canvas.setPalette([...RED, ...BLACK], new Uint8Array([1, 0]));
+  assert.deepEqual([...canvas.pixels()], [1, 1, 0]);
+  canvas.free();
+});
+
+test('setPalette rejects remap values that are not indices', () => {
+  const canvas = Canvas.create(3, 1, [...BLACK, ...WHITE, ...RED]);
+  canvas.apply([1, 0, 1, 2, 0, 2]);
+  const two = [...BLACK, ...RED];
+
+  // Each of these would wrap to a valid index in a byte array.
+  for (const bad of [256, 257, 2 ** 32 - 1]) {
+    assert.throws(() => canvas.setPalette(two, [0, 0, bad]), { code: 'index-out-of-palette' }, String(bad));
+    assert.throws(() => canvas.setPalette(two, [bad, 0, 1]), { code: 'index-out-of-palette' }, String(bad));
+  }
+  for (const bad of [-1, -255, 0.9, NaN, '1', null, 2 ** 32]) {
+    assert.throws(() => canvas.setPalette(two, [0, 0, bad]), RangeError, String(bad));
+    assert.throws(() => canvas.setPalette(two, [bad, 0, 1]), RangeError, String(bad));
+  }
+  assert.throws(() => canvas.setPalette(two, new Int16Array([0, 0, 256])), { code: 'index-out-of-palette' });
+  assert.throws(() => canvas.setPalette(two, new Int16Array([0, 0, -1])), RangeError);
+  assert.deepEqual([...canvas.pixels()], [0, 1, 2]);
+  assert.deepEqual(canvas.palette(), new Uint8Array([...BLACK, ...WHITE, ...RED]));
+  canvas.free();
+});
+
+test('numbers that would wrap in the module throw RangeError', () => {
+  const canvas = Canvas.create(3, 3, [...BLACK, ...WHITE, ...RED]);
+  canvas.apply([1, 1, 1]);
+  const image = { width: 2, height: 1, data: new Uint8Array([...RED, 9, 9, 9, 100]) };
+  const palette = [...BLACK, ...WHITE, ...RED];
+  const wrapping = [NaN, 1.9, -1, 2 ** 32, 2 ** 32 + 1, Infinity, '1', null];
+
+  for (const bad of wrapping) {
+    const name = String(bad);
+    assert.throws(() => canvas.outline(bad, 0), RangeError, name);
+    assert.throws(() => canvas.outline(2, bad), RangeError, name);
+    assert.throws(() => canvas.get(bad, 0), RangeError, name);
+    assert.throws(() => canvas.apply([0, 0, bad]), RangeError, name);
+    assert.throws(() => canvas.apply([bad, 0, 1]), RangeError, name);
+    assert.throws(() => canvas.rgba({ x: 0, y: bad, width: 1, height: 1 }), RangeError, name);
+    assert.throws(() => canvas.progress(canvas, bad, 0), RangeError, name);
+    assert.throws(() => canvas.damage(canvas, 0, 0, canvas.pixels().slice(), bad), RangeError, name);
+    assert.throws(() => canvas.template(image, bad, 1), RangeError, name);
+    assert.throws(() => canvas.fixOrphanPixels([bad, 1]), RangeError, name);
+    assert.throws(() => Canvas.create(bad, 2, BLACK), RangeError, name);
+    assert.throws(() => generatePalette(image, bad), RangeError, name);
+    assert.throws(() => generatePalette({ ...image, width: bad }, 4), RangeError, name);
+    assert.throws(() => maskFromAlpha({ ...image, height: bad }), RangeError, name);
+    assert.throws(() => mask(bad, 2, 'full'), RangeError, name);
+    assert.throws(() => line(0, 0, bad, 0), RangeError, name);
+    assert.throws(() => fixUnusedColors(palette, [bad]), RangeError, name);
+    assert.throws(() => fixNearDuplicateColors(palette, [0, bad]), RangeError, name);
+    assert.throws(() => fixSemiTransparentPixels(image, [bad, 0]), RangeError, name);
+    assert.throws(() => fixOffPalette(image, palette, [0, bad]), RangeError, name);
+  }
+  // Color bytes must fit a byte.
+  for (const bad of [256, -1, 0.5, NaN]) {
+    assert.throws(() => Canvas.create(1, 1, [bad, 0, 0, 255]), RangeError, String(bad));
+    assert.throws(() => offPalette(image, [0, 0, 0, bad]), RangeError, String(bad));
+  }
+  // Typed arrays of unsigned integers need no check, others do.
+  assert.deepEqual(canvas.apply(new Uint32Array([0, 0, 2])), { x: 0, y: 0, width: 1, height: 1 });
+  assert.throws(() => canvas.apply(new Float64Array([0, 0, 0.5])), RangeError);
+  assert.throws(() => canvas.apply(new Int32Array([0, -1, 0])), RangeError);
+  assert.deepEqual([...canvas.pixels()], [2, 0, 0, 0, 1, 0, 0, 0, 0]);
+  canvas.free();
+});
+
+// The palette of crates/octobit-lint/tests/golden.rs for the outline sprite, and the colors it
+// uses that are not in the palette.
+const LINT_PALETTE = [0, 0, 0, 0, ...NAVY, 41, 173, 255, 255, ...CREAM, ...GREEN, 42, 173, 255, 255];
+const LINT_EXTRAS = [...NAVY.slice(0, 3), 200, 126, 37, 83, 255, 41, 173, 255, 60];
+
+test('lint rules and fixes reproduce the golden images', () => {
+  // As crates/octobit-lint/tests/golden.rs fixes it: palette first, then the indexed rules,
+  // then the RGBA rules.
+  const input = decodePng(golden('lint/outline.png'));
+  const extended = [...LINT_PALETTE, ...LINT_EXTRAS];
+  const canvas = Canvas.create(input.width, input.height, extended);
+  const changes = [];
+  for (let i = 0; i < input.width * input.height; i++) {
+    const pixel = input.data.subarray(i * 4, i * 4 + 4);
+    let index = 0;
+    while (extended.slice(index * 4, index * 4 + 4).some((v, c) => v !== pixel[c])) index++;
+    changes.push(i % input.width, Math.floor(i / input.width), index);
+  }
+  canvas.apply(changes);
+
+  assert.deepEqual([...canvas.orphanPixels()], [12, 9, 0, 15]);
+  assert.deepEqual([...canvas.doublePixels()], [4, 2, 15, 13]);
+  assert.deepEqual([...offPalette(input, LINT_PALETTE)], [10, 11, 11, 11, 9, 14, 10, 14, 0, 15]);
+  assert.deepEqual([...semiTransparentPixels(input)], [9, 14, 10, 14, 0, 15]);
+  // Index 4 of the palette is unused; the extras after it are used.
+  assert.deepEqual([...canvas.unusedColors()], [4]);
+  const near = nearDuplicateColors(LINT_PALETTE);
+  assert.deepEqual([...near], [2, 5]);
+
+  const merge = fixNearDuplicateColors(LINT_PALETTE, near);
+  assert.equal(merge.remap.length, 256);
+  assert.deepEqual([...merge.remap.slice(0, 9)], [0, 1, 2, 3, 4, 2, 5, 6, 7]);
+  canvas.setPalette([...merge.palette, ...LINT_EXTRAS], merge.remap);
+  const removal = fixUnusedColors(merge.palette, canvas.unusedColors());
+  canvas.setPalette([...removal.palette, ...LINT_EXTRAS], removal.remap);
+  const palette = removal.palette;
+  assert.deepEqual(palette, new Uint8Array([0, 0, 0, 0, ...NAVY, 41, 173, 255, 255, ...CREAM]));
+
+  canvas.apply(canvas.fixOrphanPixels(canvas.orphanPixels()));
+  canvas.apply(canvas.fixDoublePixels(canvas.doublePixels()));
+
+  const output = { width: canvas.width, height: canvas.height, data: canvas.rgba().slice() };
+  const setRgba = (rows) => {
+    for (let i = 0; i < rows.length; i += 6) {
+      output.data.set(rows.subarray(i + 2, i + 6), (rows[i + 1] * output.width + rows[i]) * 4);
+    }
+  };
+  setRgba(fixSemiTransparentPixels(output, semiTransparentPixels(output)));
+  setRgba(fixOffPalette(output, palette, offPalette(output, palette)));
+  assert.deepEqual(output.data, decodePng(golden('lint/outline-fixed.png')).data);
+
+  assert.equal(canvas.orphanPixels().length, 0);
+  assert.equal(canvas.doublePixels().length, 0);
+  assert.equal(offPalette(output, palette).length, 0);
+  assert.equal(semiTransparentPixels(output).length, 0);
+  assert.equal(nearDuplicateColors(palette).length, 0);
+  canvas.free();
+});
+
+test('lint fixes check their findings', () => {
+  const canvas = Canvas.create(4, 3, [...BLACK, ...WHITE, ...RED]);
+  canvas.apply([1, 1, 1, 3, 2, 1]);
+  const image = { width: 2, height: 1, data: new Uint8Array([...RED, 9, 9, 9, 100]) };
+
+  // Findings that the rule does not report are skipped.
+  assert.deepEqual([...canvas.fixOrphanPixels([0, 0, 3, 2])], [3, 2, 0]);
+  assert.deepEqual([...canvas.fixDoublePixels([3, 2])], []);
+  assert.deepEqual([...fixSemiTransparentPixels(image, [0, 0, 1, 0])], [1, 0, 9, 9, 9, 0]);
+  assert.deepEqual([...fixOffPalette(image, [...RED, 9, 9, 9, 100], [0, 0, 1, 0])], []);
+
+  assert.throws(() => canvas.fixOrphanPixels([4, 0]), { code: 'out-of-bounds' });
+  assert.throws(() => canvas.fixDoublePixels([0, -1]), RangeError);
+  assert.throws(() => canvas.fixOrphanPixels([1]), RangeError);
+  assert.throws(() => fixSemiTransparentPixels(image, [2, 0]), { code: 'out-of-bounds' });
+  assert.throws(() => fixOffPalette(image, BLACK, [0, 1]), { code: 'out-of-bounds' });
+  assert.throws(() => fixOffPalette(image, [], [0, 0]), { code: 'invalid-palette' });
+  assert.throws(() => offPalette(image, [0, 0]), RangeError);
+  assert.throws(() => semiTransparentPixels({ width: 3, height: 1, data: image.data }), RangeError);
+  assert.throws(() => offPalette({ width: 0, height: 0, data: new Uint8Array() }, BLACK), {
+    code: 'invalid-argument',
+  });
+
+  const palette = [...BLACK, ...WHITE, ...RED];
+  assert.throws(() => fixUnusedColors(palette, [3]), { code: 'index-out-of-palette' });
+  assert.throws(() => fixNearDuplicateColors(palette, [0, 3]), { code: 'index-out-of-palette' });
+  assert.throws(() => fixNearDuplicateColors(palette, [0]), RangeError);
+  // A pair merges into its lower index in either order.
+  assert.deepEqual(fixNearDuplicateColors(palette, [2, 0]), fixNearDuplicateColors(palette, [0, 2]));
+  // Removing every color keeps color 0.
+  assert.deepEqual(fixUnusedColors(palette, [0, 1, 2]).palette, new Uint8Array(BLACK));
+  canvas.free();
+});
+
+test('near duplicates take a threshold', () => {
+  const palette = [...BLACK, ...RED, 254, 0, 77, 255, 0, 0, 0, 0, 9, 9, 9, 0];
+
+  assert.equal(NEAR_DUPLICATE_DISTANCE, 0.02);
+  assert.deepEqual([...nearDuplicateColors(palette)], [1, 2, 3, 4]);
+  assert.deepEqual(nearDuplicateColors(palette), nearDuplicateColors(palette, NEAR_DUPLICATE_DISTANCE));
+  assert.deepEqual([...nearDuplicateColors(palette, 0)], []);
+  assert.deepEqual([...nearDuplicateColors(palette, Infinity)], [0, 1, 0, 2, 1, 2, 3, 4]);
+  // Exact duplicates stay pairs for thresholds too small for a 32-bit float.
+  for (const tiny of [1e-50, 7e-46, Number.MIN_VALUE]) {
+    assert.deepEqual([...nearDuplicateColors([...BLACK, ...BLACK, ...RED], tiny)], [0, 1]);
+  }
+  assert.throws(() => nearDuplicateColors(palette, NaN), { code: 'invalid-argument' });
+  assert.throws(() => nearDuplicateColors(palette, -0.1), { code: 'invalid-argument' });
+  assert.throws(() => nearDuplicateColors([]), { code: 'invalid-palette' });
+});
+
+test('rule ids are stable', () => {
+  assert.deepEqual(Object.values(RULES), [
+    'orphan-pixel',
+    'off-palette',
+    'double-pixel',
+    'unused-color',
+    'near-duplicate-color',
+    'semi-transparent-pixel',
+  ]);
+  assert.ok(Object.isFrozen(RULES));
+});
+
 test('package version matches the crates', () => {
   const cargo = readFileSync(new URL('Cargo.toml', root), 'utf8');
   const version = cargo.match(/\[workspace\.package\][^[]*?version = "([^"]+)"/)[1];
@@ -314,10 +598,10 @@ test('package version matches the crates', () => {
   assert.equal(pkg.version, version);
 });
 
-test('package stays under 128 KB gzipped', () => {
+test('package stays under 160 KB gzipped', () => {
   const size = ['octobit.wasm', 'index.js'].reduce(
     (sum, name) => sum + gzipSync(readFileSync(new URL(name, npm)), { level: 9 }).length,
     0,
   );
-  assert.ok(size < 128 * 1024, `${size} bytes`);
+  assert.ok(size < 160 * 1024, `${size} bytes`);
 });

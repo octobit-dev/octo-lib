@@ -21,7 +21,28 @@ const ERRORS = {
 
 const DITHER = { none: 0, bayer: 1, 'floyd-steinberg': 2 };
 const SHAPES = { full: 0, square: 1, circle: 2, triangle: 3 };
+const SIDES = { outside: 0, inside: 1 };
+const CONNECTIVITY = { four: 0, eight: 1 };
 const NO_SKIP = 256; // no template index is skipped
+
+// Lint rules by the number the module uses for them.
+const ORPHAN_PIXEL = 0;
+const OFF_PALETTE = 1;
+const DOUBLE_PIXEL = 2;
+const UNUSED_COLOR = 3;
+const NEAR_DUPLICATE_COLOR = 4;
+const SEMI_TRANSPARENT_PIXEL = 5;
+
+export const RULES = Object.freeze({
+  orphanPixel: 'orphan-pixel',
+  offPalette: 'off-palette',
+  doublePixel: 'double-pixel',
+  unusedColor: 'unused-color',
+  nearDuplicateColor: 'near-duplicate-color',
+  semiTransparentPixel: 'semi-transparent-pixel',
+});
+
+export const NEAR_DUPLICATE_DISTANCE = 0.02;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -104,9 +125,89 @@ function address(value) {
   return unsigned;
 }
 
-function input(data) {
-  const at = address(lib().octo_input(data.length));
-  new Uint8Array(memory(), at, data.length).set(data);
+// Returns `value` if it is an integer from `min` to `max`, the range of a u32 argument by
+// default. The module would otherwise wrap it, so that 2 ** 32 + 1 or 1.9 acts as 1 and NaN
+// as 0.
+function integer(value, what, min = 0, max = 0xffffffff) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new RangeError(`${what} must be an integer from ${min} to ${max}, not ${String(value)}`);
+  }
+  return value;
+}
+
+// Typed arrays whose every value is an integer from 0 to the given maximum.
+const UNSIGNED = [
+  [Uint8Array, 0xff],
+  [Uint8ClampedArray, 0xff],
+  [Uint16Array, 0xffff],
+  [Uint32Array, 0xffffffff],
+];
+
+// Throws RangeError unless every value of `values` is an integer from 0 to `max`, which the
+// module would otherwise wrap like a single argument.
+function integers(values, what, max) {
+  if (UNSIGNED.some(([type, limit]) => values instanceof type && limit <= max)) {
+    return;
+  }
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (!Number.isInteger(value) || value < 0 || value > max) {
+      throw new RangeError(`${what} must hold integers from 0 to ${max}, not ${String(value)}`);
+    }
+  }
+}
+
+// Returns `part`, or a copy if it is a view of the WebAssembly memory: the next call can grow
+// the memory, which detaches every view of it.
+function owned(part) {
+  return part.buffer === memory() ? part.slice() : part;
+}
+
+// Writes the parts one after another into the byte input.
+function input(...parts) {
+  const copies = parts.map(owned);
+  const length = copies.reduce((sum, part) => sum + part.length, 0);
+  // Ask for the address first: the call can grow the memory and detach older buffers.
+  const at = address(lib().octo_input(length));
+  const view = new Uint8Array(memory(), at, length);
+  let offset = 0;
+  for (const part of copies) {
+    view.set(part, offset);
+    offset += part.length;
+  }
+}
+
+// Writes a flat list of numbers into the word input and returns the number of items. Call it
+// after input(); a view of the memory passed to both must go through owned() before input().
+function wordInput(values, columns, what) {
+  if (values.length % columns !== 0) {
+    throw new RangeError(`${what} must hold ${columns} numbers per item`);
+  }
+  integers(values, what, 0xffffffff);
+  if (values.length > 0) {
+    const copy = owned(values);
+    const at = address(lib().octo_words(copy.length));
+    new Uint32Array(memory(), at, copy.length).set(copy);
+  }
+  return values.length / columns;
+}
+
+// Checks the size of an RGBA image.
+function imageSize(image) {
+  integer(image.width, 'image width');
+  integer(image.height, 'image height');
+}
+
+// Writes an RGBA image and, after it, palette colors into the byte input. Returns the number
+// of colors.
+function imageInput(image, palette = []) {
+  imageSize(image);
+  if (image.data.length !== image.width * image.height * 4) {
+    throw new RangeError('image data must hold width * height * 4 bytes');
+  }
+  const colors = rgbaBytes(palette);
+  input(image.data, colors);
+  return colors.length / 4;
 }
 
 function output(length) {
@@ -121,6 +222,7 @@ function rgbaBytes(colors) {
   if (colors.length % 4 !== 0) {
     throw new RangeError('colors must hold 4 bytes (RGBA) per color');
   }
+  integers(colors, 'colors', 0xff);
   return colors;
 }
 
@@ -138,6 +240,8 @@ export class Canvas {
   }
 
   static create(width, height, palette) {
+    integer(width, 'width');
+    integer(height, 'height');
     input(rgbaBytes(palette));
     return new Canvas(created, check(lib().octo_canvas_new(width, height, palette.length / 4)));
   }
@@ -156,18 +260,14 @@ export class Canvas {
   }
 
   get(x, y) {
+    integer(x, 'x');
+    integer(y, 'y');
     return check(lib().octo_canvas_get(this.#handle, x, y));
   }
 
   apply(changes) {
-    if (changes.length % 3 !== 0) {
-      throw new RangeError('changes must hold x, y and index for every pixel');
-    }
-    if (changes.length > 0) {
-      const at = address(lib().octo_words(changes.length));
-      new Uint32Array(memory(), at, changes.length).set(changes);
-    }
-    if (check(lib().octo_canvas_apply(this.#handle, changes.length / 3)) === 0) {
+    const count = wordInput(changes, 3, 'changes');
+    if (check(lib().octo_canvas_apply(this.#handle, count)) === 0) {
       return null;
     }
     const view = new DataView(memory(), address(lib().octo_output()), 16);
@@ -177,6 +277,9 @@ export class Canvas {
 
   rgba(rect) {
     const { x, y, width, height } = rect ?? { x: 0, y: 0, width: this.width, height: this.height };
+    for (const [value, what] of [[x, 'x'], [y, 'y'], [width, 'width'], [height, 'height']]) {
+      integer(value, what);
+    }
     const length = check(lib().octo_canvas_rgba(this.#handle, x, y, width, height));
     return new Uint8ClampedArray(memory(), address(lib().octo_output()), length);
   }
@@ -196,12 +299,16 @@ export class Canvas {
 
   template(image, width = image.width, height = image.height, dither = 'none') {
     const mode = choose(DITHER, dither, 'dither');
+    imageSize(image);
+    integer(width, 'width');
+    integer(height, 'height');
     input(image.data);
     const handle = lib().octo_canvas_template(this.#handle, image.width, image.height, width, height, mode);
     return new Canvas(created, check(handle));
   }
 
   progress(template, x, y, skip = NO_SKIP) {
+    placement(x, y, skip);
     const length = check(lib().octo_canvas_progress(this.#handle, template.#handle, x, y, skip));
     const result = words(length);
     return { matched: result[0], total: result[1], remaining: result.slice(2) };
@@ -209,8 +316,54 @@ export class Canvas {
 
   damage(template, x, y, before, skip = NO_SKIP) {
     const handle = template.#handle;
+    placement(x, y, skip);
     input(before);
     return words(check(lib().octo_canvas_damage(this.#handle, handle, x, y, skip))).slice();
+  }
+
+  setPalette(palette, remap = []) {
+    const colors = rgbaBytes(palette);
+    integers(remap, 'remap', 0xffffffff);
+    // An index past 255 is outside every palette, and would wrap in the byte input.
+    if (Array.prototype.some.call(remap, (index) => index > 0xff)) {
+      throw new OctoError(-5, 'remap must hold palette indices from 0 to 255');
+    }
+    input(colors, remap);
+    check(lib().octo_canvas_set_palette(this.#handle, colors.length / 4, remap.length));
+  }
+
+  outline(index, transparent, side = 'outside', connectivity = 'four') {
+    const sideCode = choose(SIDES, side, 'side');
+    const neighbours = choose(CONNECTIVITY, connectivity, 'connectivity');
+    integer(index, 'index');
+    integer(transparent, 'transparent');
+    const handle = lib().octo_canvas_outline(this.#handle, index, transparent, sideCode, neighbours);
+    return new Canvas(created, check(handle));
+  }
+
+  orphanPixels() {
+    return words(check(lib().octo_canvas_lint(this.#handle, ORPHAN_PIXEL))).slice();
+  }
+
+  doublePixels() {
+    return words(check(lib().octo_canvas_lint(this.#handle, DOUBLE_PIXEL))).slice();
+  }
+
+  unusedColors() {
+    return words(check(lib().octo_canvas_lint(this.#handle, UNUSED_COLOR))).slice();
+  }
+
+  fixOrphanPixels(findings) {
+    return this.#fix(ORPHAN_PIXEL, findings);
+  }
+
+  fixDoublePixels(findings) {
+    return this.#fix(DOUBLE_PIXEL, findings);
+  }
+
+  #fix(rule, findings) {
+    const count = wordInput(findings, 2, 'findings');
+    return words(check(lib().octo_canvas_fix(this.#handle, rule, count))).slice();
   }
 
   free() {
@@ -219,6 +372,13 @@ export class Canvas {
       this.#handle = 0;
     }
   }
+}
+
+// Checks where a template goes and which index it skips.
+function placement(x, y, skip) {
+  integer(x, 'x');
+  integer(y, 'y');
+  integer(skip, 'skip');
 }
 
 export function decodePng(png) {
@@ -235,10 +395,13 @@ export function decodePng(png) {
 
 export function mask(width, height, shape) {
   const code = choose(SHAPES, shape, 'shape');
+  integer(width, 'width');
+  integer(height, 'height');
   return output(check(lib().octo_mask(width, height, code))).slice();
 }
 
 export function maskFromAlpha(image) {
+  imageSize(image);
   input(image.data);
   return output(check(lib().octo_mask_from_alpha(image.width, image.height))).slice();
 }
@@ -251,12 +414,8 @@ export function readPalette(text) {
 
 function writePalette(format, colors, name = '') {
   const bytes = encoder.encode(name);
-  const length = rgbaBytes(colors).length;
-  const at = address(lib().octo_input(length + bytes.length));
-  const view = new Uint8Array(memory(), at, length + bytes.length);
-  view.set(colors);
-  view.set(bytes, length);
-  return decoder.decode(output(check(lib().octo_palette_write(format, length / 4, bytes.length))));
+  input(rgbaBytes(colors), bytes);
+  return decoder.decode(output(check(lib().octo_palette_write(format, colors.length / 4, bytes.length))));
 }
 
 export function writeHex(colors) {
@@ -272,5 +431,62 @@ export function writePal(colors) {
 }
 
 export function line(x0, y0, x1, y1) {
+  for (const [value, what] of [[x0, 'x0'], [y0, 'y0'], [x1, 'x1'], [y1, 'y1']]) {
+    integer(value, what);
+  }
   return words(check(lib().octo_line(x0, y0, x1, y1))).slice();
+}
+
+export function generatePalette(image, colors) {
+  integer(colors, 'colors');
+  imageInput(image);
+  return output(check(lib().octo_generate_palette(image.width, image.height, colors))).slice();
+}
+
+export function offPalette(image, palette) {
+  const colors = imageInput(image, palette);
+  return words(check(lib().octo_rgba_lint(image.width, image.height, colors, OFF_PALETTE))).slice();
+}
+
+export function semiTransparentPixels(image) {
+  imageInput(image);
+  return words(check(lib().octo_rgba_lint(image.width, image.height, 0, SEMI_TRANSPARENT_PIXEL))).slice();
+}
+
+function fixRgba(image, palette, rule, findings) {
+  // imageInput() can grow the memory, which detaches a view of it.
+  const list = owned(findings);
+  const colors = imageInput(image, palette);
+  const count = wordInput(list, 2, 'findings');
+  return words(check(lib().octo_rgba_fix(image.width, image.height, colors, rule, count))).slice();
+}
+
+export function fixOffPalette(image, palette, findings) {
+  return fixRgba(image, palette, OFF_PALETTE, findings);
+}
+
+export function fixSemiTransparentPixels(image, findings) {
+  return fixRgba(image, [], SEMI_TRANSPARENT_PIXEL, findings);
+}
+
+export function nearDuplicateColors(palette, threshold = NEAR_DUPLICATE_DISTANCE) {
+  input(rgbaBytes(palette));
+  return words(check(lib().octo_near_duplicate_colors(palette.length / 4, threshold))).slice();
+}
+
+function fixPalette(palette, rule, findings, columns) {
+  // input() can grow the memory, which detaches a view of it.
+  const list = owned(findings);
+  input(rgbaBytes(palette));
+  const count = wordInput(list, columns, 'findings');
+  const bytes = output(check(lib().octo_palette_fix(palette.length / 4, rule, count)));
+  return { palette: bytes.slice(256), remap: bytes.slice(0, 256) };
+}
+
+export function fixUnusedColors(palette, findings) {
+  return fixPalette(palette, UNUSED_COLOR, findings, 1);
+}
+
+export function fixNearDuplicateColors(palette, findings) {
+  return fixPalette(palette, NEAR_DUPLICATE_COLOR, findings, 2);
 }

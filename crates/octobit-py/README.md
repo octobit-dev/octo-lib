@@ -54,6 +54,24 @@ gpl = palette.to_gpl("PICO-8")
 
 `Canvas.upscale(4)` and `Canvas.scale2x()` return enlarged canvases with the same palette.
 
+Generate a palette, draw an outline and fix lint findings:
+
+```python
+palette = octobit.generate_palette(photo, 16)  # photo: uint8 array of shape (h, w, 4)
+sprite = octobit.Canvas(1, 1, palette).template(photo, 64, 64)
+outlined = sprite.outline(1, 0, "outside", "eight")  # index 1 around everything but index 0
+
+outlined.apply(octobit.fix_orphan_pixels(outlined, octobit.orphan_pixels(outlined)))
+
+# Palette fixes return the new palette and a table of 256 new indices.
+palette, remap = octobit.fix_unused_colors(outlined.palette, octobit.unused_colors(outlined))
+outlined.set_palette(palette, remap)
+
+# RGBA fixes return (x, y, r, g, b, a) rows.
+rows = octobit.fix_semi_transparent_pixels(photo, octobit.semi_transparent_pixels(photo))
+photo[rows[:, 1], rows[:, 0]] = rows[:, 2:]
+```
+
 `Canvas.apply` applies a batch at once, `Canvas.diff` and `Canvas.diff_rect` list the changes between two canvases, and `Canvas.to_png` and `Canvas.from_png` read and write indexed PNG. Invalid sizes, palettes, coordinates, indices, PNG data and palette files raise `octobit.OctoError`, a subclass of `ValueError`.
 
 ## License

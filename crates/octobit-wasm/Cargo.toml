@@ -13,3 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 octobit-core = { workspace = true, features = ["png"] }
 octobit-pixel.workspace = true
+octobit-lint.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
