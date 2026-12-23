@@ -315,6 +315,22 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | `line` and shapes take and give `i32` points; shapes take two corners in any order | a drag past the top or left edge has negative points, as cel and mask positions in `spec/octo.md` do |
 | 2026-12-23 | Shapes are span iterators with `clip`; `fill_spans` paints them and returns the changed rectangle | a shape far larger than the canvas costs only its visible rows; the rectangle feeds damage and history |
 | 2026-12-23 | A filled polygon is its outline lines plus the pixel centers inside by the nonzero rule | a lasso that loops or crosses itself keeps its area, and traced pixels stay selected |
+| 2026-12-23 | A document has one palette and a transparent index; new documents are indexed and start with one transparent color, the transparent index 0 | the format is indexed first (spec 4.2); one transparent index per document, as in `.aseprite` |
+| 2026-12-23 | A smaller palette that leaves an index in use without a color is an error, never a clamp | clamping would change pixels the user did not touch |
+| 2026-12-23 | Each cel has its own `i32` position and size and grows when written outside it; `crop_cel` shrinks it to its visible pixels | an empty frame costs nothing, and sprites far from the origin stay small |
+| 2026-12-23 | Linked cels share one image and stay within one layer; images belong to their layer | as in Aseprite; removing a layer cannot leave a cel of another layer without pixels |
+| 2026-12-23 | The palette, layers, cels and images take ids from one counter, never reused; a new document's palette has id 1 | the same id space as `.octo` objects (spec 3.6), so a file keeps its ids |
+| 2026-12-23 | Pixel layer opacity in compositing is `mul255(layer opacity, cel opacity)`, also for a layer with clipped children | one rule for both cases; with cel opacity 255 the result is the same as before |
+| 2026-12-23 | The canvas is 1 to 65535 pixels on a side and at most 64 Mi pixels | the `.octo` limits (spec 8), so every document can be saved |
+| 2026-12-23 | RGBA pixels with alpha 0 are stored as `[0, 0, 0, 0]` | empty pixels compare equal, so cropping and linking need no color rules |
+| 2026-12-23 | `Document` edits return `Vec<Change>`, empty when nothing changed, and then record no undo step; edits that create a layer return its id instead | a UI redraws from the returned changes, and a no-op does not fill the history |
+| 2026-12-23 | A cel image holds at most four times the canvas pixels or 16 Mi pixels, whichever is more, and never more than 64 Mi pixels; the relative limit is checked only when an image grows | a one-pixel write far from a cel would otherwise allocate gigabytes, and on Linux the process is killed instead of getting an error; shrinking the canvas must not break existing cels |
+| 2026-12-23 | Inside a step a growing image takes a margin of its own size, at least 64 pixels, within the canvas, and the outermost step crops it to the old and written area | a 2000-pixel stroke copies its image a few times instead of 2000 times |
+| 2026-12-23 | Undo and redo allocate everything a step needs before they apply it, and on error leave the document and history as they were | a step either applies fully or not at all |
+| 2026-12-23 | One call reports each change once per layer and frame, with the rectangles joined | undoing a long stroke returns a few changes, not one per pixel |
+| 2026-12-23 | `Document::step` takes back the edits of a closure that returns an error; `begin_step` and `end_step` stay for strokes across events | a failed tool leaves no half-done step; pointer events cannot sit in one closure |
+| 2026-12-23 | `with_palette` takes the transparent index explicitly | a palette without a transparent color is valid, so the index cannot be guessed |
+| 2026-12-23 | `octo::write` writes the document palette and keeps swatch ids and names where the color did not change | Studio shows the palette the user edited |
 
 ## Links
 

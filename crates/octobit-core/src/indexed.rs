@@ -150,6 +150,21 @@ impl IndexedBuffer {
         &self.pixels
     }
 
+    /// Returns all pixels as mutable bytes, for code in this crate that writes rows.
+    pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
+        &mut self.pixels
+    }
+
+    /// Shrinks the buffer to `rect` in place. Returns `false` and changes nothing if `rect` is
+    /// empty or reaches outside the buffer.
+    pub(crate) fn crop(&mut self, rect: Rect) -> bool {
+        let fits = crop_rows(&mut self.pixels, self.width, self.height, 1, rect);
+        if fits {
+            (self.width, self.height) = (rect.width, rect.height);
+        }
+        fits
+    }
+
     /// Returns the palette index at (`x`, `y`), or `None` outside the buffer.
     pub fn get(&self, x: u32, y: u32) -> Option<u8> {
         self.offset(x, y).and_then(|i| self.pixels.get(i).copied())
@@ -294,15 +309,48 @@ impl IndexedBuffer {
         (x < self.width && y < self.height).then(|| y as usize * self.width as usize + x as usize)
     }
 
-    /// Returns all pixels as mutable palette indices, for code in this crate that writes
-    /// rows.
-    pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
-        &mut self.pixels
-    }
-
     fn rows(&self) -> std::slice::ChunksExact<'_, u8> {
         self.pixels.chunks_exact(self.width as usize)
     }
+}
+
+/// Moves the pixels of `rect` to the front of `bytes`, a grid of `width` by `height` pixels
+/// of `bpp` bytes, and drops the rest. Returns `false` and changes nothing if `rect` is empty
+/// or reaches outside the grid.
+///
+/// Rows only move toward the front, so no allocation is needed. A grid that loses more than
+/// half of its bytes moves into a new, smaller allocation if one is available.
+pub(crate) fn crop_rows(
+    bytes: &mut Vec<u8>,
+    width: u32,
+    height: u32,
+    bpp: usize,
+    rect: Rect,
+) -> bool {
+    let inside = |start: u32, len: u32, max: u32| {
+        len > 0 && start.checked_add(len).is_some_and(|end| end <= max)
+    };
+    if !inside(rect.x, rect.width, width) || !inside(rect.y, rect.height, height) {
+        return false;
+    }
+    // Every value is inside the grid, whose byte length fits in usize.
+    let stride = width as usize * bpp;
+    let row = rect.width as usize * bpp;
+    let left = rect.x as usize * bpp;
+    for y in 0..rect.height as usize {
+        let from = (rect.y as usize + y) * stride + left;
+        bytes.copy_within(from..from + row, y * row);
+    }
+    let len = row * rect.height as usize;
+    bytes.truncate(len);
+    if len < bytes.capacity() / 2 {
+        let mut smaller = Vec::new();
+        if smaller.try_reserve_exact(len).is_ok() {
+            smaller.extend_from_slice(bytes);
+            *bytes = smaller;
+        }
+    }
+    true
 }
 
 pub(crate) fn pixel_count(width: u32, height: u32) -> Result<usize, BufferError> {

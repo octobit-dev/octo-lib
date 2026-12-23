@@ -13,10 +13,17 @@
 //! ```
 //!
 //! Layer opacity multiplies the pixel alpha as `alpha * opacity / 255`, rounded to nearest.
-//! A fully transparent result is stored as `[0, 0, 0, 0]`.
+//! A cel's opacity first multiplies its layer's opacity the same way (spec/octo.md, 5.4).
+//! Indexed pixels turn into their palette color; the transparent index draws nothing. A
+//! fully transparent result is stored as `[0, 0, 0, 0]`.
 
 use crate::document::{Content, LayerId, Model};
-use crate::{BufferError, Rect, RgbaBuffer};
+use crate::image::{Area, for_overlap};
+use crate::{BufferError, Image, Palette, Rect};
+
+/// RGBA bytes of every index: palette colors, `[0, 0, 0, 0]` for the transparent index and
+/// for indices past the end of the palette.
+pub(crate) type Lut = [[u8; 4]; 256];
 
 /// Returns `a * b / 255` rounded to the nearest integer. The result never ties, because 255
 /// is odd.
@@ -25,7 +32,22 @@ pub(crate) fn mul255(a: u8, b: u8) -> u8 {
     ((u32::from(a) * u32::from(b) + 127) / 255) as u8
 }
 
+/// Returns the colors indexed pixels show.
+pub(crate) fn lut(palette: &Palette, transparent: Option<u8>) -> Lut {
+    let mut lut = [[0; 4]; 256];
+    for (entry, color) in lut.iter_mut().zip(palette.colors()) {
+        if color.a > 0 {
+            *entry = [color.r, color.g, color.b, color.a];
+        }
+    }
+    if let Some(index) = transparent {
+        lut[usize::from(index)] = [0; 4];
+    }
+    lut
+}
+
 /// Blends one source pixel over one destination pixel.
+#[inline(always)]
 fn over_pixel(d: &mut [u8; 4], s: &[u8; 4], opacity: u8) {
     let sa = mul255(s[3], opacity);
     if sa == 0 {
@@ -58,13 +80,53 @@ pub(crate) fn blend(dst: &mut [u8], src: &[u8], opacity: u8) {
     }
 }
 
+/// Blends `image`, placed at `at`, over `dst`, RGBA bytes that cover `area`. Pixels outside
+/// `area` are left out.
+pub(crate) fn draw(dst: &mut [u8], area: Area, image: &Image, at: Area, opacity: u8, lut: &Lut) {
+    if opacity == 0 {
+        return;
+    }
+    match image {
+        Image::Rgba(_) => for_overlap(dst, area, 4, image.bytes(), at, 4, |d, s| {
+            blend(d, s, opacity);
+        }),
+        Image::Indexed(_) => for_overlap(dst, area, 4, image.bytes(), at, 1, |d, s| {
+            for (d, &i) in d.as_chunks_mut::<4>().0.iter_mut().zip(s) {
+                over_pixel(d, &lut[usize::from(i)], opacity);
+            }
+        }),
+    }
+}
+
+/// Copies `image`, placed at `at`, into `dst`, RGBA bytes that cover `area`, as RGBA.
+fn copy(dst: &mut [u8], area: Area, image: &Image, at: Area, lut: &Lut) {
+    match image {
+        Image::Rgba(_) => for_overlap(dst, area, 4, image.bytes(), at, 4, |d, s| {
+            d.copy_from_slice(s);
+        }),
+        Image::Indexed(_) => for_overlap(dst, area, 4, image.bytes(), at, 1, |d, s| {
+            for (d, &i) in d.as_chunks_mut::<4>().0.iter_mut().zip(s) {
+                *d = lut[usize::from(i)];
+            }
+        }),
+    }
+}
+
 /// Composites `frame` inside `rect`, which the caller has checked against the canvas, and
 /// returns the RGBA bytes of the rectangle.
 ///
 /// Returns [`BufferError::TooLarge`] if a buffer of the rectangle does not fit in memory.
 pub(crate) fn composite(model: &Model, frame: usize, rect: Rect) -> Result<Vec<u8>, BufferError> {
     let mut out = zeroed(rect)?;
-    draw_list(model, &model.roots, frame, rect, &mut out)?;
+    let lut = lut(&model.palette, model.transparent);
+    let target = Target {
+        model,
+        frame,
+        rect,
+        area: Area::from_rect(rect),
+        lut: &lut,
+    };
+    target.draw_list(&model.roots, &mut out)?;
     Ok(out)
 }
 
@@ -79,103 +141,79 @@ fn rect_len(rect: Rect) -> Result<usize, BufferError> {
         })
 }
 
-/// Allocates an empty buffer for `rect` with room for all its bytes.
-fn with_capacity(rect: Rect) -> Result<Vec<u8>, BufferError> {
+/// Allocates a transparent buffer for `rect`.
+fn zeroed(rect: Rect) -> Result<Vec<u8>, BufferError> {
+    let len = rect_len(rect)?;
     let mut out = Vec::new();
-    out.try_reserve_exact(rect_len(rect)?)
+    out.try_reserve_exact(len)
         .map_err(|_| BufferError::TooLarge {
             width: rect.width,
             height: rect.height,
         })?;
-    Ok(out)
-}
-
-/// Allocates a transparent buffer for `rect`.
-fn zeroed(rect: Rect) -> Result<Vec<u8>, BufferError> {
-    let len = rect_len(rect)?;
-    let mut out = with_capacity(rect)?;
     out.resize(len, 0);
     Ok(out)
 }
 
-/// Draws the visible layers of `list`, bottom to top, over `dst`.
-fn draw_list(
-    model: &Model,
-    list: &[LayerId],
+/// What a composite draws: one frame of a model inside a canvas rectangle.
+struct Target<'a> {
+    model: &'a Model,
     frame: usize,
     rect: Rect,
-    dst: &mut [u8],
-) -> Result<(), BufferError> {
-    for id in list {
-        let Some(layer) = model.layers.get(id) else {
-            continue;
-        };
-        let opacity = layer.props.opacity;
-        if !layer.props.visible || opacity == 0 {
-            continue;
-        }
-        match &layer.content {
-            Content::Group if opacity == 255 => {
-                draw_list(model, &layer.children, frame, rect, dst)?;
+    area: Area,
+    lut: &'a Lut,
+}
+
+impl Target<'_> {
+    /// Draws the visible layers of `list`, bottom to top, over `dst`.
+    fn draw_list(&self, list: &[LayerId], dst: &mut [u8]) -> Result<(), BufferError> {
+        for id in list {
+            let Some(layer) = self.model.layers.get(id) else {
+                continue;
+            };
+            let opacity = layer.props.opacity;
+            if !layer.props.visible || opacity == 0 {
+                continue;
             }
-            Content::Group => {
-                let mut isolated = zeroed(rect)?;
-                draw_list(model, &layer.children, frame, rect, &mut isolated)?;
-                blend(dst, &isolated, opacity);
-            }
-            Content::Pixel(cels) => {
-                let Some(cel) = cels.get(frame) else {
-                    continue;
-                };
-                if layer.children.is_empty() {
-                    blend_cel(dst, cel, rect, opacity);
-                } else {
-                    // Children are clipped to the alpha of this layer and drawn over it, then
-                    // the result is blended with the layer opacity, as Studio does.
-                    let mut base = crop(cel, rect)?;
-                    let mut children = zeroed(rect)?;
-                    draw_list(model, &layer.children, frame, rect, &mut children)?;
-                    let (base_pixels, _) = base.as_chunks_mut::<4>();
-                    let (child_pixels, _) = children.as_chunks_mut::<4>();
-                    for (b, c) in base_pixels.iter_mut().zip(child_pixels) {
-                        c[3] = mul255(c[3], b[3]);
-                        over_pixel(b, c, 255);
+            match &layer.content {
+                Content::Group if opacity == 255 => {
+                    self.draw_list(&layer.children, dst)?;
+                }
+                Content::Group => {
+                    let mut isolated = zeroed(self.rect)?;
+                    self.draw_list(&layer.children, &mut isolated)?;
+                    blend(dst, &isolated, opacity);
+                }
+                Content::Pixel(pixels) => {
+                    let Some((cel, image)) = pixels.cel(self.frame) else {
+                        continue;
+                    };
+                    let opacity = mul255(opacity, cel.opacity);
+                    let at = image.area_at(i64::from(cel.x), i64::from(cel.y));
+                    if opacity == 0 || at.intersect(self.area).is_empty() {
+                        continue;
                     }
-                    blend(dst, &base, opacity);
+                    if layer.children.is_empty() {
+                        draw(dst, self.area, image, at, opacity, self.lut);
+                    } else {
+                        // Children are clipped to the alpha of this layer and drawn over it,
+                        // then the result is blended with the opacity, as Studio does.
+                        let mut base = zeroed(self.rect)?;
+                        copy(&mut base, self.area, image, at, self.lut);
+                        let mut children = zeroed(self.rect)?;
+                        self.draw_list(&layer.children, &mut children)?;
+                        let (base_pixels, _) = base.as_chunks_mut::<4>();
+                        let (child_pixels, _) = children.as_chunks_mut::<4>();
+                        for (b, c) in base_pixels.iter_mut().zip(child_pixels) {
+                            c[3] = mul255(c[3], b[3]);
+                            over_pixel(b, c, 255);
+                        }
+                        blend(dst, &base, opacity);
+                    }
                 }
             }
         }
+        Ok(())
     }
-    Ok(())
-}
-
-/// Returns the bytes of `rect` inside `cel`.
-fn crop(cel: &RgbaBuffer, rect: Rect) -> Result<Vec<u8>, BufferError> {
-    let mut out = with_capacity(rect)?;
-    for row in cel_rows(cel, rect) {
-        out.extend_from_slice(row);
-    }
-    Ok(out)
-}
-
-/// Blends the pixels of `cel` inside `rect` over `dst`, which holds the bytes of `rect`.
-fn blend_cel(dst: &mut [u8], cel: &RgbaBuffer, rect: Rect, opacity: u8) {
-    let row_len = rect.width as usize * 4;
-    for (d, s) in dst.chunks_exact_mut(row_len).zip(cel_rows(cel, rect)) {
-        blend(d, s, opacity);
-    }
-}
-
-/// Iterates over the rows of `rect` inside `cel`. Rows outside the cel are skipped.
-fn cel_rows(cel: &RgbaBuffer, rect: Rect) -> impl Iterator<Item = &[u8]> {
-    let stride = cel.width() as usize * 4;
-    let start = rect.x as usize * 4;
-    let len = rect.width as usize * 4;
-    let bytes = cel.as_bytes();
-    (rect.y..rect.y.saturating_add(rect.height)).filter_map(move |y| {
-        let offset = y as usize * stride + start;
-        bytes.get(offset..offset + len)
-    })
 }
 
 #[cfg(test)]

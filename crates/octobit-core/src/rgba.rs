@@ -1,5 +1,5 @@
-use crate::indexed::pixel_count;
-use crate::{BufferError, Rgba8};
+use crate::indexed::{crop_rows, pixel_count};
+use crate::{BufferError, Rect, Rgba8};
 
 /// A grid of colors, four bytes per pixel in the order red, green, blue, alpha.
 ///
@@ -75,6 +75,16 @@ impl RgbaBuffer {
     /// Returns all pixels as mutable RGBA bytes, for code in this crate that writes rows.
     pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
+    }
+
+    /// Shrinks the buffer to `rect` in place. Returns `false` and changes nothing if `rect` is
+    /// empty or reaches outside the buffer.
+    pub(crate) fn crop(&mut self, rect: Rect) -> bool {
+        let fits = crop_rows(&mut self.bytes, self.width, self.height, 4, rect);
+        if fits {
+            (self.width, self.height) = (rect.width, rect.height);
+        }
+        fits
     }
 
     /// Returns the color at (`x`, `y`), or `None` outside the buffer.

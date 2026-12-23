@@ -145,7 +145,7 @@ pub fn read_hex(text: &str) -> Result<Palette, PaletteFileError> {
     Ok(Palette::new(colors)?)
 }
 
-fn parse_hex_color(text: &str) -> Option<Rgba8> {
+pub(crate) fn parse_hex_color(text: &str) -> Option<Rgba8> {
     let digits = text.strip_prefix('#').unwrap_or(text);
     if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;

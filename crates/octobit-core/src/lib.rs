@@ -26,9 +26,11 @@
 //! `json` feature, also on by default, writes the JSON data that Aseprite writes for it. The
 //! `animation` module holds tags, the named frame ranges of an animation.
 //!
-//! A [`Document`] is what an editor works on: a canvas with frames and a tree of pixel layers
-//! and groups. It composites any rectangle of a frame and keeps undo history. The `octo`
-//! module, on by default, reads and writes OctoBit Studio's `.octo` files.
+//! A [`Document`] is what an editor works on: a canvas with frames, a palette and a tree of
+//! indexed or RGBA layers and groups. Each layer has at most one [`Cel`] per frame, an
+//! [`Image`] at a position on the canvas; linked cels share one image. A document composites
+//! any rectangle of a frame and keeps undo history. The `octo` module, on by default, reads
+//! and writes OctoBit Studio's `.octo` files.
 //!
 //! ```
 //! use octobit_core::{IndexedBuffer, Palette, PixelChange, Rgba8};
@@ -63,6 +65,7 @@ mod fill;
 #[cfg(feature = "gif")]
 pub mod gif;
 mod history;
+mod image;
 mod indexed;
 mod line;
 mod mask;
@@ -84,7 +87,8 @@ mod template;
 mod trig;
 
 pub use color::{LinearRgb, Oklab, Rgba8};
-pub use document::{Change, Document, DocumentError, Flip, Layer, LayerId, LayerKind, Place};
+pub use document::{Cel, Change, Document, DocumentError, Flip, Layer, LayerId, LayerKind, Place};
+pub use image::{Image, ImageId, PixelFormat};
 pub use indexed::{BufferError, IndexedBuffer, PixelChange};
 pub use line::{Line, line};
 pub use mask::{Mask, Shape};
