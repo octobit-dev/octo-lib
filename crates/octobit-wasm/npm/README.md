@@ -22,7 +22,36 @@ canvas.free();
 template.free();
 ```
 
-Canvases live in WebAssembly memory, so free them with `free()`. Views returned by `rgba()` and `pixels()` are valid until the next call; copy them with `.slice()` to keep them. `index.d.ts` documents every function.
+Templates, masks, palette files and lines:
+
+```js
+import { line, mask, readPalette, writeGpl } from '@octobit-dev/lib';
+
+// How much of a template placed at (10, 8) the canvas shows. remaining is in the format of
+// apply, so one call completes the template. Index 4 of the template does not count.
+const { matched, total, remaining } = canvas.progress(template, 10, 8, 4);
+canvas.apply(remaining);
+
+// Pixels that matched the template in a snapshot and differ after other changes.
+const before = canvas.pixels().slice();
+// ... more batches arrive ...
+const damaged = canvas.damage(template, 10, 8, before, 4);
+
+// 1 for usable pixels, 0 for the rest, row by row.
+const circle = mask(64, 64, 'circle');
+
+// .hex, .gpl and .pal files; colors are RGBA bytes, as Canvas.create takes them.
+const colors = readPalette(await file.text());
+const gpl = writeGpl(colors, 'My palette');
+
+// A premove from (0, 0) to (5, 2) as a batch in palette index 1.
+const pixels = line(0, 0, 5, 2);
+const batch = [];
+for (let i = 0; i < pixels.length; i += 2) batch.push(pixels[i], pixels[i + 1], 1);
+canvas.apply(batch);
+```
+
+Canvases live in WebAssembly memory, so free them with `free()`. Views returned by `rgba()` and `pixels()` are valid until the next call; copy them with `.slice()` to keep them. Every other function returns a copy. `index.d.ts` documents every function.
 
 In Node, pass the module bytes to `init`:
 

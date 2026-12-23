@@ -48,6 +48,19 @@ pub extern "C" fn octo_output() -> u32 {
     with(|state| state.output())
 }
 
+/// Returns the length of the output.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_output_len() -> i32 {
+    code(with(|state| state.output_len()))
+}
+
+/// Returns the address of the word output, which holds the result of the last call that wrote
+/// words.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_word_output() -> u32 {
+    with(|state| state.word_output())
+}
+
 /// Creates a canvas filled with index 0, with the first `colors` RGBA colors of the byte input
 /// as its palette. Returns its handle.
 #[unsafe(no_mangle)]
@@ -144,4 +157,65 @@ pub extern "C" fn octo_canvas_template(
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_decode_png(len: u32) -> i32 {
     code(with(|state| state.decode_png(len)))
+}
+
+/// Puts the mask of a canvas shape into the output and returns its length. `shape` is 0 for
+/// full, 1 for square, 2 for circle and 3 for triangle.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_mask(width: u32, height: u32, shape: u32) -> i32 {
+    code(with(|state| state.mask(width, height, shape)))
+}
+
+/// Puts the mask of the RGBA image in the byte input, usable where alpha is 128 or more, into
+/// the output and returns its length.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_mask_from_alpha(width: u32, height: u32) -> i32 {
+    code(with(|state| state.mask_from_alpha(width, height)))
+}
+
+/// Reads the palette file in the first `len` bytes of the byte input. Puts the colors as RGBA
+/// bytes into the output and returns their length.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_palette_read(len: u32) -> i32 {
+    code(with(|state| state.palette_read(len)))
+}
+
+/// Writes the first `colors` RGBA colors of the byte input as a palette file, 0 HEX, 1 GPL or
+/// 2 PAL, into the output and returns its length. For GPL the `name_len` bytes after the
+/// colors are the name.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_palette_write(format: u32, colors: u32, name_len: u32) -> i32 {
+    code(with(|state| state.palette_write(format, colors, name_len)))
+}
+
+/// Compares a canvas with a template canvas at (`x`, `y`), skipping index `skip` (256 for
+/// none). Puts matched, total and the remaining changes into the word output and returns the
+/// number of words.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_canvas_progress(
+    canvas: i32,
+    template: i32,
+    x: u32,
+    y: u32,
+    skip: u32,
+) -> i32 {
+    code(with(|state| {
+        state.canvas_progress(canvas, template, [x, y], skip)
+    }))
+}
+
+/// Puts the changes that repair the damage to a template since the snapshot in the byte input
+/// into the word output and returns the number of words.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_canvas_damage(canvas: i32, template: i32, x: u32, y: u32, skip: u32) -> i32 {
+    code(with(|state| {
+        state.canvas_damage(canvas, template, [x, y], skip)
+    }))
+}
+
+/// Puts the pixels of a line, both ends included, into the word output as x, y pairs and
+/// returns the number of words.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_line(x0: u32, y0: u32, x1: u32, y1: u32) -> i32 {
+    code(with(|state| state.line([x0, y0, x1, y1])))
 }

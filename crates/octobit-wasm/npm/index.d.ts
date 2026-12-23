@@ -3,6 +3,9 @@
 /** How `Canvas.template` handles colors between palette colors. */
 export type Dither = 'none' | 'bayer' | 'floyd-steinberg';
 
+/** A canvas outline for `mask`. Every shape is as large as the canvas allows. */
+export type Shape = 'full' | 'square' | 'circle' | 'triangle';
+
 /** A rectangle of pixels. */
 export interface Rect {
   x: number;
@@ -26,9 +29,13 @@ export type ErrorCode =
   | 'index-out-of-palette'
   | 'invalid-png'
   | 'invalid-palette'
+  | 'invalid-palette-file'
   | 'unknown';
 
-/** Every error from the engine. A failed call changes nothing. */
+/**
+ * Every error from the engine. A failed call changes nothing. For `invalid-palette-file` the
+ * message names the format and line, for example `HEX line 2 is not valid, expected a color line`.
+ */
 export class OctoError extends Error {
   readonly name: 'OctoError';
   readonly code: ErrorCode;
@@ -48,6 +55,72 @@ export function init(
 
 /** Decodes any PNG to RGBA. Returns a copy. */
 export function decodePng(png: Uint8Array): { width: number; height: number; data: Uint8ClampedArray };
+
+/**
+ * How much of a template a canvas already shows. `Canvas.progress` returns it.
+ */
+export interface Progress {
+  /** Template pixels that the canvas already matches. */
+  matched: number;
+  /** Template pixels that count: not skipped and inside the canvas. */
+  total: number;
+  /**
+   * The canvas pixels that still differ, in row order, as x, y and template index for every
+   * pixel: the format `Canvas.apply` takes. Applying them completes the template. A copy.
+   */
+  remaining: Uint32Array;
+}
+
+/**
+ * Returns the usable pixels of a `width` x `height` canvas with the outline `shape`, one byte
+ * per pixel row by row: 1 for usable, 0 for not. A pixel is usable when its center lies inside
+ * the shape or on its edge. `square` is the largest centered square, with an extra free pixel
+ * on the right or bottom when the space does not split evenly; `circle` is inscribed in it;
+ * `triangle` has its base along the bottom edge and its apex at the middle of the top edge.
+ * Returns a copy.
+ */
+export function mask(width: number, height: number, shape: Shape): Uint8Array;
+
+/**
+ * Returns the mask of an image, in the format of `mask`: a pixel is usable when its alpha is
+ * 128 or more. Returns a copy.
+ */
+export function maskFromAlpha(image: RgbaImage): Uint8Array;
+
+/**
+ * Reads a palette file: GIMP `.gpl` if the first non-empty line is `GIMP Palette`, JASC `.pal`
+ * if it is `JASC-PAL`, otherwise Lospec `.hex`. Returns the colors, 4 bytes (RGBA) each, in
+ * the form `Canvas.create` takes. Throws `invalid-palette-file` with the line in the message.
+ */
+export function readPalette(text: string): Uint8Array;
+
+/**
+ * Writes a Lospec `.hex` file: one line per color, `rrggbb`, or `rrggbbaa` for colors that are
+ * not opaque.
+ * @param colors 1 to 256 colors, 4 bytes (RGBA) each.
+ */
+export function writeHex(colors: ArrayLike<number>): string;
+
+/**
+ * Writes a GIMP `.gpl` file with `name` in its `Name:` line. Colors that are not opaque add an
+ * alpha column, which GIMP 3 and Aseprite read and older GIMP versions do not.
+ * @param colors 1 to 256 colors, 4 bytes (RGBA) each.
+ */
+export function writeGpl(colors: ArrayLike<number>, name: string): string;
+
+/**
+ * Writes a JASC `.pal` file with `\r\n` line endings. Throws `invalid-palette-file` for a
+ * color that is not opaque, because the format has no alpha.
+ * @param colors 1 to 256 colors, 4 bytes (RGBA) each.
+ */
+export function writePal(colors: ArrayLike<number>): string;
+
+/**
+ * Returns the pixels of a straight line from (`x0`, `y0`) to (`x1`, `y1`), both included, as
+ * x and y for every pixel in drawing order. The line is Bresenham's: one pixel per step along
+ * the longer axis, and the reverse line has the same pixels. Returns a copy.
+ */
+export function line(x0: number, y0: number, x1: number, y1: number): Uint32Array;
 
 /**
  * A canvas of palette indices and its palette, stored in WebAssembly memory. Free it with
@@ -104,6 +177,25 @@ export class Canvas {
    * device.
    */
   template(image: RgbaImage, width?: number, height?: number, dither?: Dither): Canvas;
+
+  /**
+   * Compares this canvas with `template` placed with its top left corner at (`x`, `y`).
+   * Indices are compared, not colors, so the template should use this canvas's palette, as
+   * `template()` makes it. Template pixels outside this canvas and template pixels with index
+   * `skip` do not count.
+   * @param skip a palette index of the template, 0 to 255, for example a transparent one.
+   */
+  progress(template: Canvas, x: number, y: number, skip?: number): Progress;
+
+  /**
+   * Returns the pixels that matched `template` at (`x`, `y`) in `before` and differ now, as x,
+   * y and template index for every pixel, in row order: the format `apply` takes. Applying
+   * them repairs the damage. Returns a copy.
+   * @param before an earlier snapshot of this canvas, `width * height` palette indices, for
+   * example from `pixels().slice()`. Pass a copy, not a view.
+   * @param skip a palette index of the template, 0 to 255, that does not count.
+   */
+  damage(template: Canvas, x: number, y: number, before: Uint8Array, skip?: number): Uint32Array;
 
   /** Frees the canvas. Later calls on it throw `invalid-handle`; `free()` again does nothing. */
   free(): void;

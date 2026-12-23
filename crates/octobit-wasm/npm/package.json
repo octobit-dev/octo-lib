@@ -1,7 +1,7 @@
 {
   "name": "@octobit-dev/lib",
   "version": "0.3.0",
-  "description": "octo-lib, a deterministic pixel art engine, in WebAssembly: canvas buffers, PNG, photo to template",
+  "description": "octo-lib, a deterministic pixel art engine, in WebAssembly: canvas buffers, PNG, photo to template, template progress, palette files",
   "keywords": [
     "pixel-art",
     "palette",

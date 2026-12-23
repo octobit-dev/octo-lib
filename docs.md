@@ -272,6 +272,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | Connected regions use a scanline flood fill with an explicit stack, not union-find, and are numbered by their first pixel in row order; labels are `u32` | on 512x512 the fill is 2.4-3.9 times faster on flat areas, which is most pixel art, and 14% slower on noise; the numbering does not depend on fill order, so every target gives the same labels |
 | 2026-12-23 | Scale2x compares palette indices, not colors; pixels outside the image count as the edge pixel | the result uses only indices of the input, so it stays in the palette, and the transparent index needs no special case |
 | 2026-12-23 | Orphan pixels use 8 neighbours inside the image; off-palette compares exact RGBA, and alpha 0 matches any fully transparent palette color; rule ids are stable kebab-case strings and findings come in row order | 1-pixel diagonal lines are common in pixel art and are not orphans; the rule ids become JSON, SARIF and ML feature names, so they must not change |
+| 2026-12-23 | The npm T3 functions return copies, not views; a template is a `Canvas` and compares indices; the npm size budget rises from 110 to 128 KB gzipped | a view passed back into `apply` would detach when memory grows; with masks, palette files, templates and lines the package is 109 KB (palette files 5.7 KB of it), and 110 KB left no room for a compiler update. PNG stays the part to split off if size matters |
 
 ## Links
 
