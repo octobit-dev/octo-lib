@@ -1,13 +1,15 @@
 //! Golden-image tests for `octobit-core`. Expected images are in `tests/golden/core/` at the
 //! workspace root; the `octobit-golden` crate explains how to update them.
 
-#![cfg(feature = "gif")]
-
+#[cfg(feature = "gif")]
 use octobit_core::gif::AnimationEncoder;
-use octobit_core::{IndexedBuffer, Palette, Rgba8};
+use octobit_core::{IndexedBuffer, Palette, Rgba8, line};
 
+#[cfg(feature = "gif")]
 const FRAMES: u32 = 6;
+#[cfg(feature = "gif")]
 const WIDTH: u32 = 16;
+#[cfg(feature = "gif")]
 const HEIGHT: u32 = 12;
 
 fn palette() -> Palette {
@@ -22,6 +24,7 @@ fn palette() -> Palette {
 
 /// Frames of a small canvas: a diagonal line grows, a 3x3 block moves right, and the last
 /// frame repeats the one before it.
+#[cfg(feature = "gif")]
 fn canvas_frames() -> Vec<IndexedBuffer> {
     let mut canvas = IndexedBuffer::new(WIDTH, HEIGHT, 0).unwrap();
     let mut frames = vec![canvas.clone()];
@@ -48,6 +51,7 @@ fn canvas_frames() -> Vec<IndexedBuffer> {
 }
 
 /// Decodes a GIF and composes its frames the way a viewer shows them, side by side.
+#[cfg(feature = "gif")]
 fn frames_as_shown(gif: &[u8]) -> IndexedBuffer {
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::Indexed);
@@ -77,6 +81,7 @@ fn frames_as_shown(gif: &[u8]) -> IndexedBuffer {
     strip
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn timelapse_frames_as_viewers_show_them() {
     let palette = palette();
@@ -91,4 +96,26 @@ fn timelapse_frames_as_viewers_show_them() {
         &frames_as_shown(&gif),
         &palette,
     );
+}
+
+/// Lines from the center of a 33x33 canvas to every 4th pixel on its border, in three colors.
+#[test]
+fn lines_from_the_center_to_the_border() {
+    const SIZE: u32 = 33;
+    let last = SIZE - 1;
+    let mut border = Vec::new();
+    border.extend((0..last).map(|x| (x, 0)));
+    border.extend((0..last).map(|y| (last, y)));
+    border.extend((0..last).map(|x| (last - x, last)));
+    border.extend((0..last).map(|y| (0, last - y)));
+
+    let mut canvas = IndexedBuffer::new(SIZE, SIZE, 0).unwrap();
+    for (n, &end) in border.iter().step_by(4).enumerate() {
+        let index = 1 + (n % 3) as u8;
+        for (x, y) in line((16, 16), end) {
+            canvas.set(x, y, index).unwrap();
+        }
+    }
+
+    octobit_golden::check_indexed("core/lines.png", &canvas, &palette());
 }
