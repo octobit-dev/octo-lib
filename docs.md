@@ -18,6 +18,8 @@ Apps that use it are thin shells. They render the engine's state and forward use
 
 OctoBit Studio, the web editor at [octobit.studio](https://octobit.studio), is the reason the library exists. Studio is written in TypeScript with its own layer engine and `.octo` file format. A desktop app, a live event canvas and asset tooling for games all need the same logic. Written three times in three languages, the versions would drift apart. Written once in Rust, they cannot.
 
+octo-lib aims to be a complete graphics library. OctoBit competes through it and through the programs built on it: Studio, and later others, possibly a general graphics editor beyond pixel art.
+
 A market survey in September 2026 showed that almost every single feature already exists somewhere: as a small itch.io app, an Aseprite script, a Godot plugin or a GPL-licensed crate. octo-lib differs in form, not in features:
 
 - **One library instead of islands.** One data model, with the indexed image and the palette as first-class objects, available from Rust, npm, Python and a CLI under a permissive license.
@@ -85,7 +87,7 @@ History lives in the engine, so undo behaves the same everywhere. Raster operati
 
 Linter rules come in three tiers. Simple rules fix automatically: orphan pixels, doubles on outlines, off-palette colors, unused and near-duplicate colors, stray semi-transparent pixels. Medium rules fix sometimes: irregular jaggies, tile seams. Hard rules only advise: banding, pillow shading. SARIF output shows up as annotations directly in GitHub pull requests.
 
-Files: `.octo` read and write with format versioning and full compatibility with files saved by the TypeScript Studio; `.aseprite` import through an existing crate; export to PNG (including indexed PNG), GIF and sprite sheets with JSON metadata; palettes in Lospec, `.gpl`, `.hex` and `.pal` formats.
+Files: the new `.octo` format, version 2, specified in [spec/octo.md](spec/octo.md); legacy version 1 from the TypeScript Studio stays readable and writable; `.aseprite` import through an existing crate; export to PNG (including indexed PNG), GIF and sprite sheets with JSON metadata; palettes in Lospec, `.gpl`, `.hex` and `.pal` formats.
 
 ## Where it is used
 
@@ -172,9 +174,9 @@ There are two tracks. Tessera dates are set by the group project. The own track 
 | Both | M0 | workspace, CI, indexed and RGBA buffers, palettes, OKLab, PNG, golden-image tests | first `octobit-core` release |
 | Tessera | T1, end of stage 1 (Oct-Nov 2026) | canvas buffer, palette check, snapshots and diffs | Tessera Demo 1: a pixel from a phone reaches the database |
 | Tessera | T2, end of stage 2 (Dec 2026-Jan 2027) | first npm release with the canvas buffer and PNG, photo to template, timelapse, PNG export | Tessera Demo 2 |
-| Own | M1 | document, layers, frames, history, compositing, `.octo` compatible with legacy files | opens every existing Studio file |
+| Own | M1 | document, layers, frames, history, compositing, `.octo` compatible with legacy files, the new `.octo` container with tiles | documents save and open in the new `.octo` |
 | Tessera | T3, end of stage 3 (Feb-Mar 2027) | first PyPI release, lint rules and color regions for ML features, print upscaling, canvas shapes, palette files | Tessera small-group test |
-| Own | M2 | `octobit-tools` and the `octobit-editor` facade | engine ready for a UI |
+| Own | M2 | `octobit-tools` and the `octobit-editor` facade, history with a hash chain and signatures in `.octo` | engine ready for a UI |
 | Tessera | T4, stage 4 (Apr-Jun 2027) | fixes and performance | Tessera at the GDG on Campus event |
 | Own | M3 | Studio Beta: React UI on the WASM engine, parity checklist against the current Studio | first real users of the engine |
 | Own | M4 | full linter with fixes, demo site | public demo |
@@ -220,7 +222,6 @@ Crates are published only when they contain real functionality. crates.io prohib
 - Generative AI of any kind.
 - Autotile generation, normal maps and color ramp generators (crowded market).
 - An own `.aseprite` parser.
-- Competing with Aseprite as a general-purpose editor.
 - Multi-threaded WebAssembly.
 - Anything specific to one consumer: event formats, networking, storage.
 
@@ -228,7 +229,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 
 1. Timelapse output: GIF only, or video as well.
 2. Desktop UI toolkit: egui, iced or Slint.
-3. Tiled pixel storage for large canvases, only when a consumer needs it.
+3. Tiled pixel storage in the engine's memory for large canvases. The file already stores tiles.
 4. Minimum supported Rust version.
 5. Weekly time budget, which sets dates for the own track.
 6. Whether a separate OctoBit Live product will ever exist. The live event canvas is now Tessera, owned by its team.
@@ -282,6 +283,13 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | `target-lexicon` (Apache-2.0 WITH LLVM-exception) is allowed as a cargo-deny exception for that crate only | PyO3 needs it at build time and cannot leave it out; the LLVM exception only adds permissions to Apache-2.0, and the crate is not part of any built package |
 | 2026-12-23 | `octo` reads and writes only `.octo` version 1, the legacy Studio format; reading caps a canvas at 64 Mi pixels | a new format is being designed, so no stopgap version should end up in files; Studio has no cap, but a small hostile file must not allocate gigabytes |
 | 2026-12-23 | `.octo` metadata goes through `serde` and `serde_json`, gzip through `flate2`, behind an `octo` feature that is on by default | `flate2` is already in the graph through `png`; `serde` is the standard for JSON |
+| 2026-12-23 | The new `.octo` follows `spec/octo.md`: a chunked container, indexed first, everything `.aseprite` holds, PSD blend modes, masks, adjustment layers and history | one documented format that imports from both without loss |
+| 2026-12-23 | Competing with Aseprite as an editor is no longer a non-goal; octo-lib aims to be a complete graphics library | OctoBit competes through the library and the programs built on it |
+| 2026-12-23 | `.octo` stores images larger than 256x256 as 256x256 tiles; smaller ones stay in one piece | readers load only visible tiles; small sprites pay nothing, large files grow about 1-3% |
+| 2026-12-23 | Saved files keep history, with "save a copy without history" and a size cap; recording time is off by default | undo and evidence survive reopening; time stamps only when the user asks |
+| 2026-12-23 | History is a SHA-256 chain; sessions can be signed with Ed25519, opt-in, keys passed in by the program | CRC-32 catches damage, not swaps; a shared key links files, so signing stays opt-in |
+| 2026-12-23 | Extension `.octo` for both versions, MIME type `application/vnd.octobit.octo`; IANA registration after M3 | the signature bytes tell versions apart; registering puts the name in a public registry |
+| 2026-12-23 | `.octo` 2.0 has 11 blend modes, at most 256 colors, one mask per layer and no ZIP variant | each mode has an integer formula; indices are `u8`; clipped layers animate masks |
 
 ## Links
 
