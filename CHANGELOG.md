@@ -4,6 +4,10 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Added
+
+- `octobit-core`: `Oklch` color conversions, `Oklch::is_in_srgb_gamut` and `Oklch::map_to_srgb_gamut`, with the same bits on every target.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

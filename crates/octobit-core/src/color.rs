@@ -106,20 +106,52 @@ pub struct Oklab {
     pub b: f32,
 }
 
+/// Coefficients of OKLab `a` and `b` in the cone responses l, m and s, before cubing. `l`
+/// has coefficient 1 in each.
+pub(crate) const LAB_TO_LMS: [[f64; 2]; 3] = [
+    [0.3963377774, 0.2158037573],
+    [-0.1055613458, -0.0638541728],
+    [-0.0894841775, -1.2914855480],
+];
+
+/// Rows of the matrix from cubed cone responses to linear red, green and blue.
+pub(crate) const LMS_TO_LINEAR: [[f64; 3]; 3] = [
+    [4.0767416621, -3.3077115913, 0.2309699292],
+    [-1.2684380046, 2.6097574011, -0.3413193965],
+    [-0.0041960863, -0.7034186147, 1.7076147010],
+];
+
+/// Rounds a matrix to `f32` at compile time. Every coefficient rounds to the same `f32` as
+/// its decimal literal would.
+const fn rows_to_f32<const N: usize>(m: [[f64; N]; 3]) -> [[f32; N]; 3] {
+    let mut out = [[0.0; N]; 3];
+    let mut i = 0;
+    while i < 3 {
+        let mut j = 0;
+        while j < N {
+            out[i][j] = m[i][j] as f32;
+            j += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
 impl Oklab {
     /// Converts the color to linear RGB. Colors outside the sRGB gamut give channels below 0
     /// or above 1.
-    #[allow(clippy::excessive_precision)]
     pub fn to_linear(self) -> LinearRgb {
+        const K: [[f32; 2]; 3] = rows_to_f32(LAB_TO_LMS);
+        const W: [[f32; 3]; 3] = rows_to_f32(LMS_TO_LINEAR);
         let Oklab { l, a, b } = self;
-        let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
-        let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
-        let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+        let l_ = l + K[0][0] * a + K[0][1] * b;
+        let m_ = l + K[1][0] * a + K[1][1] * b;
+        let s_ = l + K[2][0] * a + K[2][1] * b;
         let (l, m, s) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
         LinearRgb {
-            r: 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-            g: -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-            b: -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+            r: W[0][0] * l + W[0][1] * m + W[0][2] * s,
+            g: W[1][0] * l + W[1][1] * m + W[1][2] * s,
+            b: W[2][0] * l + W[2][1] * m + W[2][2] * s,
         }
     }
 
