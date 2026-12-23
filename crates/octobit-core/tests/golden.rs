@@ -3,7 +3,7 @@
 
 #[cfg(feature = "gif")]
 use octobit_core::gif::AnimationEncoder;
-use octobit_core::{IndexedBuffer, Palette, Rect, Rgba8, Template, line};
+use octobit_core::{IndexedBuffer, Mask, Palette, Rect, Rgba8, Shape, Template, line};
 
 #[cfg(feature = "gif")]
 const FRAMES: u32 = 6;
@@ -175,4 +175,35 @@ fn template_progress_marks_remaining_pixels() {
         shown.set(change.x, change.y, HIGHLIGHT).unwrap();
     }
     octobit_golden::check_indexed("core/template-progress.png", &shown, &palette);
+}
+
+/// Square, circle and triangle masks for a 32x32 and a 48x27 canvas, side by side with a
+/// 1-pixel separator. Usable pixels are light, the rest dark.
+#[test]
+fn canvas_shape_masks() {
+    let palette = Palette::new(vec![
+        Rgba8::opaque(29, 43, 83),
+        Rgba8::opaque(255, 241, 232),
+        Rgba8::opaque(255, 0, 77),
+    ])
+    .unwrap();
+    let shapes = [Shape::Square, Shape::Circle, Shape::Triangle];
+    let sizes = [(32, 32), (48, 27)];
+    let width = sizes.iter().map(|&(w, _)| (w + 1) * 3).sum::<u32>() - 1;
+    let mut strip = IndexedBuffer::new(width, 32, 2).unwrap();
+    let mut left = 0;
+    for (w, h) in sizes {
+        for shape in shapes {
+            let mask = Mask::new(w, h, shape).unwrap();
+            for y in 0..h {
+                for x in 0..w {
+                    strip
+                        .set(left + x, y, u8::from(mask.contains(x, y)))
+                        .unwrap();
+                }
+            }
+            left += w + 1;
+        }
+    }
+    octobit_golden::check_indexed("core/masks.png", &strip, &palette);
 }
