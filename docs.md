@@ -292,6 +292,9 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | `.octo` 2.0 has 11 blend modes, at most 256 colors, one mask per layer and no ZIP variant | each mode has an integer formula; indices are `u8`; clipped layers animate masks |
 | 2026-12-23 | `generate_palette` runs k-means in OKLab on a color histogram, seeded with the most common color, then the farthest by pixel count; if the image has transparent pixels, index 0 is transparent and counts toward n | no randomness, so one image always gives one palette; `map_to_palette` picks up the transparent color without options |
 | 2026-12-23 | `outline` ignores pixels outside the image: they are neither transparent nor part of a shape | a sprite cut by the canvas edge gets no outline along that edge |
+| 2026-12-23 | A double is the corner of an L whose only two same-index neighbours sit left or right and above or below, unless both arms run on straight or the L stands alone | that pixel can go without breaking the line, and rectangle corners stay |
+| 2026-12-23 | Palette rules return `PaletteFinding`; `Finding` stays as it is | unused and near-duplicate colors have no pixel position |
+| 2026-12-23 | Fixes return changes for the caller to apply and never add a color; off-palette pixels snap like `map_to_palette`, near duplicates merge into the lower index | the editor puts each fix into history; one nearest-color rule everywhere |
 
 ## Links
 

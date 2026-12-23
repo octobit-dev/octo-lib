@@ -2,7 +2,12 @@
 //! workspace root; the `octobit-golden` crate explains how to update them.
 
 use octobit_core::{IndexedBuffer, Palette, Rgba8, RgbaBuffer};
-use octobit_lint::{Finding, Rule, off_palette, off_palette_indexed, orphan_pixels};
+use octobit_lint::{
+    Finding, NEAR_DUPLICATE_DISTANCE, PaletteFinding, Rule, double_pixels, fix_double_pixels,
+    fix_near_duplicate_colors, fix_off_palette, fix_orphan_pixels, fix_semi_transparent_pixels,
+    fix_unused_colors, near_duplicate_colors, off_palette, off_palette_indexed, orphan_pixels,
+    semi_transparent_pixels, unused_colors,
+};
 
 fn hex(color: u32) -> Rgba8 {
     Rgba8::opaque((color >> 16) as u8, (color >> 8) as u8, color as u8)
@@ -130,4 +135,178 @@ fn sprite_findings() {
         overlay.set(finding.x, finding.y, marker).unwrap();
     }
     octobit_golden::check_indexed("lint/findings.png", &overlay, &overlay_palette);
+}
+
+/// The palette of the outline sprite: transparent, outline, body, highlight, an unused green
+/// and a body color one step off in red, which is a near duplicate.
+fn outline_palette() -> Palette {
+    let colors = [0x1d2b53, 0x29adff, 0xfff1e8, 0x00e436, 0x2aadff];
+    Palette::new(
+        std::iter::once(Rgba8::TRANSPARENT)
+            .chain(colors.map(hex))
+            .collect(),
+    )
+    .unwrap()
+}
+
+/// Colors the outline sprite uses that are not in [`outline_palette`]: the outline at alpha
+/// 200, a dark red and the body at alpha 60. They follow the palette, so their indices are off
+/// the palette.
+fn extras() -> [Rgba8; 3] {
+    [
+        Rgba8::new(0x1d, 0x2b, 0x53, 200),
+        hex(0x7e2553),
+        Rgba8::new(0x29, 0xad, 0xff, 60),
+    ]
+}
+
+fn with_extras(palette: &Palette) -> Palette {
+    Palette::new(palette.colors().iter().copied().chain(extras()).collect()).unwrap()
+}
+
+/// A 20x16 blob with a 1-pixel outline. Planted: doubles at (4, 2) and (15, 13), a stray
+/// highlight pixel and a faint pixel in the corner (orphans), two near-duplicate body pixels, two
+/// semi-transparent outline pixels and two dark red pixels (off the palette).
+fn outline_sprite() -> IndexedBuffer {
+    let rows = [
+        "....................",
+        ".......oooooo.......",
+        "....ooobbbbbboo.....",
+        "....obbbbbbbbbbo....",
+        "...obbhhbbbbbbbbo...",
+        "...obbhhbbbbbbbbo...",
+        "..obbbbbbbbbbnnbbo..",
+        "..obbbbbbbbbbbbbbo..",
+        "..obbbbbbbbbbbbbbo..",
+        "..obbbbbbbbbhbbbbo..",
+        "...obbbbbbbbbbbbo...",
+        "...obbbbbbxxbbbbo...",
+        "....obbbbbbbbbbo....",
+        ".....oobbbbbbooo....",
+        ".......oossoo.......",
+        "f...................",
+    ];
+    let pixels = rows
+        .concat()
+        .bytes()
+        .map(|c| match c {
+            b'.' => 0,
+            b'o' => 1,
+            b'b' => 2,
+            b'h' => 3,
+            b'n' => 5,
+            b's' => 6,
+            b'x' => 7,
+            b'f' => 8,
+            _ => unreachable!(),
+        })
+        .collect();
+    IndexedBuffer::from_pixels(20, 16, pixels).unwrap()
+}
+
+#[test]
+fn outline_findings_and_fixes() {
+    let indexed = outline_sprite();
+    let palette = outline_palette();
+    let extended = with_extras(&palette);
+    let input = to_rgba(&indexed, &extended);
+    octobit_golden::check_rgba("lint/outline.png", &input);
+
+    let orphans = orphan_pixels(&indexed);
+    let doubles = double_pixels(&indexed);
+    let off = off_palette(&input, &palette);
+    let semi = semi_transparent_pixels(&input);
+    assert_eq!(positions(&orphans), [(12, 9), (0, 15)]);
+    assert_eq!(positions(&doubles), [(4, 2), (15, 13)]);
+    assert_eq!(
+        positions(&off),
+        [(10, 11), (11, 11), (9, 14), (10, 14), (0, 15)]
+    );
+    assert_eq!(positions(&semi), [(9, 14), (10, 14), (0, 15)]);
+
+    let unused = unused_colors(&indexed, &palette);
+    let near = near_duplicate_colors(&palette, NEAR_DUPLICATE_DISTANCE);
+    let unused_rule = Rule::UnusedColor;
+    let near_rule = Rule::NearDuplicateColor;
+    assert_eq!(
+        unused,
+        [PaletteFinding {
+            rule: unused_rule,
+            index: 4,
+            other: None
+        }]
+    );
+    assert_eq!(
+        near,
+        [PaletteFinding {
+            rule: near_rule,
+            index: 2,
+            other: Some(5)
+        }]
+    );
+
+    // The overlay: the sprite dimmed, then one marker color per pixel rule and one for a pixel
+    // with several findings.
+    let dim = |c: Rgba8| {
+        if c.a == 0 {
+            Rgba8::opaque(24, 24, 24)
+        } else {
+            Rgba8::opaque(c.r / 3 + 32, c.g / 3 + 32, c.b / 3 + 32)
+        }
+    };
+    let mut colors: Vec<Rgba8> = extended.colors().iter().map(|&c| dim(c)).collect();
+    let first_marker = colors.len() as u8;
+    colors.extend([0xffec27, 0xff77a8, 0x00e436, 0x83769c, 0xffffff].map(hex));
+    let overlay_palette = Palette::new(colors).unwrap();
+    let mut overlay = indexed.clone();
+    let mut marked: Vec<(u32, u32)> = Vec::new();
+    for (marker, findings) in (first_marker..).zip([&orphans, &doubles, &off, &semi]) {
+        for f in findings {
+            let several = marked.contains(&(f.x, f.y));
+            overlay
+                .set(f.x, f.y, if several { first_marker + 4 } else { marker })
+                .unwrap();
+            marked.push((f.x, f.y));
+        }
+    }
+    octobit_golden::check_indexed("lint/outline-findings.png", &overlay, &overlay_palette);
+
+    // All fixes: palette first, then the indexed pixel rules, then the RGBA rules.
+    let mut fixed = indexed.clone();
+    let merge = fix_near_duplicate_colors(&palette, &near);
+    fixed.apply(&merge.pixel_changes(&fixed)).unwrap();
+    let unused = unused_colors(&fixed, &merge.palette);
+    let removal = fix_unused_colors(&merge.palette, &unused);
+    fixed.apply(&removal.pixel_changes(&fixed)).unwrap();
+    let palette = removal.palette;
+    assert_eq!(
+        palette.colors(),
+        &[
+            Rgba8::TRANSPARENT,
+            hex(0x1d2b53),
+            hex(0x29adff),
+            hex(0xfff1e8)
+        ]
+    );
+
+    let changes = fix_orphan_pixels(&fixed, &orphan_pixels(&fixed));
+    fixed.apply(&changes).unwrap();
+    let changes = fix_double_pixels(&fixed, &double_pixels(&fixed));
+    fixed.apply(&changes).unwrap();
+
+    let mut output = to_rgba(&fixed, &with_extras(&palette));
+    for change in fix_semi_transparent_pixels(&output, &semi_transparent_pixels(&output)) {
+        output.set(change.x, change.y, change.color).unwrap();
+    }
+    for change in fix_off_palette(&output, &palette, &off_palette(&output, &palette)) {
+        output.set(change.x, change.y, change.color).unwrap();
+    }
+    octobit_golden::check_rgba("lint/outline-fixed.png", &output);
+
+    assert!(orphan_pixels(&fixed).is_empty());
+    assert!(double_pixels(&fixed).is_empty());
+    assert!(off_palette(&output, &palette).is_empty());
+    assert!(semi_transparent_pixels(&output).is_empty());
+    assert!(unused_colors(&fixed, &palette).is_empty());
+    assert!(near_duplicate_colors(&palette, NEAR_DUPLICATE_DISTANCE).is_empty());
 }
