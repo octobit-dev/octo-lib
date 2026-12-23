@@ -11,9 +11,18 @@ repository.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-octobit-core = { workspace = true, features = ["png"] }
-octobit-pixel.workspace = true
-octobit-lint.workspace = true
+octobit-core.workspace = true
+octobit-pixel = { workspace = true, optional = true }
+octobit-lint = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+
+# build.mjs builds the module twice: octobit.wasm with the default features, and
+# octobit-document.wasm with `--no-default-features --features document`.
+[features]
+default = ["canvas"]
+# Canvases, PNG, templates, masks, palette files, lines and lint: the main entry.
+canvas = ["octobit-core/png", "dep:octobit-pixel", "dep:octobit-lint"]
+# Documents and .octo files: the entry `@octobit-dev/lib/document`.
+document = ["octobit-core/octo"]

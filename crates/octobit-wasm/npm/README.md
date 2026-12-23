@@ -95,4 +95,38 @@ import { readFile } from 'node:fs/promises';
 await init(await readFile(new URL(import.meta.resolve('@octobit-dev/lib/octobit.wasm'))));
 ```
 
+## Documents and .octo
+
+Layered documents and `.octo` files are in a second entry, `@octobit-dev/lib/document`, with its own module of about 205 KB gzipped, so pages that only draw on a canvas do not load it. It has its own `init`.
+
+```js
+import { readFile, writeFile } from 'node:fs/promises';
+import { Document, init, readOcto, writeOcto } from '@octobit-dev/lib/document';
+
+await init(await readFile(new URL(import.meta.resolve('@octobit-dev/lib/octobit-document.wasm'))));
+
+// An 8x8 indexed document: transparent, red and blue, with index 0 as the transparent index.
+const doc = Document.withPalette(8, 8, [0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255], 0);
+const ink = doc.addLayer('ink', 'indexed');
+
+// Every edit returns what to redraw and is one undo step.
+const changes = doc.writeIndexed(ink, 0, 1, 2, { width: 2, height: 1, data: new Uint8Array([1, 2]) });
+console.log(changes); // a cel change, then pixels in { x: 1, y: 2, width: 2, height: 1 }
+
+// The composite of frame 0 as RGBA bytes, a view valid until the next call into the module.
+const rgba = doc.composite(0, { x: 0, y: 2, width: 4, height: 1 });
+console.log([...rgba]);
+
+// Until the format is frozen, .octo files are drafts, which readOcto opens only on request.
+await writeFile('sprite.octo', writeOcto(doc));
+const { document, info } = readOcto(await readFile('sprite.octo'), { allowDraft: true });
+console.log(document.layers().map((layer) => layer.name), info.version, document.equals(doc));
+
+doc.free();
+document.free();
+info.free();
+```
+
+A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers come from `layers()` depth first, each list bottom to top, with ids that stay the same across undo, redo and saving. Pass the `info` from `readOcto` to `writeOcto` to keep the file's name, metadata and unknown chunks. The two modules do not share objects: a `Canvas` cannot go into a `Document`. `document.d.ts` documents every function.
+
 License: MIT OR Apache-2.0.

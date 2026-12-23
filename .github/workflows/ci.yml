@@ -21,7 +21,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+        run: rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown && rustup default stable
+      # The workspace lint builds both features together; each module builds one alone.
+      - name: Lint each module alone
+        run: |
+          cargo clippy -p octobit-wasm --no-default-features --features document --all-targets -- -D warnings
+          cargo clippy -p octobit-wasm --no-default-features --features canvas --all-targets -- -D warnings
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24

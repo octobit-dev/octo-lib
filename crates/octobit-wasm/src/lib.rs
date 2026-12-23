@@ -6,15 +6,25 @@
 //! input buffer, writes into it through a view of the WebAssembly memory and makes one call;
 //! results land in an output buffer that JavaScript reads the same way. A negative return
 //! value is an error [`Code`]. No function panics on any input.
+//!
+//! The feature `canvas`, on by default, builds the canvas API of the main entry into
+//! `octobit.wasm`; `document` builds documents and `.octo` files into
+//! `octobit-document.wasm`, the entry `@octobit-dev/lib/document`.
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
+// Without a feature the module has only its buffers, and the shared helpers go unused.
+#![cfg_attr(
+    not(any(feature = "canvas", feature = "document")),
+    allow(dead_code, unused_imports)
+)]
 
 mod exports;
 mod state;
 mod table;
 
 use octobit_core::{BufferError, PaletteError};
+#[cfg(feature = "canvas")]
 use octobit_pixel::PixelError;
 
 /// Error codes that exported functions return as negative numbers.
@@ -38,6 +48,32 @@ pub enum Code {
     /// The text is not a palette file this function can read, or the palette cannot be
     /// written in the format. The output holds the message.
     InvalidPaletteFile = -8,
+    /// No layer has this id. This and every later code put the message into the output.
+    UnknownLayer = -9,
+    /// The layer is a group and the call needs pixels.
+    NotPixelLayer = -10,
+    /// The layer is locked.
+    Locked = -11,
+    /// The frame does not exist.
+    FrameOutOfRange = -12,
+    /// The layer would go next to itself or inside its own subtree.
+    InvalidMove = -13,
+    /// Layers would nest deeper than 32 levels.
+    TooDeep = -14,
+    /// The only frame cannot be removed.
+    LastFrame = -15,
+    /// The pixels have another format than the layer.
+    FormatMismatch = -16,
+    /// Empty indexed pixels need a transparent index, and the document has none.
+    NoTransparentIndex = -17,
+    /// The bytes are not a valid `.octo` file.
+    InvalidOcto = -18,
+    /// The `.octo` file has a version or feature this library does not read.
+    UnsupportedOcto = -19,
+    /// The `.octo` file is a draft, and drafts were not allowed.
+    Draft = -20,
+    /// A limit of the `.octo` format is exceeded, or no layer id is left.
+    Limit = -21,
 }
 
 impl From<BufferError> for Code {
@@ -56,6 +92,7 @@ impl From<PaletteError> for Code {
     }
 }
 
+#[cfg(feature = "canvas")]
 impl From<PixelError> for Code {
     fn from(error: PixelError) -> Self {
         match error {
