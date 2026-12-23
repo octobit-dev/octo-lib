@@ -1,6 +1,6 @@
 use octobit_core::{IndexedBuffer, PixelChange};
 
-use crate::neighbours::{Grid, NEIGHBOURS, confirmed, ranked};
+use crate::neighbours::{Grid, NEIGHBOURS, confirmed_with, ranked};
 use crate::{Finding, Rule};
 
 /// Finds doubles: corner pixels of an L in a 1-pixel line, which make the line look 2 pixels
@@ -99,10 +99,16 @@ fn continues(grid: &Grid<'_>, at: (i64, i64), skip: [(i64, i64); 2], value: u8) 
 /// Findings of other rules and pixels that are not doubles in `image` are skipped. Returns the
 /// changes in row-major order.
 pub fn fix_double_pixels(image: &IndexedBuffer, findings: &[Finding]) -> Vec<PixelChange> {
-    let targets: Vec<(i64, i64)> = confirmed(findings, &double_pixels(image), Rule::DoublePixel)
-        .into_iter()
-        .map(|(x, y)| (i64::from(x), i64::from(y)))
-        .collect();
+    let grid = Grid::new(image);
+    let double = |x, y| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        grid.get(x, y).is_some_and(|v| is_double(&grid, x, y, v))
+    };
+    let targets: Vec<(i64, i64)> =
+        confirmed_with(findings, Rule::DoublePixel, double, || double_pixels(image))
+            .into_iter()
+            .map(|(x, y)| (i64::from(x), i64::from(y)))
+            .collect();
     let (width, height) = (image.width(), image.height());
     let mut pixels = image.pixels().to_vec();
     let mut changes = Vec::new();
@@ -359,6 +365,20 @@ mod tests {
                     prop_assert!(changes.iter().any(|c| (c.x, c.y) == (f.x, f.y)));
                 }
             }
+        }
+
+        /// Findings out of order or repeated give the same changes as in row-major order.
+        #[test]
+        fn fix_ignores_the_order_of_findings(image in any_image(), extra in (0u32..13, 0u32..13)) {
+            let mut findings = double_pixels(&image);
+            let expected = fix_double_pixels(&image, &findings);
+            let extra = Finding { rule: Rule::DoublePixel, x: extra.0, y: extra.1 };
+            if !findings.contains(&extra) {
+                findings.push(extra);
+            }
+            findings.extend(findings.clone());
+            findings.reverse();
+            prop_assert_eq!(fix_double_pixels(&image, &findings), expected);
         }
 
         #[test]

@@ -219,3 +219,89 @@ pub extern "C" fn octo_canvas_damage(canvas: i32, template: i32, x: u32, y: u32,
 pub extern "C" fn octo_line(x0: u32, y0: u32, x1: u32, y1: u32) -> i32 {
     code(with(|state| state.line([x0, y0, x1, y1])))
 }
+
+/// Creates a canvas with a 1-pixel outline of `index` around the shapes of a canvas, the
+/// pixels whose index is not `transparent`. `side` is 0 for outside and 1 for inside,
+/// `connectivity` 0 for four and 1 for eight neighbours.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_canvas_outline(
+    canvas: i32,
+    index: u32,
+    transparent: u32,
+    side: u32,
+    connectivity: u32,
+) -> i32 {
+    code(with(|state| {
+        state.canvas_outline(canvas, [index, transparent], side, connectivity)
+    }))
+}
+
+/// Replaces the palette of a canvas with the first `colors` RGBA colors of the byte input,
+/// mapping every pixel through the `remap_len` bytes after them if `remap_len` is above 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_canvas_set_palette(canvas: i32, colors: u32, remap_len: u32) -> i32 {
+    code(with(|state| {
+        state.canvas_set_palette(canvas, colors, remap_len)
+    }))
+}
+
+/// Puts a palette of at most `colors` colors for the RGBA image in the byte input into the
+/// output as RGBA bytes and returns their length.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_generate_palette(width: u32, height: u32, colors: u32) -> i32 {
+    code(with(|state| state.generate_palette(width, height, colors)))
+}
+
+/// Puts the findings of lint rule `rule` (0 orphan pixels, 2 doubles, 3 unused colors) on a
+/// canvas into the word output and returns the number of words.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_canvas_lint(canvas: i32, rule: u32) -> i32 {
+    code(with(|state| state.canvas_lint(canvas, rule)))
+}
+
+/// Puts the changes that fix `count` findings (x, y) from the word input of lint rule `rule`
+/// (0 orphan pixels, 2 doubles) on a canvas into the word output and returns the number of
+/// words.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_canvas_fix(canvas: i32, rule: u32, count: u32) -> i32 {
+    code(with(|state| state.canvas_fix(canvas, rule, count)))
+}
+
+/// Puts the findings of lint rule `rule` (1 off-palette, 5 semi-transparent pixels) on the
+/// RGBA image in the byte input into the word output and returns the number of words. For
+/// off-palette the `colors` RGBA colors after the image are the palette.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_rgba_lint(width: u32, height: u32, colors: u32, rule: u32) -> i32 {
+    code(with(|state| state.rgba_lint([width, height], colors, rule)))
+}
+
+/// Puts the changes (x, y, r, g, b, a) that fix `count` findings from the word input of lint
+/// rule `rule` on the RGBA image in the byte input into the word output, as for
+/// `octo_rgba_lint`, and returns the number of words.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_rgba_fix(
+    width: u32,
+    height: u32,
+    colors: u32,
+    rule: u32,
+    count: u32,
+) -> i32 {
+    code(with(|state| {
+        state.rgba_fix([width, height], colors, [rule, count])
+    }))
+}
+
+/// Puts the near-duplicate pairs of the first `colors` RGBA colors of the byte input into the
+/// word output and returns the number of words.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_near_duplicate_colors(colors: u32, threshold: f64) -> i32 {
+    code(with(|state| state.near_duplicate_colors(colors, threshold)))
+}
+
+/// Puts the remap table and the new palette that fix `count` findings from the word input of
+/// palette rule `rule` (3 unused colors, 4 near duplicates) on the first `colors` RGBA colors
+/// of the byte input into the output and returns the length.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_palette_fix(colors: u32, rule: u32, count: u32) -> i32 {
+    code(with(|state| state.palette_fix(colors, rule, count)))
+}

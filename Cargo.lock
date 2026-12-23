@@ -408,6 +408,7 @@ dependencies = [
 name = "octobit-lint"
 version = "0.4.0"
 dependencies = [
+ "criterion",
  "octobit-core",
  "octobit-golden",
  "proptest",
@@ -439,7 +440,9 @@ name = "octobit-wasm"
 version = "0.4.0"
 dependencies = [
  "octobit-core",
+ "octobit-lint",
  "octobit-pixel",
+ "proptest",
 ]
 
 [[package]]

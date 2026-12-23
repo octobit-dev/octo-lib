@@ -57,36 +57,179 @@ pub(crate) fn ranked(values: impl IntoIterator<Item = u8>) -> Vec<u8> {
             None => counts.push((value, 1)),
         }
     }
-    counts.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    insertion_sort(&mut counts, |a, b| a.1 > b.1 || (a.1 == b.1 && a.0 < b.0));
     counts.into_iter().map(|(value, _)| value).collect()
 }
 
-/// Returns the positions of `requested` findings of `rule` that are also in `reported`, sorted
-/// in row-major order without duplicates. `reported` must be in row-major order.
+/// Sorts `items` so that no item comes after one it is `less` than, keeping the order of
+/// equal items. Lists here hold at most 256 items, and an insertion sort is much smaller in
+/// WebAssembly than `slice::sort`.
+pub(crate) fn insertion_sort<T>(items: &mut [T], less: impl Fn(&T, &T) -> bool) {
+    for i in 1..items.len() {
+        let mut j = i;
+        while j > 0 && less(&items[j], &items[j - 1]) {
+            items.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+}
+
+/// Returns the positions of `requested` findings of `rule` that are also in `reported`, in
+/// row-major order without duplicates. `reported` must be in row-major order without
+/// duplicates, as every rule returns its findings.
 pub(crate) fn confirmed(
     requested: &[Finding],
     reported: &[Finding],
     rule: crate::Rule,
 ) -> Vec<(u32, u32)> {
-    let mut positions: Vec<(u32, u32)> = requested
+    let mut wanted = vec![false; reported.len()];
+    // Requests usually come in the order the rule reported them, so look right after the last
+    // hit before searching.
+    let mut next = 0;
+    for f in requested.iter().filter(|f| f.rule == rule) {
+        let key = (f.y, f.x);
+        let found = match reported.get(next) {
+            Some(r) if (r.y, r.x) == key => Ok(next),
+            _ => reported.binary_search_by_key(&key, |r| (r.y, r.x)),
+        };
+        if let Ok(i) = found {
+            wanted[i] = true;
+            next = i + 1;
+        }
+    }
+    reported
         .iter()
-        .filter(|f| f.rule == rule)
-        .map(|f| (f.y, f.x))
-        .filter(|key| reported.binary_search_by_key(key, |r| (r.y, r.x)).is_ok())
-        .collect();
-    positions.sort_unstable();
-    positions.dedup();
-    positions.into_iter().map(|(y, x)| (x, y)).collect()
+        .zip(wanted)
+        .filter(|&(_, wanted)| wanted)
+        .map(|(r, _)| (r.x, r.y))
+        .collect()
+}
+
+/// Returns the positions of `requested` findings of `rule` at which `holds` is true, in
+/// row-major order without duplicates. `holds` must be true exactly at the findings `report`
+/// returns.
+///
+/// Requests usually come in the order the rule reported them. Then each one is checked on its
+/// own, so a few findings in a large image cost little. Only when the hits come out of order
+/// or repeat does this run `report` on the whole image and fall back to [`confirmed`].
+pub(crate) fn confirmed_with(
+    requested: &[Finding],
+    rule: crate::Rule,
+    holds: impl Fn(u32, u32) -> bool,
+    report: impl FnOnce() -> Vec<Finding>,
+) -> Vec<(u32, u32)> {
+    let mut hits: Vec<(u32, u32)> = Vec::new();
+    for f in requested.iter().filter(|f| f.rule == rule) {
+        if holds(f.x, f.y) {
+            if hits.last().is_some_and(|&(x, y)| (y, x) >= (f.y, f.x)) {
+                return confirmed(requested, &report(), rule);
+            }
+            hits.push((f.x, f.y));
+        }
+    }
+    hits
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Rule;
+    use proptest::prelude::*;
 
     #[test]
     fn most_common_takes_the_lower_value_on_a_tie() {
         assert_eq!(most_common([3, 1, 3, 1, 2]), Some(1));
         assert_eq!(most_common([5, 2, 5]), Some(5));
         assert_eq!(most_common([]), None);
+    }
+
+    fn finding(rule: Rule, (x, y): (u32, u32)) -> Finding {
+        Finding { rule, x, y }
+    }
+
+    proptest! {
+        /// The insertion sort orders like the standard stable sort.
+        #[test]
+        fn insertion_sort_matches_sort_by(mut items in proptest::collection::vec(any::<(u8, u8)>(), 0..300)) {
+            let mut expected = items.clone();
+            expected.sort_by_key(|item| item.0);
+            insertion_sort(&mut items, |a, b| a.0 < b.0);
+            prop_assert_eq!(items, expected);
+        }
+
+        #[test]
+        fn ranked_matches_a_sort(values in proptest::collection::vec(0u8..12, 0..20)) {
+            let mut counts: Vec<(u8, u32)> = Vec::new();
+            for &value in &values {
+                match counts.iter_mut().find(|(v, _)| *v == value) {
+                    Some((_, count)) => *count += 1,
+                    None => counts.push((value, 1)),
+                }
+            }
+            counts.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let expected: Vec<u8> = counts.into_iter().map(|(value, _)| value).collect();
+            prop_assert_eq!(ranked(values), expected);
+        }
+
+        /// `confirmed` gives what sorting and deduplicating the requested positions gives.
+        #[test]
+        fn confirmed_matches_a_sort(
+            reported in proptest::collection::btree_set((0u32..6, 0u32..6), 0..20),
+            requested in proptest::collection::vec(((0u32..7, 0u32..7), any::<bool>()), 0..40),
+        ) {
+            // Row-major order without duplicates, as rules report findings.
+            let reported: Vec<Finding> = reported
+                .into_iter()
+                .map(|(y, x)| finding(Rule::OrphanPixel, (x, y)))
+                .collect();
+            let requested: Vec<Finding> = requested
+                .into_iter()
+                .map(|(position, orphan)| {
+                    let rule = if orphan { Rule::OrphanPixel } else { Rule::DoublePixel };
+                    finding(rule, position)
+                })
+                .collect();
+
+            let mut expected: Vec<(u32, u32)> = requested
+                .iter()
+                .filter(|f| f.rule == Rule::OrphanPixel)
+                .map(|f| (f.y, f.x))
+                .filter(|key| reported.binary_search_by_key(key, |r| (r.y, r.x)).is_ok())
+                .collect();
+            expected.sort_unstable();
+            expected.dedup();
+            let expected: Vec<(u32, u32)> = expected.into_iter().map(|(y, x)| (x, y)).collect();
+            prop_assert_eq!(confirmed(&requested, &reported, Rule::OrphanPixel), expected);
+        }
+
+        /// `confirmed_with` gives what `confirmed` gives, in order or not.
+        #[test]
+        fn confirmed_with_matches_confirmed(
+            reported in proptest::collection::btree_set((0u32..6, 0u32..6), 0..20),
+            requested in proptest::collection::vec(((0u32..7, 0u32..7), any::<bool>()), 0..40),
+            sorted in any::<bool>(),
+        ) {
+            let reported: Vec<Finding> = reported
+                .into_iter()
+                .map(|(y, x)| finding(Rule::OrphanPixel, (x, y)))
+                .collect();
+            let mut requested: Vec<Finding> = requested
+                .into_iter()
+                .map(|(position, orphan)| {
+                    let rule = if orphan { Rule::OrphanPixel } else { Rule::DoublePixel };
+                    finding(rule, position)
+                })
+                .collect();
+            if sorted {
+                // The usual case: requests in row-major order, as a rule reports them.
+                requested.sort_by_key(|f| (f.y, f.x));
+                requested.dedup();
+            }
+            let holds = |x, y| reported.iter().any(|r| (r.x, r.y) == (x, y));
+            prop_assert_eq!(
+                confirmed_with(&requested, Rule::OrphanPixel, holds, || reported.clone()),
+                confirmed(&requested, &reported, Rule::OrphanPixel)
+            );
+        }
     }
 }

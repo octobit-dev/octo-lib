@@ -1,5 +1,6 @@
 use octobit_core::{Rgba8, RgbaBuffer};
 
+use crate::neighbours::confirmed_with;
 use crate::{Finding, RgbaChange, Rule};
 
 /// Finds pixels that are neither opaque nor fully transparent: alpha strictly between 0 and
@@ -35,25 +36,21 @@ fn is_semi_transparent(alpha: u8) -> bool {
 /// Findings of other rules and pixels that are not semi-transparent are skipped. Returns the
 /// changes in row-major order.
 pub fn fix_semi_transparent_pixels(image: &RgbaBuffer, findings: &[Finding]) -> Vec<RgbaChange> {
-    let mut changes: Vec<RgbaChange> = findings
-        .iter()
-        .filter(|f| f.rule == Rule::SemiTransparentPixel)
-        .filter_map(|f| {
-            let c = image.get(f.x, f.y)?;
-            if !is_semi_transparent(c.a) {
-                return None;
-            }
-            let a = if c.a >= 128 { 255 } else { 0 };
-            Some(RgbaChange {
-                x: f.x,
-                y: f.y,
-                color: Rgba8::new(c.r, c.g, c.b, a),
-            })
+    let semi = |x, y| image.get(x, y).is_some_and(|c| is_semi_transparent(c.a));
+    confirmed_with(findings, Rule::SemiTransparentPixel, semi, || {
+        semi_transparent_pixels(image)
+    })
+    .into_iter()
+    .filter_map(|(x, y)| {
+        let c = image.get(x, y)?;
+        let a = if c.a >= 128 { 255 } else { 0 };
+        Some(RgbaChange {
+            x,
+            y,
+            color: Rgba8::new(c.r, c.g, c.b, a),
         })
-        .collect();
-    changes.sort_unstable_by_key(|c| (c.y, c.x));
-    changes.dedup();
-    changes
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -122,6 +119,40 @@ mod tests {
                 fixed.set(change.x, change.y, change.color).unwrap();
             }
             prop_assert!(semi_transparent_pixels(&fixed).is_empty());
+        }
+
+        /// The fix gives what sorting the changes of every requested finding gives.
+        #[test]
+        fn fix_matches_a_sort(
+            alphas in proptest::collection::vec(any::<u8>(), 12),
+            requested in proptest::collection::vec(((0u32..5, 0u32..4), any::<bool>()), 0..30),
+        ) {
+            let image = rgba(4, &alphas);
+            let findings: Vec<Finding> = requested
+                .into_iter()
+                .map(|((x, y), semi)| Finding {
+                    rule: if semi { Rule::SemiTransparentPixel } else { Rule::OffPalette },
+                    x,
+                    y,
+                })
+                .collect();
+
+            let mut expected: Vec<RgbaChange> = findings
+                .iter()
+                .filter(|f| f.rule == Rule::SemiTransparentPixel)
+                .filter_map(|f| {
+                    let c = image.get(f.x, f.y)?;
+                    let a = if c.a >= 128 { 255 } else { 0 };
+                    is_semi_transparent(c.a).then(|| RgbaChange {
+                        x: f.x,
+                        y: f.y,
+                        color: Rgba8::new(c.r, c.g, c.b, a),
+                    })
+                })
+                .collect();
+            expected.sort_unstable_by_key(|c| (c.y, c.x));
+            expected.dedup();
+            prop_assert_eq!(fix_semi_transparent_pixels(&image, &findings), expected);
         }
     }
 }

@@ -8,8 +8,14 @@
 //!
 //! - `Canvas.regions` labels connected areas of one palette index and returns a label image
 //!   and a table of the regions (`octobit_core::Regions`).
-//! - `orphan_pixels` and `off_palette` are the lint rules of `octobit_lint`; they return
-//!   `(x, y)` rows, and `ORPHAN_PIXEL` and `OFF_PALETTE` hold their stable rule ids.
+//! - `orphan_pixels`, `double_pixels`, `off_palette`, `semi_transparent_pixels`,
+//!   `unused_colors` and `near_duplicate_colors` are the lint rules of `octobit_lint`, and
+//!   constants such as `ORPHAN_PIXEL` hold their stable rule ids. Pixel rules return `(x, y)`
+//!   rows. Each rule has a fix named `fix_` plus the rule name, which takes the findings and
+//!   returns `(x, y, index)` rows for `Canvas.apply`, `(x, y, r, g, b, a)` rows for an RGBA
+//!   image, or a new palette and a remap table of 256 indices.
+//! - `generate_palette` picks a palette for an RGBA image, and `Canvas.outline` draws an
+//!   outline (`octobit_pixel`).
 //! - `mask` and `mask_from_alpha` return the usable pixels of a canvas shape as an array of
 //!   0 and 1 (`octobit_core::Mask`).
 //! - `Template` compares canvases with a placed image and returns the remaining and damaged
@@ -56,7 +62,7 @@ fn octo_error(error: impl std::fmt::Display) -> pyo3::PyErr {
 }
 
 /// Deterministic pixel art engine: palettes, indexed canvases, replay of pixel changes,
-/// regions, lint rules, masks, templates and palette files.
+/// regions, lint rules and fixes, masks, templates and palette files.
 #[pyo3::pymodule]
 mod octobit {
     #[pymodule_export]
@@ -64,9 +70,13 @@ mod octobit {
     #[pymodule_export]
     use super::canvas::{PyCanvas, decode_png};
     #[pymodule_export]
-    use super::lint::{off_palette, orphan_pixels};
+    use super::lint::{
+        double_pixels, fix_double_pixels, fix_near_duplicate_colors, fix_off_palette,
+        fix_orphan_pixels, fix_semi_transparent_pixels, fix_unused_colors, near_duplicate_colors,
+        off_palette, orphan_pixels, semi_transparent_pixels, unused_colors,
+    };
     #[pymodule_export]
-    use super::palette::PyPalette;
+    use super::palette::{PyPalette, generate_palette};
     #[pymodule_export]
     use super::replay::{Replay, replay};
     #[pymodule_export]
@@ -77,11 +87,20 @@ mod octobit {
     use octobit_lint::Rule;
     use pyo3::prelude::*;
 
-    /// Adds the stable ids of the lint rules as the constants `ORPHAN_PIXEL` and
-    /// `OFF_PALETTE`.
+    /// Adds the stable ids of the lint rules as constants such as `ORPHAN_PIXEL`, and the
+    /// default threshold of `near_duplicate_colors` as `NEAR_DUPLICATE_DISTANCE`.
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
-        module.add("ORPHAN_PIXEL", Rule::OrphanPixel.id())?;
-        module.add("OFF_PALETTE", Rule::OffPalette.id())
+        for (name, rule) in [
+            ("ORPHAN_PIXEL", Rule::OrphanPixel),
+            ("OFF_PALETTE", Rule::OffPalette),
+            ("DOUBLE_PIXEL", Rule::DoublePixel),
+            ("UNUSED_COLOR", Rule::UnusedColor),
+            ("NEAR_DUPLICATE_COLOR", Rule::NearDuplicateColor),
+            ("SEMI_TRANSPARENT_PIXEL", Rule::SemiTransparentPixel),
+        ] {
+            module.add(name, rule.id())?;
+        }
+        module.add("NEAR_DUPLICATE_DISTANCE", super::lint::default_threshold())
     }
 }

@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 
 use octobit_core::{Palette, Rgba8, palette_file};
 
-use crate::arrays::IntArray;
+use crate::arrays::{self, IntArray};
 use crate::{OctoError, octo_error};
 
 /// An ordered list of 1 to 256 RGBA colors. Canvas pixels refer to colors by index.
@@ -122,6 +122,21 @@ impl PyPalette {
             .collect();
         format!("Palette([{}])", colors.join(", "))
     }
+}
+
+/// Picks a palette of at most `colors` colors, 1 to 256, for `image`, a NumPy `uint8` RGBA
+/// array of shape `(h, w, 4)`, with k-means in OKLab and no randomness. Colors are opaque and
+/// sorted by lightness; if the image has pixels with alpha below 128, transparent black comes
+/// first and takes one of the slots. An image with few colors gets exactly those. Counting the
+/// colors needs up to 8 bytes of scratch memory per pixel.
+#[pyfunction]
+pub fn generate_palette(image: &Bound<'_, PyAny>, colors: i64) -> PyResult<PyPalette> {
+    let image = arrays::rgba_image(image)?;
+    let colors = usize::try_from(colors)
+        .map_err(|_| OctoError::new_err(format!("colors is {colors}, it must be from 1 to 256")))?;
+    octobit_pixel::generate_palette(&image, colors)
+        .map(PyPalette)
+        .map_err(octo_error)
 }
 
 /// Reads a color from 3 or 4 channels. Without alpha the color is opaque.

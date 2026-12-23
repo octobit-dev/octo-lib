@@ -10,6 +10,13 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `sheet::pack_rgba` and `sheet::pack_indexed` build sprite sheets as strips, rows, columns or packed, with trimming, merged duplicates, a maximum width and power-of-two sizes.
 - `octobit-core`: `sheet::Meta::to_json` writes Aseprite's sprite sheet JSON, hash or array, behind the `json` feature, which is on by default.
 - `octobit-core`: `animation::Tag` and `Direction` for named frame ranges with repeat and color.
+- `@octobit-dev/lib`: `generatePalette`, `Canvas.outline`, every lint rule and fix, and `Canvas.setPalette` to apply palette fixes.
+- `octobit` on PyPI: `generate_palette`, `Canvas.outline`, the lint rules for doubles, unused and near-duplicate colors and semi-transparent pixels, fixes for every rule, and `Canvas.set_palette`.
+
+### Fixed
+
+- `@octobit-dev/lib`: a number argument or array value that is not an integer in range throws `RangeError` instead of wrapping, so NaN or 1.9 no longer act as 0 or 1.
+- `@octobit-dev/lib`: `template`, `maskFromAlpha` and `damage` accept views such as `canvas.rgba()` when the call grows the memory.
 
 ## [0.4.0] - 2026-12-23
 

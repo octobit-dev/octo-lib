@@ -2,9 +2,11 @@
 
 use octobit_core::palette_file::{self, PaletteFileError};
 use octobit_core::{
-    IndexedBuffer, Mask, Palette, PixelChange, Rgba8, RgbaBuffer, Shape, Template, line, png,
+    Connectivity, IndexedBuffer, Mask, Palette, PixelChange, Rgba8, RgbaBuffer, Shape, Template,
+    line, png,
 };
-use octobit_pixel::{Dither, downscale, map_to_palette};
+use octobit_lint::{Finding, PaletteFinding, Rule};
+use octobit_pixel::{Dither, OutlineSide, downscale, generate_palette, map_to_palette, outline};
 
 use crate::Code;
 use crate::table::Table;
@@ -83,7 +85,15 @@ impl State {
 
     /// Reads a palette from the first `colors` RGBA colors of the byte input.
     fn input_palette(&self, colors: u32) -> Result<Palette, Code> {
-        let bytes = self.input_prefix(colors.checked_mul(4).ok_or(Code::InvalidArgument)?)?;
+        self.input_palette_at(0, colors)
+    }
+
+    /// Reads a palette from `colors` RGBA colors of the byte input, starting at byte `start`.
+    fn input_palette_at(&self, start: usize, colors: u32) -> Result<Palette, Code> {
+        let end = start
+            .checked_add(palette_len(colors)?)
+            .ok_or(Code::InvalidArgument)?;
+        let bytes = self.input.get(start..end).ok_or(Code::InvalidArgument)?;
         let (colors, _) = bytes.as_chunks::<4>();
         Ok(Palette::new(
             colors
@@ -160,9 +170,7 @@ impl State {
         if right > source.pixels.width() || bottom > source.pixels.height() {
             return Err(Code::OutOfBounds);
         }
-        let len = (width as usize * height as usize)
-            .checked_mul(4)
-            .ok_or(Code::OutOfMemory)?;
+        let len = rgba_len(width, height).ok_or(Code::OutOfMemory)?;
         self.output.clear();
         self.output
             .try_reserve_exact(len)
@@ -240,9 +248,7 @@ impl State {
     /// is used up.
     fn take_rgba(&mut self, width: u32, height: u32) -> Result<RgbaBuffer, Code> {
         let mut bytes = std::mem::take(&mut self.input);
-        let len = (width as usize * height as usize)
-            .checked_mul(4)
-            .ok_or(Code::InvalidArgument)?;
+        let len = rgba_len(width, height).ok_or(Code::InvalidArgument)?;
         if bytes.len() < len {
             return Err(Code::InvalidArgument);
         }
@@ -297,7 +303,7 @@ impl State {
         let text = match format {
             0 => palette_file::write_hex(&palette),
             1 => {
-                let start = colors as usize * 4;
+                let start = palette_len(colors)?;
                 let end = start
                     .checked_add(name_len as usize)
                     .ok_or(Code::InvalidArgument)?;
@@ -391,11 +397,283 @@ impl State {
         let bytes = image.as_bytes();
         self.output.clear();
         self.output
-            .try_reserve_exact(8 + bytes.len())
+            .try_reserve_exact(bytes.len().saturating_add(8))
             .map_err(|_| Code::OutOfMemory)?;
         self.output.extend(image.width().to_le_bytes());
         self.output.extend(image.height().to_le_bytes());
         self.output.extend(bytes);
+        output_len(&self.output)
+    }
+
+    /// Draws a 1-pixel outline of palette index `index` around the shapes of `canvas`, every
+    /// pixel whose index is not `transparent`, into a new canvas with the same palette.
+    /// `side` is 0 for outside and 1 for inside, `connectivity` 0 for four and 1 for eight
+    /// neighbours. Both indices must be in the palette.
+    pub(crate) fn canvas_outline(
+        &mut self,
+        canvas: i32,
+        [index, transparent]: [u32; 2],
+        side: u32,
+        connectivity: u32,
+    ) -> Result<i32, Code> {
+        let side = match side {
+            0 => OutlineSide::Outside,
+            1 => OutlineSide::Inside,
+            _ => return Err(Code::InvalidArgument),
+        };
+        let connectivity = connectivity_from(connectivity)?;
+        let source = self.canvases.get(canvas)?;
+        let colors = source.palette.colors().len() as u32;
+        if index >= colors || transparent >= colors {
+            return Err(Code::IndexOutOfPalette);
+        }
+        // Both are below `colors`, which is at most 256.
+        let (index, transparent) = (index as u8, transparent as u8);
+        let pixels = outline(&source.pixels, index, transparent, side, connectivity)?;
+        let palette = source.palette.clone();
+        self.canvases.insert(Canvas { pixels, palette })
+    }
+
+    /// Replaces the palette of `canvas` with the first `colors` RGBA colors of the byte input.
+    /// With `remap_len` above 0, the `remap_len` bytes after the colors are a table of new
+    /// indices, and every pixel takes the entry at its old index. Either every new index is in
+    /// the new palette and the canvas changes, or nothing changes.
+    pub(crate) fn canvas_set_palette(
+        &mut self,
+        canvas: i32,
+        colors: u32,
+        remap_len: u32,
+    ) -> Result<i32, Code> {
+        let palette = self.input_palette(colors)?;
+        let start = palette_len(colors)?;
+        let end = start
+            .checked_add(remap_len as usize)
+            .ok_or(Code::InvalidArgument)?;
+        let remap = self.input.get(start..end).ok_or(Code::InvalidArgument)?;
+        let target = self.canvases.get_mut(canvas)?;
+        let len = palette.colors().len();
+        let pixels = if remap.is_empty() {
+            if target
+                .pixels
+                .pixels()
+                .iter()
+                .any(|&i| usize::from(i) >= len)
+            {
+                return Err(Code::IndexOutOfPalette);
+            }
+            None
+        } else {
+            let mut pixels = Vec::new();
+            pixels
+                .try_reserve_exact(target.pixels.pixels().len())
+                .map_err(|_| Code::OutOfMemory)?;
+            for &old in target.pixels.pixels() {
+                let new = *remap.get(usize::from(old)).ok_or(Code::InvalidArgument)?;
+                if usize::from(new) >= len {
+                    return Err(Code::IndexOutOfPalette);
+                }
+                pixels.push(new);
+            }
+            let (width, height) = (target.pixels.width(), target.pixels.height());
+            Some(IndexedBuffer::from_pixels(width, height, pixels)?)
+        };
+        if let Some(pixels) = pixels {
+            target.pixels = pixels;
+        }
+        target.palette = palette;
+        Ok(0)
+    }
+
+    /// Picks a palette of at most `colors` colors for the RGBA image of `width` x `height` in
+    /// the byte input. Puts the colors as RGBA bytes into the output and returns their length.
+    /// The input is used up.
+    pub(crate) fn generate_palette(
+        &mut self,
+        width: u32,
+        height: u32,
+        colors: u32,
+    ) -> Result<i32, Code> {
+        let image = self.take_rgba(width, height)?;
+        let palette = generate_palette(&image, colors as usize)?;
+        put_palette(&mut self.output, &palette)
+    }
+
+    /// Runs a lint rule on a canvas: 0 orphan pixels, 2 doubles or 3 unused colors. Puts x
+    /// and y of every pixel finding, or the index of every unused color, into the word output
+    /// and returns the number of words.
+    pub(crate) fn canvas_lint(&mut self, canvas: i32, rule: u32) -> Result<i32, Code> {
+        let source = self.canvases.get(canvas)?;
+        match rule_from(rule)? {
+            Rule::OrphanPixel => put_findings(
+                &mut self.word_output,
+                &octobit_lint::orphan_pixels(&source.pixels),
+            ),
+            Rule::DoublePixel => put_findings(
+                &mut self.word_output,
+                &octobit_lint::double_pixels(&source.pixels),
+            ),
+            Rule::UnusedColor => {
+                let findings = octobit_lint::unused_colors(&source.pixels, &source.palette);
+                put_words(
+                    &mut self.word_output,
+                    findings.iter().map(|f| u32::from(f.index)),
+                    findings.len(),
+                )
+            }
+            _ => Err(Code::InvalidArgument),
+        }
+    }
+
+    /// Fixes `count` findings of a lint rule on a canvas: 0 orphan pixels or 2 doubles. The
+    /// findings are x, y pairs in the word input, each inside the canvas. Puts x, y and index
+    /// of every change into the word output and returns the number of words.
+    pub(crate) fn canvas_fix(&mut self, canvas: i32, rule: u32, count: u32) -> Result<i32, Code> {
+        let source = self.canvases.get(canvas)?;
+        let rule = rule_from(rule)?;
+        let size = [source.pixels.width(), source.pixels.height()];
+        let fix = match rule {
+            Rule::OrphanPixel => octobit_lint::fix_orphan_pixels,
+            Rule::DoublePixel => octobit_lint::fix_double_pixels,
+            _ => return Err(Code::InvalidArgument),
+        };
+        let findings = pixel_findings(&self.words, count, rule, size)?;
+        put_changes(&mut self.word_output, &[], &fix(&source.pixels, &findings))
+    }
+
+    /// Runs a lint rule on the RGBA image of `width` x `height` at the start of the byte
+    /// input: 1 off-palette, with the `colors` RGBA colors after the image as the palette, or
+    /// 5 semi-transparent pixels, which ignores `colors`. Puts x and y of every finding into
+    /// the word output and returns the number of words. The input is used up.
+    pub(crate) fn rgba_lint(
+        &mut self,
+        [width, height]: [u32; 2],
+        colors: u32,
+        rule: u32,
+    ) -> Result<i32, Code> {
+        let rule = rule_from(rule)?;
+        let palette = self.rgba_rule_palette(rule, [width, height], colors)?;
+        let image = self.take_rgba(width, height)?;
+        let findings = match palette {
+            Some(palette) => octobit_lint::off_palette(&image, &palette),
+            None => octobit_lint::semi_transparent_pixels(&image),
+        };
+        put_findings(&mut self.word_output, &findings)
+    }
+
+    /// Fixes `count` findings of a lint rule on an RGBA image, with the image, the palette and
+    /// the rule as in [`Self::rgba_lint`] and the findings as x, y pairs in the word input,
+    /// each inside the image. Puts x, y, red, green, blue and alpha of every change into the
+    /// word output and returns the number of words. The input is used up.
+    pub(crate) fn rgba_fix(
+        &mut self,
+        [width, height]: [u32; 2],
+        colors: u32,
+        [rule, count]: [u32; 2],
+    ) -> Result<i32, Code> {
+        let rule = rule_from(rule)?;
+        let palette = self.rgba_rule_palette(rule, [width, height], colors)?;
+        let findings = pixel_findings(&self.words, count, rule, [width, height])?;
+        let image = self.take_rgba(width, height)?;
+        let changes = match palette {
+            Some(palette) => octobit_lint::fix_off_palette(&image, &palette, &findings),
+            None => octobit_lint::fix_semi_transparent_pixels(&image, &findings),
+        };
+        put_words(
+            &mut self.word_output,
+            changes.iter().flat_map(|c| {
+                let Rgba8 { r, g, b, a } = c.color;
+                [c.x, c.y, r.into(), g.into(), b.into(), a.into()]
+            }),
+            changes.len().saturating_mul(6),
+        )
+    }
+
+    /// The palette an RGBA rule needs: off-palette reads it from after the image in the byte
+    /// input, semi-transparent pixels need none. Other rules are an error.
+    fn rgba_rule_palette(
+        &self,
+        rule: Rule,
+        [width, height]: [u32; 2],
+        colors: u32,
+    ) -> Result<Option<Palette>, Code> {
+        match rule {
+            Rule::OffPalette => {
+                let start = rgba_len(width, height).ok_or(Code::InvalidArgument)?;
+                self.input_palette_at(start, colors).map(Some)
+            }
+            Rule::SemiTransparentPixel => Ok(None),
+            _ => Err(Code::InvalidArgument),
+        }
+    }
+
+    /// Finds near-duplicate pairs in the first `colors` RGBA colors of the byte input, closer
+    /// than `threshold` in OKLab. Puts the lower and higher index of every pair into the word
+    /// output and returns the number of words. `threshold` must be 0 or more.
+    pub(crate) fn near_duplicate_colors(
+        &mut self,
+        colors: u32,
+        threshold: f64,
+    ) -> Result<i32, Code> {
+        if threshold.is_nan() || threshold < 0.0 {
+            return Err(Code::InvalidArgument);
+        }
+        let palette = self.input_palette(colors)?;
+        let findings = octobit_lint::near_duplicate_colors(&palette, f32_threshold(threshold));
+        put_words(
+            &mut self.word_output,
+            findings
+                .iter()
+                .flat_map(|f| [f.index, f.other.unwrap_or(f.index)].map(u32::from)),
+            findings.len().saturating_mul(2),
+        )
+    }
+
+    /// Fixes `count` findings of a palette rule on the first `colors` RGBA colors of the byte
+    /// input: 3 unused colors, one index per finding in the word input, or 4 near duplicates,
+    /// two indices per finding in either order. Every index must be in the palette. Puts the
+    /// table of new indices, 256 bytes, then the new palette as RGBA bytes into the output and
+    /// returns the length.
+    pub(crate) fn palette_fix(&mut self, colors: u32, rule: u32, count: u32) -> Result<i32, Code> {
+        let rule = rule_from(rule)?;
+        let width = match rule {
+            Rule::UnusedColor => 1,
+            Rule::NearDuplicateColor => 2,
+            _ => return Err(Code::InvalidArgument),
+        };
+        let palette = self.input_palette(colors)?;
+        let len = (count as usize)
+            .checked_mul(width)
+            .ok_or(Code::InvalidArgument)?;
+        let words = self.words.get(..len).ok_or(Code::InvalidArgument)?;
+        let mut findings = Vec::new();
+        findings
+            .try_reserve_exact(count as usize)
+            .map_err(|_| Code::OutOfMemory)?;
+        let size = palette.colors().len();
+        for finding in words.chunks_exact(width) {
+            let mut indices = [0u8; 2];
+            for (slot, &word) in indices.iter_mut().zip(finding) {
+                *slot = u8::try_from(word)
+                    .ok()
+                    .filter(|&i| usize::from(i) < size)
+                    .ok_or(Code::IndexOutOfPalette)?;
+            }
+            let [a, b] = indices;
+            findings.push(PaletteFinding {
+                rule,
+                index: if width == 1 { a } else { a.min(b) },
+                other: (width == 2).then(|| a.max(b)),
+            });
+        }
+        let fix = match rule {
+            Rule::UnusedColor => octobit_lint::fix_unused_colors(&palette, &findings),
+            _ => octobit_lint::fix_near_duplicate_colors(&palette, &findings),
+        };
+        self.output.clear();
+        self.output.extend_from_slice(&fix.remap);
+        for c in fix.palette.colors() {
+            self.output.extend_from_slice(&[c.r, c.g, c.b, c.a]);
+        }
         output_len(&self.output)
     }
 }
@@ -411,6 +689,32 @@ impl Canvas {
 
     pub(crate) fn get(&self, x: u32, y: u32) -> Result<u8, Code> {
         self.pixels.get(x, y).ok_or(Code::OutOfBounds)
+    }
+}
+
+/// The length in bytes of an RGBA image of `width` x `height`, or `None` if it does not fit in
+/// `usize`, which on `wasm32` has 32 bits.
+fn rgba_len(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
+
+/// The length in bytes of `colors` RGBA colors.
+fn palette_len(colors: u32) -> Result<usize, Code> {
+    (colors as usize)
+        .checked_mul(4)
+        .ok_or(Code::InvalidArgument)
+}
+
+/// `threshold` as an `f32`. A positive threshold that is too small for `f32` becomes the
+/// smallest positive `f32` instead of 0, so exact duplicates still count as pairs.
+fn f32_threshold(threshold: f64) -> f32 {
+    let narrow = threshold as f32;
+    if threshold > 0.0 && narrow == 0.0 {
+        f32::from_bits(1)
+    } else {
+        narrow
     }
 }
 
@@ -464,6 +768,80 @@ fn put_changes(output: &mut Vec<u32>, head: &[u32], changes: &[PixelChange]) -> 
         output.extend_from_slice(&[change.x, change.y, u32::from(change.index)]);
     }
     output_len(output)
+}
+
+/// The lint rule with number `code`, in the order of [`Rule`]: 0 orphan pixel, 1 off-palette,
+/// 2 double pixel, 3 unused color, 4 near-duplicate color, 5 semi-transparent pixel.
+fn rule_from(code: u32) -> Result<Rule, Code> {
+    Ok(match code {
+        0 => Rule::OrphanPixel,
+        1 => Rule::OffPalette,
+        2 => Rule::DoublePixel,
+        3 => Rule::UnusedColor,
+        4 => Rule::NearDuplicateColor,
+        5 => Rule::SemiTransparentPixel,
+        _ => return Err(Code::InvalidArgument),
+    })
+}
+
+/// 0 for four neighbours, 1 for eight.
+fn connectivity_from(code: u32) -> Result<Connectivity, Code> {
+    match code {
+        0 => Ok(Connectivity::Four),
+        1 => Ok(Connectivity::Eight),
+        _ => Err(Code::InvalidArgument),
+    }
+}
+
+/// Reads `count` findings of `rule` from `words`, x and y each. Every finding must lie inside
+/// an image of `width` x `height`.
+fn pixel_findings(
+    words: &[u32],
+    count: u32,
+    rule: Rule,
+    [width, height]: [u32; 2],
+) -> Result<Vec<Finding>, Code> {
+    let len = (count as usize)
+        .checked_mul(2)
+        .ok_or(Code::InvalidArgument)?;
+    let (pairs, _) = words
+        .get(..len)
+        .ok_or(Code::InvalidArgument)?
+        .as_chunks::<2>();
+    let mut findings = Vec::new();
+    findings
+        .try_reserve_exact(pairs.len())
+        .map_err(|_| Code::OutOfMemory)?;
+    for &[x, y] in pairs {
+        if x >= width || y >= height {
+            return Err(Code::OutOfBounds);
+        }
+        findings.push(Finding { rule, x, y });
+    }
+    Ok(findings)
+}
+
+/// Replaces `output` with the `len` words of `words` and returns the number of words.
+fn put_words(
+    output: &mut Vec<u32>,
+    words: impl IntoIterator<Item = u32>,
+    len: usize,
+) -> Result<i32, Code> {
+    output.clear();
+    output
+        .try_reserve_exact(len)
+        .map_err(|_| Code::OutOfMemory)?;
+    output.extend(words);
+    output_len(output)
+}
+
+/// Replaces `output` with x and y of every finding and returns the number of words.
+fn put_findings(output: &mut Vec<u32>, findings: &[Finding]) -> Result<i32, Code> {
+    put_words(
+        output,
+        findings.iter().flat_map(|f| [f.x, f.y]),
+        findings.len().saturating_mul(2),
+    )
 }
 
 /// A template placed at (`x`, `y`). `skip` is a palette index that does not count, or 256 for
@@ -772,5 +1150,375 @@ mod tests {
         assert_eq!(state.word_output, [4, 2, 3, 1, 2, 1, 1, 0, 0, 0]);
         assert_eq!(state.line([5, 5, 5, 5]), Ok(2));
         assert_eq!(state.line([0, 0, u32::MAX, 0]), Err(Code::OutOfMemory));
+    }
+
+    fn set_words(state: &mut State, words: &[u32]) {
+        state.words(words.len() as u32).unwrap();
+        state.words.copy_from_slice(words);
+    }
+
+    const RED: [u8; 4] = [255, 0, 77, 255];
+
+    fn state_with_colors(width: u32, height: u32, colors: &[[u8; 4]]) -> (State, i32) {
+        let mut state = State::new();
+        set_input(&mut state, &colors.concat());
+        let canvas = state
+            .canvas_new(width, height, colors.len() as u32)
+            .unwrap();
+        (state, canvas)
+    }
+
+    fn pixels(state: &State, canvas: i32) -> Vec<u8> {
+        state.canvas(canvas).unwrap().pixels.pixels().to_vec()
+    }
+
+    #[test]
+    fn outline_makes_a_new_canvas() {
+        let (mut state, canvas) = state_with_colors(3, 3, &[BLACK, WHITE, RED]);
+        apply(&mut state, canvas, &[1, 1, 1]).unwrap();
+
+        let outside = state.canvas_outline(canvas, [2, 0], 0, 0).unwrap();
+        assert_eq!(pixels(&state, outside), [0, 2, 0, 2, 1, 2, 0, 2, 0]);
+        let eight = state.canvas_outline(canvas, [2, 0], 0, 1).unwrap();
+        assert_eq!(pixels(&state, eight), [2, 2, 2, 2, 1, 2, 2, 2, 2]);
+        let inside = state.canvas_outline(canvas, [2, 0], 1, 0).unwrap();
+        assert_eq!(pixels(&state, inside), [0, 0, 0, 0, 2, 0, 0, 0, 0]);
+        // The source stays as it was.
+        assert_eq!(pixels(&state, canvas), [0, 0, 0, 0, 1, 0, 0, 0, 0]);
+
+        assert_eq!(
+            state.canvas_outline(canvas, [3, 0], 0, 0),
+            Err(Code::IndexOutOfPalette)
+        );
+        assert_eq!(
+            state.canvas_outline(canvas, [2, 256], 0, 0),
+            Err(Code::IndexOutOfPalette)
+        );
+        assert_eq!(
+            state.canvas_outline(canvas, [2, 0], 2, 0),
+            Err(Code::InvalidArgument)
+        );
+        assert_eq!(
+            state.canvas_outline(canvas, [2, 0], 0, 2),
+            Err(Code::InvalidArgument)
+        );
+        assert_eq!(
+            state.canvas_outline(-1, [2, 0], 0, 0),
+            Err(Code::InvalidHandle)
+        );
+    }
+
+    #[test]
+    fn set_palette_remaps_all_or_nothing() {
+        let (mut state, canvas) = state_with_colors(3, 1, &[BLACK, WHITE, RED]);
+        apply(&mut state, canvas, &[1, 0, 1, 2, 0, 2]).unwrap();
+
+        // Two colors and a table that moves 2 to 1: index 1 is out of the palette.
+        set_input(&mut state, &[[BLACK, RED].concat(), vec![0, 9, 1]].concat());
+        assert_eq!(
+            state.canvas_set_palette(canvas, 2, 3),
+            Err(Code::IndexOutOfPalette)
+        );
+        // A table shorter than the old palette.
+        set_input(&mut state, &[[BLACK, RED].concat(), vec![0, 0]].concat());
+        assert_eq!(
+            state.canvas_set_palette(canvas, 2, 2),
+            Err(Code::InvalidArgument)
+        );
+        // Without a table, index 2 is outside two colors.
+        set_input(&mut state, &[BLACK, RED].concat());
+        assert_eq!(
+            state.canvas_set_palette(canvas, 2, 0),
+            Err(Code::IndexOutOfPalette)
+        );
+        assert_eq!(pixels(&state, canvas), [0, 1, 2]);
+        assert_eq!(state.canvas_palette(canvas), Ok(12));
+
+        set_input(&mut state, &[[BLACK, RED].concat(), vec![0, 0, 1]].concat());
+        assert_eq!(state.canvas_set_palette(canvas, 2, 3), Ok(0));
+        assert_eq!(pixels(&state, canvas), [0, 0, 1]);
+        assert_eq!(state.canvas_palette(canvas), Ok(8));
+        assert_eq!(state.output, [BLACK, RED].concat());
+
+        // Without a table the indices stay.
+        set_input(&mut state, &[WHITE, BLACK].concat());
+        assert_eq!(state.canvas_set_palette(canvas, 2, 0), Ok(0));
+        assert_eq!(pixels(&state, canvas), [0, 0, 1]);
+        set_input(&mut state, &[WHITE, BLACK].concat());
+        assert_eq!(
+            state.canvas_set_palette(canvas, 2, 1),
+            Err(Code::InvalidArgument)
+        );
+        assert_eq!(
+            state.canvas_set_palette(canvas, 0, 0),
+            Err(Code::InvalidPalette)
+        );
+    }
+
+    #[test]
+    fn generate_palette_matches_the_engine() {
+        let mut state = State::new();
+        let image = [RED, RED, WHITE, [9, 9, 9, 0]].concat();
+        set_input(&mut state, &image);
+        assert_eq!(state.generate_palette(2, 2, 8), Ok(12));
+        assert_eq!(state.output, [[0, 0, 0, 0], RED, WHITE].concat());
+
+        let expected =
+            generate_palette(&RgbaBuffer::from_bytes(2, 2, image.clone()).unwrap(), 2).unwrap();
+        set_input(&mut state, &image);
+        assert_eq!(state.generate_palette(2, 2, 2), Ok(8));
+        let mut colors = Vec::new();
+        put_palette(&mut colors, &expected).unwrap();
+        assert_eq!(state.output, colors);
+
+        for colors in [0, 257] {
+            set_input(&mut state, &image);
+            assert_eq!(
+                state.generate_palette(2, 2, colors),
+                Err(Code::InvalidArgument)
+            );
+        }
+        set_input(&mut state, &image);
+        assert_eq!(state.generate_palette(3, 2, 4), Err(Code::InvalidArgument));
+    }
+
+    #[test]
+    fn canvas_rules_and_fixes() {
+        let (mut state, canvas) = state_with_colors(4, 3, &[BLACK, WHITE, RED]);
+        apply(&mut state, canvas, &[1, 1, 1, 3, 2, 1]).unwrap();
+
+        assert_eq!(state.canvas_lint(canvas, 0), Ok(4));
+        assert_eq!(state.word_output, [1, 1, 3, 2]);
+        assert_eq!(state.canvas_lint(canvas, 2), Ok(0));
+        assert_eq!(state.canvas_lint(canvas, 3), Ok(1));
+        assert_eq!(state.word_output, [2]);
+        for rule in [1, 4, 5, 6] {
+            assert_eq!(state.canvas_lint(canvas, rule), Err(Code::InvalidArgument));
+        }
+
+        // (0, 0) is not an orphan, so only (3, 2) changes.
+        set_words(&mut state, &[0, 0, 3, 2]);
+        assert_eq!(state.canvas_fix(canvas, 0, 2), Ok(3));
+        assert_eq!(state.word_output, [3, 2, 0]);
+        set_words(&mut state, &[3, 2]);
+        assert_eq!(state.canvas_fix(canvas, 2, 1), Ok(0));
+        assert_eq!(state.canvas_fix(canvas, 0, 0), Ok(0));
+
+        set_words(&mut state, &[4, 0]);
+        assert_eq!(state.canvas_fix(canvas, 0, 1), Err(Code::OutOfBounds));
+        assert_eq!(state.canvas_fix(canvas, 0, 2), Err(Code::InvalidArgument));
+        assert_eq!(
+            state.canvas_fix(canvas, 0, u32::MAX),
+            Err(Code::InvalidArgument)
+        );
+        assert_eq!(state.canvas_fix(canvas, 3, 0), Err(Code::InvalidArgument));
+        assert_eq!(state.canvas_fix(-1, 0, 0), Err(Code::InvalidHandle));
+    }
+
+    #[test]
+    fn rgba_rules_and_fixes() {
+        let mut state = State::new();
+        let image = [BLACK, [255, 255, 255, 200], [1, 2, 3, 60], RED].concat();
+        let rgba_input = |state: &mut State, colors: &[[u8; 4]]| {
+            set_input(state, &[image.clone(), colors.concat()].concat());
+        };
+
+        rgba_input(&mut state, &[]);
+        assert_eq!(state.rgba_lint([2, 2], 0, 5), Ok(4));
+        assert_eq!(state.word_output, [1, 0, 0, 1]);
+        rgba_input(&mut state, &[BLACK, WHITE]);
+        assert_eq!(state.rgba_lint([2, 2], 2, 1), Ok(6));
+        assert_eq!(state.word_output, [1, 0, 0, 1, 1, 1]);
+
+        set_words(&mut state, &[1, 0, 0, 1, 0, 0]);
+        rgba_input(&mut state, &[]);
+        assert_eq!(state.rgba_fix([2, 2], 0, [5, 3]), Ok(12));
+        assert_eq!(
+            state.word_output,
+            [1, 0, 255, 255, 255, 255, 0, 1, 1, 2, 3, 0]
+        );
+        set_words(&mut state, &[1, 1]);
+        rgba_input(&mut state, &[BLACK, WHITE]);
+        assert_eq!(state.rgba_fix([2, 2], 2, [1, 1]), Ok(6));
+        assert_eq!(state.word_output, [1, 1, 255, 255, 255, 255]);
+
+        set_words(&mut state, &[2, 0]);
+        rgba_input(&mut state, &[]);
+        assert_eq!(state.rgba_fix([2, 2], 0, [5, 1]), Err(Code::OutOfBounds));
+        for rule in [0, 2, 3, 4, 6] {
+            rgba_input(&mut state, &[BLACK]);
+            assert_eq!(state.rgba_lint([2, 2], 1, rule), Err(Code::InvalidArgument));
+        }
+        rgba_input(&mut state, &[]);
+        assert_eq!(state.rgba_lint([2, 2], 0, 1), Err(Code::InvalidPalette));
+        rgba_input(&mut state, &[BLACK]);
+        assert_eq!(state.rgba_lint([2, 2], 2, 1), Err(Code::InvalidArgument));
+        rgba_input(&mut state, &[]);
+        assert_eq!(state.rgba_lint([3, 2], 0, 5), Err(Code::InvalidArgument));
+        assert_eq!(
+            state.rgba_lint([u32::MAX, u32::MAX], 1, 1),
+            Err(Code::InvalidArgument)
+        );
+    }
+
+    /// Sizes whose byte length overflows `usize` on `wasm32` are errors, not panics.
+    #[test]
+    fn huge_images_are_rejected() {
+        let mut state = State::new();
+        for [width, height] in [[65536, 65536], [u32::MAX, u32::MAX], [u32::MAX, 1]] {
+            for rule in [1, 5] {
+                set_input(&mut state, &[BLACK, WHITE].concat());
+                assert_eq!(
+                    state.rgba_lint([width, height], 0, rule),
+                    Err(Code::InvalidArgument)
+                );
+                set_words(&mut state, &[0, 0]);
+                set_input(&mut state, &[BLACK, WHITE].concat());
+                assert_eq!(
+                    state.rgba_fix([width, height], 0, [rule, 1]),
+                    Err(Code::InvalidArgument)
+                );
+            }
+            set_input(&mut state, &[BLACK, WHITE].concat());
+            assert_eq!(
+                state.generate_palette(width, height, 4),
+                Err(Code::InvalidArgument)
+            );
+            set_input(&mut state, &[BLACK, WHITE].concat());
+            assert_eq!(
+                state.mask_from_alpha(width, height),
+                Err(Code::InvalidArgument)
+            );
+            let (mut state, canvas) = state_with_canvas(1, 1);
+            set_input(&mut state, &[BLACK, WHITE].concat());
+            assert_eq!(
+                state.canvas_template(canvas, [width, height], [1, 1], 0),
+                Err(Code::InvalidArgument)
+            );
+            assert_eq!(
+                state.canvas_set_palette(canvas, width, height),
+                Err(Code::InvalidArgument)
+            );
+            assert_eq!(
+                state.palette_write(1, width, height),
+                Err(Code::InvalidArgument)
+            );
+        }
+    }
+
+    #[test]
+    fn palette_rules_and_fixes() {
+        let mut state = State::new();
+        let near_red = [254, 0, 77, 255];
+        let colors = [BLACK, RED, WHITE, near_red].concat();
+
+        set_input(&mut state, &colors);
+        assert_eq!(state.near_duplicate_colors(4, 0.02), Ok(2));
+        assert_eq!(state.word_output, [1, 3]);
+        set_input(&mut state, &colors);
+        assert_eq!(state.near_duplicate_colors(4, 0.0), Ok(0));
+        // Exact duplicates stay pairs below the smallest positive f32.
+        set_input(&mut state, &[BLACK, BLACK, WHITE].concat());
+        for threshold in [1e-50, f64::from(f32::from_bits(1)) / 2.0, f64::MIN_POSITIVE] {
+            assert_eq!(state.near_duplicate_colors(3, threshold), Ok(2));
+            assert_eq!(state.word_output, [0, 1]);
+        }
+        assert_eq!(state.near_duplicate_colors(3, 0.0), Ok(0));
+        for threshold in [f64::NAN, -0.5, -1e-50] {
+            assert_eq!(
+                state.near_duplicate_colors(4, threshold),
+                Err(Code::InvalidArgument)
+            );
+        }
+
+        // A pair in either order merges into the lower index.
+        set_words(&mut state, &[3, 1]);
+        set_input(&mut state, &colors);
+        assert_eq!(state.palette_fix(4, 4, 1), Ok(256 + 12));
+        // 3 merges into 1, and every later index moves down by one.
+        let remap: Vec<u8> = (0..=255u8)
+            .map(|old| match old {
+                0..3 => old,
+                3 => 1,
+                _ => old - 1,
+            })
+            .collect();
+        assert_eq!(state.output[..256], remap);
+        assert_eq!(state.output[256..], [BLACK, RED, WHITE].concat());
+
+        set_words(&mut state, &[0, 2]);
+        set_input(&mut state, &colors);
+        assert_eq!(state.palette_fix(4, 3, 2), Ok(256 + 8));
+        assert_eq!(state.output[256..], [RED, near_red].concat());
+        // Removed colors map to the nearest one left.
+        assert_eq!(state.output[..4], [1, 0, 0, 1]);
+
+        set_words(&mut state, &[4]);
+        set_input(&mut state, &colors);
+        assert_eq!(state.palette_fix(4, 3, 1), Err(Code::IndexOutOfPalette));
+        set_words(&mut state, &[1, 256]);
+        assert_eq!(state.palette_fix(4, 4, 1), Err(Code::IndexOutOfPalette));
+        assert_eq!(state.palette_fix(4, 4, 2), Err(Code::InvalidArgument));
+        assert_eq!(state.palette_fix(4, 0, 0), Err(Code::InvalidArgument));
+        assert_eq!(state.palette_fix(0, 3, 0), Err(Code::InvalidPalette));
+    }
+
+    fn any_canvas() -> impl proptest::strategy::Strategy<Value = (u32, u32, Vec<u32>)> {
+        use proptest::prelude::*;
+        (1u32..10, 1u32..10).prop_flat_map(|(width, height)| {
+            let len = (width * height) as usize;
+            (
+                Just(width),
+                Just(height),
+                proptest::collection::vec(0u32..4, len),
+            )
+        })
+    }
+
+    proptest::proptest! {
+        /// Every fix of a canvas rule and every palette fix leaves the canvas valid: the
+        /// changes apply and the remapped pixels fit the new palette.
+        #[test]
+        fn fixes_always_apply((width, height, indices) in any_canvas()) {
+            let (mut state, canvas) = state_with_colors(width, height, &[BLACK, WHITE, RED, RED]);
+            let changes: Vec<u32> = (0..width * height)
+                .zip(&indices)
+                .flat_map(|(i, &index)| [i % width, i / width, index])
+                .collect();
+            apply(&mut state, canvas, &changes).unwrap();
+
+            for rule in [0, 2] {
+                let words = state.canvas_lint(canvas, rule).unwrap() as u32;
+                let findings = state.word_output.clone();
+                set_words(&mut state, &findings);
+                let len = state.canvas_fix(canvas, rule, words / 2).unwrap();
+                let fixes = state.word_output.clone();
+                proptest::prop_assert_eq!(len as usize, fixes.len());
+                proptest::prop_assert!(apply(&mut state, canvas, &fixes).is_ok());
+            }
+
+            let colors = [BLACK, WHITE, RED, RED].concat();
+            set_input(&mut state, &colors);
+            let pairs = state.near_duplicate_colors(4, 0.02).unwrap() as u32;
+            let findings = state.word_output.clone();
+            set_words(&mut state, &findings);
+            set_input(&mut state, &colors);
+            let len = state.palette_fix(4, 4, pairs / 2).unwrap() as usize;
+            let output = state.output[..len].to_vec();
+            set_input(&mut state, &[&output[256..], &output[..256]].concat());
+            proptest::prop_assert_eq!(state.canvas_set_palette(canvas, (len as u32 - 256) / 4, 256), Ok(0));
+
+            state.canvas_lint(canvas, 3).unwrap();
+            let unused = state.word_output.clone();
+            set_words(&mut state, &unused);
+            state.canvas_palette(canvas).unwrap();
+            let palette = state.output.clone();
+            set_input(&mut state, &palette);
+            let len = state.palette_fix(palette.len() as u32 / 4, 3, unused.len() as u32).unwrap() as usize;
+            let output = state.output[..len].to_vec();
+            set_input(&mut state, &[&output[256..], &output[..256]].concat());
+            proptest::prop_assert_eq!(state.canvas_set_palette(canvas, (len as u32 - 256) / 4, 256), Ok(0));
+            proptest::prop_assert_eq!(state.canvas_lint(canvas, 3), Ok(0));
+        }
     }
 }

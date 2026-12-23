@@ -1,5 +1,5 @@
 """Deterministic pixel art engine: palettes, indexed canvases, replay of pixel changes,
-regions, lint rules, masks, templates and palette files."""
+regions, lint rules and fixes, masks, templates and palette files."""
 
 from collections.abc import Iterator, Sequence
 from typing import Literal
@@ -101,6 +101,24 @@ class Canvas:
     def scale2x(self) -> Canvas:
         """Returns a new canvas twice as wide and high, with the same palette, scaled with
         Scale2x: diagonal steps are rounded off and no new index appears."""
+    def outline(
+        self,
+        index: int,
+        transparent: int,
+        side: Literal["outside", "inside"] = "outside",
+        connectivity: Literal["four", "eight"] = "four",
+    ) -> Canvas:
+        """Returns a new canvas with a 1-pixel outline of palette index index around the
+        shapes: every pixel whose index is not transparent. "outside" turns transparent
+        pixels next to a shape into the outline, "inside" the shape's own edge pixels. "four"
+        connects edge neighbours, "eight" also corner neighbours. The image border is not an
+        edge. Both indices must be in the palette."""
+    def set_palette(self, palette: Palette, remap: ArrayLike | None = None) -> None:
+        """Replaces the palette. With remap, a 1D integer array of new indices by old index,
+        every pixel first takes remap[index], as after fix_unused_colors or
+        fix_near_duplicate_colors. remap must hold values from 0 to 255 and cover every
+        index the canvas uses. Either every pixel ends up inside the new palette and the
+        canvas changes, or the call raises OctoError and nothing changes."""
     def copy(self) -> Canvas:
         """Returns an independent copy of the canvas."""
     def to_png(self) -> bytes:
@@ -124,6 +142,13 @@ def replay(canvas: Canvas, changes: ArrayLike, every: int) -> Replay:
 
 def decode_png(data: bytes) -> NDArray[np.uint8]:
     """Decodes a PNG of any color type into a uint8 RGBA array of shape (h, w, 4)."""
+
+def generate_palette(image: NDArray[np.uint8], colors: int) -> Palette:
+    """Picks a palette of at most colors colors, 1 to 256, for an RGBA image of shape
+    (h, w, 4), with k-means in OKLab and no randomness. Colors are opaque and sorted by
+    lightness; if the image has pixels with alpha below 128, transparent black comes first and
+    takes one of the slots. An image with few colors gets exactly those. Counting the colors
+    needs up to 8 bytes of scratch memory per pixel."""
 
 class Template:
     """An image of palette indices placed on a canvas at (x, y), to compare canvases with.
@@ -158,6 +183,22 @@ ORPHAN_PIXEL: Literal["orphan-pixel"]
 OFF_PALETTE: Literal["off-palette"]
 """Stable id of the off-palette rule."""
 
+DOUBLE_PIXEL: Literal["double-pixel"]
+"""Stable id of the double pixel rule."""
+
+UNUSED_COLOR: Literal["unused-color"]
+"""Stable id of the unused color rule."""
+
+NEAR_DUPLICATE_COLOR: Literal["near-duplicate-color"]
+"""Stable id of the near-duplicate color rule."""
+
+SEMI_TRANSPARENT_PIXEL: Literal["semi-transparent-pixel"]
+"""Stable id of the semi-transparent pixel rule."""
+
+NEAR_DUPLICATE_DISTANCE: float
+"""The default threshold of near_duplicate_colors: an OKLab distance of 0.02, about the
+smallest difference people see between two colors side by side."""
+
 def orphan_pixels(canvas: Canvas) -> NDArray[np.uint32]:
     """Returns the (x, y) rows, in row order, of pixels with no neighbour of their own
     palette index among the up to 8 pixels around them."""
@@ -166,6 +207,65 @@ def off_palette(image: NDArray[np.uint8], palette: Palette) -> NDArray[np.uint32
     """Returns the (x, y) rows, in row order, of pixels of an RGBA image of shape (h, w, 4)
     whose exact color is not in palette. A fully transparent pixel is on the palette when
     the palette has any fully transparent color."""
+
+def double_pixels(canvas: Canvas) -> NDArray[np.uint32]:
+    """Returns the (x, y) rows, in row order, of doubles: the corner pixel of an L in a
+    1-pixel line, which makes the line look 2 pixels thick."""
+
+def semi_transparent_pixels(image: NDArray[np.uint8]) -> NDArray[np.uint32]:
+    """Returns the (x, y) rows, in row order, of pixels of an RGBA image of shape (h, w, 4)
+    with alpha between 1 and 254."""
+
+def unused_colors(canvas: Canvas) -> NDArray[np.uint32]:
+    """Returns the palette indices that no pixel of canvas uses, in order."""
+
+def near_duplicate_colors(
+    palette: Palette, threshold: float = NEAR_DUPLICATE_DISTANCE
+) -> NDArray[np.uint32]:
+    """Returns (index, other) rows, the lower index first and sorted, for pairs of palette
+    colors with the same alpha and an OKLab distance below threshold. Two fully transparent
+    colors and exact duplicates are always pairs when threshold is above 0, however small.
+    Raises OctoError for a threshold below 0 or NaN."""
+
+def fix_orphan_pixels(canvas: Canvas, findings: ArrayLike) -> NDArray[np.uint32]:
+    """Returns the (x, y, index) rows, in row order, that fix the (x, y) findings of
+    orphan_pixels: each orphan takes the most common index among its neighbours. Findings
+    must lie inside the canvas; pixels that are not orphans are skipped."""
+
+def fix_double_pixels(canvas: Canvas, findings: ArrayLike) -> NDArray[np.uint32]:
+    """Returns the (x, y, index) rows, in row order, that fix the (x, y) findings of
+    double_pixels: each double takes the most common other index among its neighbours.
+    Findings must lie inside the canvas; pixels that are not doubles are skipped."""
+
+def fix_off_palette(
+    image: NDArray[np.uint8], palette: Palette, findings: ArrayLike
+) -> NDArray[np.uint32]:
+    """Returns the (x, y, r, g, b, a) rows, in row order, that fix the (x, y) findings of
+    off_palette: each pixel takes the nearest palette color in OKLab. Findings must lie
+    inside the image; pixels on the palette are skipped.
+    image[rows[:, 1], rows[:, 0]] = rows[:, 2:] applies them."""
+
+def fix_semi_transparent_pixels(
+    image: NDArray[np.uint8], findings: ArrayLike
+) -> NDArray[np.uint32]:
+    """Returns the (x, y, r, g, b, a) rows, in row order, that fix the (x, y) findings of
+    semi_transparent_pixels: alpha 128 and above becomes 255, below 128 becomes 0. Findings
+    must lie inside the image; other pixels are skipped."""
+
+def fix_unused_colors(
+    palette: Palette, findings: ArrayLike
+) -> tuple[Palette, NDArray[np.uint8]]:
+    """Returns (palette, remap): the palette without the unused colors in findings, palette
+    indices as unused_colors returns them, and 256 new indices, one per old index, so
+    remap[canvas.pixels()] gives the new pixels. Later colors move down; a removed color maps
+    to the nearest remaining one; if every color is listed, color 0 stays."""
+
+def fix_near_duplicate_colors(
+    palette: Palette, findings: ArrayLike
+) -> tuple[Palette, NDArray[np.uint8]]:
+    """Returns (palette, remap) as fix_unused_colors does, after merging every (index, other)
+    pair in findings, in either order, into its lower index. Pairs that share a color merge
+    into the lowest index among them."""
 
 def mask(
     width: int, height: int, shape: Literal["full", "square", "circle", "triangle"]

@@ -15,3 +15,11 @@ octobit-core.workspace = true
 [dev-dependencies]
 octobit-golden = { path = "../octobit-golden" }
 proptest.workspace = true
+
+# Benchmarks run on native targets only.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "lint"
+harness = false

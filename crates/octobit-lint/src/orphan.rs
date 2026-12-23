@@ -1,6 +1,6 @@
 use octobit_core::{IndexedBuffer, PixelChange};
 
-use crate::neighbours::{NEIGHBOURS, confirmed, most_common};
+use crate::neighbours::{Grid, NEIGHBOURS, confirmed_with, most_common};
 use crate::{Finding, Rule};
 
 /// Finds orphan pixels: pixels with no neighbour of their own color.
@@ -52,6 +52,22 @@ pub fn orphan_pixels(image: &IndexedBuffer) -> Vec<Finding> {
     findings
 }
 
+/// Returns `true` if the pixel at `(x, y)` is an orphan, as [`orphan_pixels`] decides.
+fn is_orphan(grid: &Grid<'_>, x: i64, y: i64) -> bool {
+    let Some(value) = grid.get(x, y) else {
+        return false;
+    };
+    let mut lonely = false;
+    for (dx, dy) in NEIGHBOURS {
+        match grid.get(x + dx, y + dy) {
+            Some(v) if v == value => return false,
+            Some(_) => lonely = true,
+            None => {}
+        }
+    }
+    lonely
+}
+
 /// Returns the changes that fix the given orphan findings: each orphan takes the most common
 /// index among its neighbours, the lower index on a tie.
 ///
@@ -64,7 +80,9 @@ pub fn orphan_pixels(image: &IndexedBuffer) -> Vec<Finding> {
 /// Findings of other rules and pixels that are not orphans in `image` are skipped. Returns the
 /// changes in row-major order, only for pixels whose index changes.
 pub fn fix_orphan_pixels(image: &IndexedBuffer, findings: &[Finding]) -> Vec<PixelChange> {
-    let targets = confirmed(findings, &orphan_pixels(image), Rule::OrphanPixel);
+    let grid = Grid::new(image);
+    let orphan = |x, y| is_orphan(&grid, i64::from(x), i64::from(y));
+    let targets = confirmed_with(findings, Rule::OrphanPixel, orphan, || orphan_pixels(image));
     let (width, height) = (i64::from(image.width()), i64::from(image.height()));
     let offset = |x: i64, y: i64| {
         (x >= 0 && y >= 0 && x < width && y < height).then(|| (y * width + x) as usize)
@@ -269,6 +287,34 @@ mod tests {
             let findings = orphan_pixels(&image);
             prop_assert_eq!(positions(&findings), naive(&image));
             prop_assert!(findings.iter().all(|f| f.rule == Rule::OrphanPixel));
+        }
+
+        #[test]
+        fn is_orphan_matches_the_scan(image in any_image()) {
+            let grid = Grid::new(&image);
+            let mut expected = Vec::new();
+            for y in -1..=i64::from(image.height()) {
+                for x in -1..=i64::from(image.width()) {
+                    if is_orphan(&grid, x, y) {
+                        expected.push((x as u32, y as u32));
+                    }
+                }
+            }
+            prop_assert_eq!(positions(&orphan_pixels(&image)), expected);
+        }
+
+        /// Findings out of order or repeated give the same changes as in row-major order.
+        #[test]
+        fn fix_ignores_the_order_of_findings(image in any_image(), extra in (0u32..13, 0u32..13)) {
+            let mut findings = orphan_pixels(&image);
+            let expected = fix_orphan_pixels(&image, &findings);
+            let extra = Finding { rule: Rule::OrphanPixel, x: extra.0, y: extra.1 };
+            if !findings.contains(&extra) {
+                findings.push(extra);
+            }
+            findings.extend(findings.clone());
+            findings.reverse();
+            prop_assert_eq!(fix_orphan_pixels(&image, &findings), expected);
         }
 
         #[test]
