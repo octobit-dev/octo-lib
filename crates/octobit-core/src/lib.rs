@@ -20,7 +20,9 @@
 //! writes indexed PNG for a canvas and its palette, and RGBA PNG for everything else. The
 //! `gif` module, also on by default, writes animated GIF, for example a canvas timelapse.
 //! The `palette_file` module reads and writes palette files: Lospec `.hex`, GIMP `.gpl`
-//! and JASC `.pal`.
+//! and JASC `.pal`. The `sheet` module puts frames into one sprite sheet image and, with the
+//! `json` feature, also on by default, writes the JSON data that Aseprite writes for it. The
+//! `animation` module holds tags, the named frame ranges of an animation.
 //!
 //! A [`Document`] is what an editor works on: a canvas with frames and a tree of pixel layers
 //! and groups. It composites any rectangle of a frame and keeps undo history. The `octo`
@@ -51,6 +53,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod animation;
 mod color;
 mod composite;
 mod document;
@@ -70,6 +73,7 @@ pub mod png;
 mod rect;
 mod regions;
 mod rgba;
+pub mod sheet;
 mod srgb;
 mod template;
 mod trig;

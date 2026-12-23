@@ -7,6 +7,9 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 ### Added
 
 - `octobit-core`: `Oklch` color conversions, `Oklch::is_in_srgb_gamut` and `Oklch::map_to_srgb_gamut`, with the same bits on every target.
+- `octobit-core`: `sheet::pack_rgba` and `sheet::pack_indexed` build sprite sheets as strips, rows, columns or packed, with trimming, merged duplicates, a maximum width and power-of-two sizes.
+- `octobit-core`: `sheet::Meta::to_json` writes Aseprite's sprite sheet JSON, hash or array, behind the `json` feature, which is on by default.
+- `octobit-core`: `animation::Tag` and `Direction` for named frame ranges with repeat and color.
 
 ## [0.4.0] - 2026-12-23
 
