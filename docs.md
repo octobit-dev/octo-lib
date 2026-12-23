@@ -290,6 +290,8 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | History is a SHA-256 chain; sessions can be signed with Ed25519, opt-in, keys passed in by the program | CRC-32 catches damage, not swaps; a shared key links files, so signing stays opt-in |
 | 2026-12-23 | Extension `.octo` for both versions, MIME type `application/vnd.octobit.octo`; IANA registration after M3 | the signature bytes tell versions apart; registering puts the name in a public registry |
 | 2026-12-23 | `.octo` 2.0 has 11 blend modes, at most 256 colors, one mask per layer and no ZIP variant | each mode has an integer formula; indices are `u8`; clipped layers animate masks |
+| 2026-12-23 | `generate_palette` runs k-means in OKLab on a color histogram, seeded with the most common color, then the farthest by pixel count; if the image has transparent pixels, index 0 is transparent and counts toward n | no randomness, so one image always gives one palette; `map_to_palette` picks up the transparent color without options |
+| 2026-12-23 | `outline` ignores pixels outside the image: they are neither transparent nor part of a shape | a sprite cut by the canvas edge gets no outline along that edge |
 
 ## Links
 

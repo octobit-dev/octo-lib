@@ -9,7 +9,7 @@ Status: early development, milestone M0. The design document, roadmap and decisi
 | Crate | What it holds |
 | --- | --- |
 | `octobit-core` | document, pixel buffers, palettes, color, history, files |
-| `octobit-pixel` | image to pixel art: downscaling, palette mapping, dithering, upscaling for print |
+| `octobit-pixel` | image to pixel art: downscaling, palette generation and mapping, dithering, outline, upscaling for print |
 | `octobit-lint` | lint rules for pixel art: orphan pixels, off-palette colors |
 | `octobit-wasm` | WebAssembly bindings, built into the npm package `@octobit-dev/lib`; not published as a crate |
 | `octobit-py` | Python bindings, built into the PyPI package `octobit`; not published as a crate |
@@ -26,7 +26,7 @@ cargo add octobit-core
 
 It holds colors with sRGB, linear RGB and OKLab conversions, palettes, indexed and RGBA pixel buffers, snapshots and diffs, layered documents with undo, PNG read and write, animated GIF write, and OctoBit Studio's `.octo` files. API docs are on [docs.rs](https://docs.rs/octobit-core).
 
-`octobit-pixel` turns a photo or any image into pixel art in a given palette: downscaling, palette mapping in OKLab, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels and off-palette colors. Both join crates.io with the next release.
+`octobit-pixel` turns a photo or any image into pixel art in a given or generated palette: downscaling, palette mapping in OKLab, outlines, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels and off-palette colors. Both join crates.io with the next release.
 
 For browsers and Node, the npm package `@octobit-dev/lib` (from the next release) holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines. See [its README](crates/octobit-wasm/npm/README.md).
 

@@ -3,11 +3,13 @@
 //!
 //! [`downscale`] shrinks an image by averaging the light that each output pixel covers.
 //! [`map_to_palette`] replaces every color with its nearest palette color in OKLab, optionally
-//! with [`Dither`]. Both give the same bits on every target, `wasm32` included.
+//! with [`Dither`]. Without a fixed palette, [`generate_palette`] picks one for the image. All
+//! three give the same bits on every target, `wasm32` included.
 //!
 //! For print, [`upscale`] turns every pixel of an [`IndexedBuffer`](octobit_core::IndexedBuffer)
 //! into a block of whole pixels, and [`scale2x`] doubles it while it rounds off diagonal edges.
-//! Neither adds a palette index.
+//! Neither adds a palette index. [`outline`] draws a 1-pixel outline around the shapes of an
+//! indexed image.
 //!
 //! ```
 //! use octobit_core::{Palette, Rgba8, RgbaBuffer};
@@ -28,7 +30,9 @@
 #![deny(missing_docs)]
 
 mod downscale;
+mod generate;
 mod linear;
+mod outline;
 mod palette_map;
 mod upscale;
 
@@ -37,6 +41,8 @@ use std::fmt;
 use octobit_core::BufferError;
 
 pub use downscale::downscale;
+pub use generate::generate_palette;
+pub use outline::{OutlineSide, outline};
 pub use palette_map::{Dither, map_to_palette};
 pub use upscale::{scale2x, upscale};
 
@@ -56,6 +62,11 @@ pub enum PixelError {
         /// Requested factor.
         factor: u32,
     },
+    /// The requested number of palette colors is 0 or more than 256.
+    InvalidColorCount {
+        /// Requested number of colors.
+        colors: usize,
+    },
     /// The output buffer could not be created.
     Buffer(BufferError),
 }
@@ -72,6 +83,10 @@ impl fmt::Display for PixelError {
                 f,
                 "cannot upscale by {factor}: the factor must be at least 1"
             ),
+            Self::InvalidColorCount { colors } => write!(
+                f,
+                "cannot generate a palette of {colors} colors: the count must be from 1 to 256"
+            ),
             Self::Buffer(error) => write!(f, "cannot create the output: {error}"),
         }
     }
@@ -81,7 +96,9 @@ impl std::error::Error for PixelError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Buffer(error) => Some(error),
-            Self::InvalidSize { .. } | Self::InvalidFactor { .. } => None,
+            Self::InvalidSize { .. }
+            | Self::InvalidFactor { .. }
+            | Self::InvalidColorCount { .. } => None,
         }
     }
 }

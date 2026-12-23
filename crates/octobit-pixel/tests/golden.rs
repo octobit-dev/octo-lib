@@ -1,8 +1,10 @@
 //! Golden-image tests for `octobit-pixel`. Expected images are in `tests/golden/pixel/` at
 //! the workspace root; the `octobit-golden` crate explains how to update them.
 
-use octobit_core::{IndexedBuffer, Palette, Rgba8, RgbaBuffer};
-use octobit_pixel::{Dither, downscale, map_to_palette, scale2x, upscale};
+use octobit_core::{Connectivity, IndexedBuffer, Palette, Rgba8, RgbaBuffer};
+use octobit_pixel::{
+    Dither, OutlineSide, downscale, generate_palette, map_to_palette, outline, scale2x, upscale,
+};
 
 /// A 120x80 test card from integer arithmetic only: hue runs from left to right, white blends
 /// in at the top and black at the bottom, and the right 12 columns fade to transparent.
@@ -79,6 +81,23 @@ fn photo_to_template() {
     }
 }
 
+/// The test card in a palette generated for it: 8 and 16 colors, the first of them
+/// transparent for the faded columns on the right, mapped without dithering.
+#[test]
+fn photo_to_generated_palette() {
+    let input = sweep();
+    for colors in [8, 16] {
+        let palette = generate_palette(&input, colors).unwrap();
+        assert_eq!(palette.colors().len(), colors);
+        let template = map_to_palette(&input, &palette, Dither::None).unwrap();
+        octobit_golden::check_indexed(
+            &format!("pixel/sweep-palette-{colors}.png"),
+            &template,
+            &palette,
+        );
+    }
+}
+
 /// A 16x16 sprite from integer arithmetic only: a red ball with a dark outline on a
 /// transparent background, crossed by a 1-pixel white diagonal line.
 fn sprite() -> IndexedBuffer {
@@ -127,4 +146,27 @@ fn sprite_for_print() {
 
     let twice = scale2x(&smooth).unwrap();
     octobit_golden::check_indexed("pixel/sprite-scale2x-twice.png", &twice, &palette);
+}
+
+/// The sprite with a yellow outline (index 4): outside, around the ball, and inside, on its
+/// own edge pixels, each with 4 and with 8 neighbours.
+#[test]
+fn sprite_outline() {
+    let input = sprite();
+    let mut colors = sprite_palette().colors().to_vec();
+    colors.push(Rgba8::opaque(0xff, 0xec, 0x27));
+    let palette = Palette::new(colors).unwrap();
+    for (side, side_name) in [
+        (OutlineSide::Outside, "outside"),
+        (OutlineSide::Inside, "inside"),
+    ] {
+        for (connectivity, neighbours) in [(Connectivity::Four, 4), (Connectivity::Eight, 8)] {
+            let outlined = outline(&input, 4, 0, side, connectivity).unwrap();
+            octobit_golden::check_indexed(
+                &format!("pixel/sprite-outline-{side_name}-{neighbours}.png"),
+                &outlined,
+                &palette,
+            );
+        }
+    }
 }

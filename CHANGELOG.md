@@ -15,6 +15,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `Document` with layers, groups, frames, compositing and undo.
 - `octobit-core`: `octo::read` and `octo::write` for `.octo` files from the current Studio (version 1).
 - `octobit-pixel`, a new crate: downscaling, palette mapping with optional dithering, `upscale` and `scale2x`.
+- `octobit-pixel`: `generate_palette` picks an n-color palette for an image with k-means in OKLab.
+- `octobit-pixel`: `outline` draws a 1-pixel outline, outside or inside, with 4 or 8 neighbours.
 - `octobit-lint`, a new crate with two rules: orphan pixels and off-palette colors.
 - `@octobit-dev/lib` on npm: canvas, PNG, photo to template, masks, palette files, template progress and lines.
 - `octobit` on PyPI, with NumPy arrays and one abi3 wheel per platform for Python 3.10 and newer.
