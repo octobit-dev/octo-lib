@@ -432,9 +432,10 @@ export function writePal(colors) {
 
 export function line(x0, y0, x1, y1) {
   for (const [value, what] of [[x0, 'x0'], [y0, 'y0'], [x1, 'x1'], [y1, 'y1']]) {
-    integer(value, what);
+    integer(value, what, -0x80000000, 0x7fffffff);
   }
-  return words(check(lib().octo_line(x0, y0, x1, y1))).slice();
+  const length = check(lib().octo_line(x0, y0, x1, y1));
+  return new Int32Array(memory(), address(lib().octo_word_output()), length).slice();
 }
 
 export function generatePalette(image, colors) {

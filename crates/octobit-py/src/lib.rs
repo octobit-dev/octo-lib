@@ -26,8 +26,8 @@
 //! - `Canvas.upscale` and `Canvas.scale2x` enlarge a canvas (`octobit_pixel`).
 //! - `line` returns the pixels of a straight line as `(x, y)` rows (`octobit_core::line`).
 //!
-//! Arrays of rows are `uint32` and have one row per item, so an empty result has the shape
-//! `(0, columns)`.
+//! Arrays of rows are `uint32`, except the `int32` points of `line`, which may be negative.
+//! They have one row per item, so an empty result has the shape `(0, columns)`.
 //!
 //! Errors: every invalid value (size, palette, coordinate, index, PNG data) raises
 //! `octobit.OctoError`, a subclass of `ValueError`. Arguments of the wrong type, such as a

@@ -21,7 +21,14 @@ pub enum Shape {
     Triangle,
 }
 
-/// The usable pixels of a canvas, one byte per pixel: 1 for usable and 0 for not.
+/// A set of pixels on a canvas, one byte per pixel: 1 for a pixel in the mask and 0 for one
+/// outside it.
+///
+/// A mask marks the usable pixels of a canvas that is not a full rectangle, or the selected
+/// pixels of an editor. Selections are built from shapes with
+/// [`from_spans`](Self::from_spans) or from a canvas with [`from_index`](Self::from_index)
+/// and [`from_flood`](Self::from_flood), and combined with [`union`](Self::union),
+/// [`intersect`](Self::intersect), [`subtract`](Self::subtract) and [`invert`](Self::invert).
 ///
 /// Bytes are stored row by row, starting at the top left corner, so other languages can read
 /// [`as_bytes`](Self::as_bytes) without this library.
@@ -40,10 +47,10 @@ pub enum Shape {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mask {
-    width: u32,
-    height: u32,
-    bytes: Vec<u8>,
-    count: usize,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) count: usize,
 }
 
 impl Mask {
@@ -89,8 +96,8 @@ impl Mask {
         Ok(Self::with_count(width, height, bytes))
     }
 
-    /// Creates a mask from the alpha channel of `image`: a pixel is usable when its alpha is
-    /// 128 or more.
+    /// Creates a mask from the alpha channel of `image`: a pixel is in the mask when its alpha
+    /// is 128 or more.
     ///
     /// # Errors
     ///
@@ -123,7 +130,7 @@ impl Mask {
         self.height
     }
 
-    /// Returns whether the pixel at (`x`, `y`) is usable. Pixels outside the mask are not.
+    /// Returns whether the pixel at (`x`, `y`) is in the mask. Pixels past its edges are not.
     pub fn contains(&self, x: u32, y: u32) -> bool {
         (x < self.width && y < self.height)
             .then(|| y as usize * self.width as usize + x as usize)
@@ -131,19 +138,19 @@ impl Mask {
             .is_some_and(|&b| b == 1)
     }
 
-    /// Returns the number of usable pixels.
+    /// Returns the number of pixels in the mask.
     pub fn count(&self) -> usize {
         self.count
     }
 
-    /// Returns one byte per pixel, 1 for usable and 0 for not, row by row from the top left
+    /// Returns one byte per pixel, 1 for a pixel in the mask and 0 for one outside it, row by row from the top left
     /// corner. Together with the width and height this is the whole mask.
     /// [`from_bytes`](Self::from_bytes) restores it.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    fn with_count(width: u32, height: u32, bytes: Vec<u8>) -> Self {
+    pub(crate) fn with_count(width: u32, height: u32, bytes: Vec<u8>) -> Self {
         let count = bytes.iter().filter(|&&b| b == 1).count();
         Self {
             width,

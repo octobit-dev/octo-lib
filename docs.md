@@ -176,7 +176,7 @@ There are two tracks. Tessera dates are set by the group project. The own track 
 | Tessera | T2, end of stage 2 (Dec 2026-Jan 2027) | first npm release with the canvas buffer and PNG, photo to template, timelapse, PNG export | Tessera Demo 2 |
 | Own | M1 | document, layers, frames, history, compositing, `.octo` compatible with legacy files, the new `.octo` container with tiles | documents save and open in the new `.octo` |
 | Tessera | T3, end of stage 3 (Feb-Mar 2027) | first PyPI release, lint rules and color regions for ML features, print upscaling, canvas shapes, palette files | Tessera small-group test |
-| Own | M2 | `octobit-tools` and the `octobit-editor` facade, history with a hash chain and signatures in `.octo` | engine ready for a UI |
+| Own | M2 | `octobit-tools` and the `octobit-editor` facade, a selection type with an `i32` offset, history with a hash chain and signatures in `.octo` | engine ready for a UI |
 | Tessera | T4, stage 4 (Apr-Jun 2027) | fixes and performance | Tessera at the GDG on Campus event |
 | Own | M3 | Studio Beta: React UI on the WASM engine, parity checklist against the current Studio | first real users of the engine |
 | Own | M4 | full linter with fixes, demo site | public demo |
@@ -266,7 +266,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-17 | `octobit-wasm` is not published on crates.io; its product is the npm package, whose version is checked against the crates in CI | a crate of `extern "C"` functions has no Rust users, and every published crate adds a manual first release |
 | 2026-12-17 | The npm API is a `Canvas` class over handles; a batch applies whole or not at all and returns the changed rectangle; reads return views; errors are `OctoError` with a `code` | Tessera redraws only that rectangle, and all-or-nothing keeps the canvas in line with the server's check |
 | 2026-12-17 | `@octobit-dev/lib` is one WebAssembly module with everything; closes open decision 1 | 99 KB gzipped, of which photo to template is 7 KB, so splitting saves little; if size ever matters, PNG (80 KB) is the part to split off |
-| 2026-12-23 | `line` computes each pixel directly from the smaller endpoint, so `line(a, b)` is `line(b, a)` reversed | a Tessera premove line must cover the same pixels from either end, and without a running error term nothing overflows up to `u32::MAX` |
+| 2026-12-23 | `line` computes each pixel directly from the smaller endpoint, so `line(a, b)` is `line(b, a)` reversed | a Tessera premove line must cover the same pixels from either end, and without a running error term nothing overflows for any point |
 | 2026-12-23 | A `Template` is clipped against the canvas and never fails on its position; `IndexedBuffer::diff_rect` rejects a rectangle outside the canvas with `OutOfBounds` | a template partly off the canvas is a normal case in a Place; changes for pixels that do not exist are a caller bug |
 | 2026-12-23 | `Mask` is one byte per pixel; the circle is inscribed in the centered square | bytes are easy to read from Java and JavaScript; a circle centered on the canvas sticks out of the square on canvases like 4x3 |
 | 2026-12-23 | Palette files are text in, text out, and the caller does the I/O; `.pal` refuses colors with alpha, `.gpl` adds an alpha column only when needed | the core also runs in a browser; dropping alpha silently would change the palette, and plain `.gpl` files stay readable in GIMP 2 |
@@ -310,6 +310,11 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | npm throws `RangeError` for a number argument or array value that is not an integer in range | the module would wrap it, so NaN, 1.9 and 2^32 + 1 acted as 0 or 1 |
 | 2026-12-23 | The npm size budget goes from 128 to 136 KB gzipped | the lint rules, fixes, palette generation and outlines add 18 KB; the package is now 127 KB |
 | 2026-12-23 | Short lists in lint and palette code sort with an insertion sort, and `generate_palette` counts colors with a radix sort, not a hash map | each `slice::sort` costs several KB of WebAssembly; the radix sort is also faster, at 8 bytes per pixel while counting |
+| 2026-12-23 | An ellipse holds the pixels nearest to the ideal ellipse along each row and column, minus corners that would double its outline | circles up to 64 pixels match Zingl's `plotEllipseRect`; rows have a closed form, and thin ellipses still reach every side |
+| 2026-12-23 | Set operations for selections work on `Mask` of equal size and change it in place; M2 adds a selection type with an `i32` offset | a selection moved past the canvas edge and back must keep its pixels |
+| 2026-12-23 | `line` and shapes take and give `i32` points; shapes take two corners in any order | a drag past the top or left edge has negative points, as cel and mask positions in `spec/octo.md` do |
+| 2026-12-23 | Shapes are span iterators with `clip`; `fill_spans` paints them and returns the changed rectangle | a shape far larger than the canvas costs only its visible rows; the rectangle feeds damage and history |
+| 2026-12-23 | A filled polygon is its outline lines plus the pixel centers inside by the nonzero rule | a lasso that loops or crosses itself keeps its area, and traced pixels stay selected |
 
 ## Links
 

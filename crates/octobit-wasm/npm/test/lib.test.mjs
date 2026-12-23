@@ -278,7 +278,13 @@ test('lines match the golden image', () => {
 test('line returns x, y pairs in drawing order', () => {
   assert.deepEqual([...line(4, 2, 0, 0)], [4, 2, 3, 1, 2, 1, 1, 0, 0, 0]);
   assert.deepEqual([...line(7, 7, 7, 7)], [7, 7]);
-  assert.throws(() => line(0, 0, 0xffffffff, 0), { code: 'out-of-memory' });
+  const offCanvas = line(-2, 1, 1, -1);
+  assert.ok(offCanvas instanceof Int32Array);
+  assert.deepEqual([...offCanvas], [-2, 1, -1, 0, 0, 0, 1, -1]);
+  assert.throws(() => line(-0x80000000, 0, 0x7fffffff, 0), { code: 'out-of-memory' });
+  for (const bad of [0x80000000, -0x80000001, 1.5, NaN]) {
+    assert.throws(() => line(0, 0, bad, 0), RangeError);
+  }
 });
 
 test('palette files round trip in every format', () => {
@@ -449,7 +455,6 @@ test('numbers that would wrap in the module throw RangeError', () => {
     assert.throws(() => generatePalette({ ...image, width: bad }, 4), RangeError, name);
     assert.throws(() => maskFromAlpha({ ...image, height: bad }), RangeError, name);
     assert.throws(() => mask(bad, 2, 'full'), RangeError, name);
-    assert.throws(() => line(0, 0, bad, 0), RangeError, name);
     assert.throws(() => fixUnusedColors(palette, [bad]), RangeError, name);
     assert.throws(() => fixNearDuplicateColors(palette, [0, bad]), RangeError, name);
     assert.throws(() => fixSemiTransparentPixels(image, [bad, 0]), RangeError, name);

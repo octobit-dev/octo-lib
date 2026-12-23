@@ -42,7 +42,7 @@ matched, total, remaining = template.progress(canvas)
 canvas.apply(remaining)  # completes the template
 
 usable = octobit.mask(64, 64, "circle")  # 1 for usable pixels, 0 for the rest
-points = octobit.line(0, 0, 63, 20)  # (x, y) rows
+points = octobit.line(0, 0, 63, 20)  # (x, y) int32 rows
 ```
 
 Palette files are read and written as text, so the caller does the file I/O:

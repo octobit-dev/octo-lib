@@ -969,17 +969,18 @@ def test_lines_match_the_golden_image():
 def test_line():
     points = octobit.line(0, 0, 4, 2)
 
-    assert points.dtype == np.uint32
+    assert points.dtype == np.int32
     assert points.tolist() == [[0, 0], [1, 0], [2, 1], [3, 1], [4, 2]]
     assert octobit.line(4, 2, 0, 0).tolist() == points[::-1].tolist()
     assert octobit.line(3, 3, 3, 3).tolist() == [[3, 3]]
+    assert octobit.line(-2, 1, 1, -1).tolist() == [[-2, 1], [-1, 0], [0, 0], [1, -1]]
     with pytest.raises(OctoError):
-        octobit.line(-1, 0, 2, 2)
+        octobit.line(-(2**31) - 1, 0, 2, 2)
     with pytest.raises(OctoError):
-        octobit.line(0, 0, 2**32, 2)
+        octobit.line(0, 0, 2**31, 2)
     with pytest.raises(OctoError):
-        octobit.line(0, 0, 2**32 - 1, 0)
-    assert len(octobit.line(0, 0, 2**26 - 1, 0)) == 2**26
+        octobit.line(-(2**31), 0, 2**31 - 1, 0)
+    assert len(octobit.line(-(2**25), 0, 2**25 - 1, 0)) == 2**26
 
 
 def test_replay_keeps_its_own_copy_of_the_changes():

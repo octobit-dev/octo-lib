@@ -60,8 +60,9 @@ pub fn mask_from_alpha<'py>(
 }
 
 /// Returns the pixels of a straight line from (`x0`, `y0`) to (`x1`, `y1`), both included,
-/// as a NumPy `uint32` array of `(x, y)` rows in drawing order. The line is Bresenham's:
-/// `max(|dx|, |dy|) + 1` pixels, each touching the next at an edge or a corner.
+/// as a NumPy `int32` array of `(x, y)` rows in drawing order. The line is Bresenham's:
+/// `max(|dx|, |dy|) + 1` pixels, each touching the next at an edge or a corner. Points may be
+/// negative, for a line that starts or ends off the canvas.
 #[pyfunction]
 pub fn line<'py>(
     py: Python<'py>,
@@ -69,9 +70,9 @@ pub fn line<'py>(
     y0: i64,
     x1: i64,
     y1: i64,
-) -> PyResult<Bound<'py, PyArray2<u32>>> {
-    let from = (coordinate(x0, "x0")?, coordinate(y0, "y0")?);
-    let to = (coordinate(x1, "x1")?, coordinate(y1, "y1")?);
+) -> PyResult<Bound<'py, PyArray2<i32>>> {
+    let from = (signed(x0, "x0")?, signed(y0, "y0")?);
+    let to = (signed(x1, "x1")?, signed(y1, "y1")?);
     let pixels = octobit_core::line(from, to);
     let count = pixels.size_hint().0;
     if count > MAX_LINE {
@@ -79,7 +80,18 @@ pub fn line<'py>(
             "a line of {count} pixels is longer than the limit of {MAX_LINE}"
         )));
     }
-    arrays::points_table(py, pixels, count)
+    let mut words = arrays::try_vec(count.saturating_mul(2))?;
+    words.extend(pixels.flat_map(|(x, y)| [x, y]));
+    arrays::table(py, words, 2)
+}
+
+/// Converts a point coordinate of `line` to `i32`.
+fn signed(value: i64, what: &str) -> PyResult<i32> {
+    i32::try_from(value).map_err(|_| {
+        OctoError::new_err(format!(
+            "{what} is {value}, outside the range -2^31 to 2^31-1"
+        ))
+    })
 }
 
 /// The longest line `line` returns: 64 Mi pixels, the largest image the engine reads from

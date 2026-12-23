@@ -50,3 +50,7 @@ harness = false
 [[bench]]
 name = "sheet"
 harness = false
+
+[[bench]]
+name = "selection"
+harness = false

@@ -168,9 +168,11 @@ export function writePal(colors: ArrayLike<number>): string;
 /**
  * Returns the pixels of a straight line from (`x0`, `y0`) to (`x1`, `y1`), both included, as
  * x and y for every pixel in drawing order. The line is Bresenham's: one pixel per step along
- * the longer axis, and the reverse line has the same pixels. Returns a copy.
+ * the longer axis, and the reverse line has the same pixels. Points are 32-bit signed
+ * integers and may be negative, for a line that starts or ends off the canvas; other numbers
+ * throw `RangeError`. Returns a copy.
  */
-export function line(x0: number, y0: number, x1: number, y1: number): Uint32Array;
+export function line(x0: number, y0: number, x1: number, y1: number): Int32Array;
 
 /**
  * A canvas of palette indices and its palette, stored in WebAssembly memory. Free it with
