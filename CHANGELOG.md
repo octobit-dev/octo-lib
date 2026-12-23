@@ -15,6 +15,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: the `palette_file` module reads and writes Lospec `.hex`, GIMP `.gpl` and JASC `.pal` palette files.
 - `octobit-core`: `Regions::find` finds connected areas of one palette index, with 4 or 8 neighbours, and returns each area's index, size and bounding rectangle plus a label per pixel.
 - `octobit-pixel`: `upscale` turns every pixel into an n x n block and `scale2x` doubles an indexed image with Scale2x (EPX), both without new palette indices, for print export.
+- `octobit-lint`, a new crate with the first lint rules: orphan pixels and off-palette colors, as findings with positions and stable rule ids.
 
 ## [0.3.0] - 2026-12-16
 

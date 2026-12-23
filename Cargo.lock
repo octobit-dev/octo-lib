@@ -337,6 +337,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "octobit-lint"
+version = "0.3.0"
+dependencies = [
+ "octobit-core",
+ "octobit-golden",
+ "proptest",
+]
+
+[[package]]
 name = "octobit-pixel"
 version = "0.3.0"
 dependencies = [
