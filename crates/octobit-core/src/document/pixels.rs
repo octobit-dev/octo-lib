@@ -236,6 +236,35 @@ impl Document {
         }
         let mask = mask.map(Mask::as_bytes);
         let transparent = self.model.transparent;
+        let too_large = BufferError::TooLarge {
+            width: rect.width,
+            height: rect.height,
+        };
+        let data = self.checked_values(format, bytes, mask, too_large)?;
+        let written = Area::from_rect(rect);
+        let content = image::content(&data, rect.width, format, transparent, mask)
+            .map(|area| area.offset(written.x, written.y));
+        Ok(Some(Write {
+            layer,
+            frame,
+            format,
+            written,
+            data,
+            mask,
+            content,
+        }))
+    }
+
+    /// Checks the written values of the pixels inside `mask`: indices inside the palette or
+    /// transparent, and RGBA alpha 0 stored as zeros, which may copy `bytes`.
+    pub(super) fn checked_values<'a>(
+        &self,
+        format: PixelFormat,
+        bytes: &'a [u8],
+        mask: Option<&[u8]>,
+        too_large: BufferError,
+    ) -> Result<Cow<'a, [u8]>, DocumentError> {
+        let transparent = self.model.transparent;
         let mut data = Cow::Borrowed(bytes);
         match format {
             PixelFormat::Indexed => {
@@ -258,10 +287,7 @@ impl Document {
                     let mut owned = Vec::new();
                     owned
                         .try_reserve_exact(bytes.len())
-                        .map_err(|_| BufferError::TooLarge {
-                            width: rect.width,
-                            height: rect.height,
-                        })?;
+                        .map_err(|_| too_large)?;
                     owned.extend_from_slice(bytes);
                     for pixel in owned.as_chunks_mut::<4>().0 {
                         if pixel[3] == 0 {
@@ -272,18 +298,7 @@ impl Document {
                 }
             }
         }
-        let written = Area::from_rect(rect);
-        let content = image::content(&data, rect.width, format, transparent, mask)
-            .map(|area| area.offset(written.x, written.y));
-        Ok(Some(Write {
-            layer,
-            frame,
-            format,
-            written,
-            data,
-            mask,
-            content,
-        }))
+        Ok(data)
     }
 
     /// Writes into a frame without a cel: a new cel around the written pixels that are not
@@ -353,7 +368,15 @@ impl Document {
         // The canvas area of the image after the write, and the edit that grows it.
         let grow = match write.content {
             Some(content) if !bounds.contains(content) => {
-                Some(self.grow(cel, bounds, &write, content)?)
+                // Without empty pixels, the grown image must be covered by the old image and
+                // the written pixels inside the mask.
+                let written = write.written;
+                let covers = |exact: Area| {
+                    let covered =
+                        bounds.pixels() + written.pixels() - bounds.intersect(written).pixels();
+                    exact.pixels() == covered && all_masked(write.mask, written, written)
+                };
+                Some(self.grow(cel, bounds, layer, write.format, content, covers)?)
             }
             _ => None,
         };
@@ -435,41 +458,39 @@ impl Document {
     /// Inside an open step the image grows by a margin, at least its own size and
     /// [`MIN_MARGIN`] on each side that grows, within the canvas, so a stroke copies its
     /// image only a few times. The step crops it when it ends.
-    fn grow(
+    ///
+    /// Without a transparent index an indexed image has no empty pixels, so `covers` must
+    /// tell that the old image and the written pixels cover the grown image, given as an
+    /// argument.
+    pub(super) fn grow(
         &self,
         cel: CelData,
         bounds: Area,
-        write: &Write<'_>,
+        layer: LayerId,
+        format: PixelFormat,
         content: Area,
+        covers: impl FnOnce(Area) -> bool,
     ) -> Result<(Area, Image), DocumentError> {
         let exact = bounds.union(content);
-        let no_empty = write.format == PixelFormat::Indexed && self.model.transparent.is_none();
-        if no_empty {
-            // Without empty pixels, the grown image must be covered by the old image and the
-            // written pixels inside the mask.
-            let written = write.written;
-            let covered = bounds.pixels() + written.pixels() - bounds.intersect(written).pixels();
-            if exact.pixels() != covered || !all_masked(write.mask, written, written) {
-                return Err(DocumentError::NoTransparentIndex);
-            }
+        let no_empty = format == PixelFormat::Indexed && self.model.transparent.is_none();
+        if no_empty && !covers(exact) {
+            return Err(DocumentError::NoTransparentIndex);
         }
         position(exact)?;
         self.check_image_area(exact)?;
-        self.check_shift(write.layer, cel.image, exact, bounds)?;
+        self.check_shift(layer, cel.image, exact, bounds)?;
         let mut area = exact;
         if self.history.depth() > 0 && !no_empty {
             let wide = widen(exact, bounds).intersect(self.model.canvas().union(exact));
             if position(wide).is_ok()
                 && self.check_image_area(wide).is_ok()
-                && self
-                    .check_shift(write.layer, cel.image, wide, bounds)
-                    .is_ok()
+                && self.check_shift(layer, cel.image, wide, bounds).is_ok()
             {
                 area = wide;
             }
         }
         let (width, height) = area.size()?;
-        let blank = Image::filled(write.format, width, height, 0)?;
+        let blank = Image::filled(format, width, height, 0)?;
         Ok((area, blank))
     }
 

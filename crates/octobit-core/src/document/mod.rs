@@ -74,6 +74,7 @@ mod merge;
 mod model;
 mod palette;
 mod pixels;
+mod spans;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -85,6 +86,7 @@ pub use change::Change;
 pub use error::DocumentError;
 pub use model::{Cel, Layer};
 pub(crate) use model::{CelData, Content, Model, Pixels, Props};
+pub use steps::StepToken;
 
 use crate::history::History;
 use crate::image::Area;
@@ -184,6 +186,9 @@ pub(crate) struct Touched {
     pub(crate) written: Area,
 }
 
+/// What the open step wrote into each image, by layer and image.
+pub(crate) type TouchedImages = BTreeMap<(LayerId, ImageId), Touched>;
+
 impl Touched {
     /// Returns the area the image keeps when the step ends.
     pub(crate) fn target(self) -> Area {
@@ -279,7 +284,10 @@ pub struct Document {
     next_id: u64,
     history: History,
     /// Images written in the open step.
-    touched: BTreeMap<(LayerId, ImageId), Touched>,
+    touched: TouchedImages,
+    /// `touched` as it was when each step opened by `begin_step` or `step` began, with the
+    /// depth of that step, innermost last, so cancelling a nested step restores it.
+    saved: Vec<(usize, TouchedImages)>,
 }
 
 impl PartialEq for Document {
@@ -337,6 +345,7 @@ impl Document {
             next_id,
             history: History::default(),
             touched: BTreeMap::new(),
+            saved: Vec::new(),
         }
     }
 

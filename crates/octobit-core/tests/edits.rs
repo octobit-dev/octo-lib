@@ -3,8 +3,10 @@
 
 use octobit_core::{
     BufferError, Change, Document, DocumentError, Flip, LayerId, Mask, Palette, PixelFormat, Place,
-    Rect, Rgba8,
+    Rect, Rgba8, Span,
 };
+use proptest::collection::vec;
+use proptest::prelude::*;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 
@@ -321,4 +323,354 @@ fn a_stroke_leaves_a_tight_cel() {
         (cel.x(), cel.y(), cel.width(), cel.height()),
         (10, 30, 10, 2)
     );
+}
+
+#[test]
+fn cancel_step_takes_back_the_innermost_step() {
+    let (mut doc, ink, _) = document();
+    doc.write_indexed(ink, 0, rect(3, 0, 1, 1), &[3], None)
+        .unwrap();
+    doc.undo().unwrap();
+    assert!(doc.can_redo());
+    let start = doc.clone();
+
+    // Without a step nothing happens.
+    assert_eq!(doc.cancel_step(), Ok(Vec::new()));
+
+    doc.begin_step();
+    doc.write_indexed(ink, 0, rect(0, 1, 1, 1), &[2], None)
+        .unwrap();
+    doc.begin_step();
+    // A write that grows the cel, then cancelled: the cel shrinks back.
+    doc.write_indexed(ink, 0, rect(3, 1, 1, 1), &[1], None)
+        .unwrap();
+    let changes = doc.cancel_step().unwrap();
+    assert!(changes.contains(&Change::Pixels {
+        layer: ink,
+        frame: 0,
+        rect: rect(3, 1, 1, 1)
+    }));
+    assert!(doc.is_step_open());
+    assert_eq!(
+        doc.read_indexed(ink, 0, rect(0, 1, 4, 1)).unwrap().pixels(),
+        [2, 0, 0, 0]
+    );
+    // The outer step keeps its write and still ends as one undo step.
+    doc.end_step();
+    assert!(!doc.is_step_open());
+    assert!(!doc.can_redo());
+    doc.undo().unwrap();
+    assert_eq!(doc, start);
+    assert!(!doc.can_undo());
+
+    // Cancelling the outermost step records nothing and keeps redo.
+    doc.redo().unwrap();
+    doc.undo().unwrap();
+    doc.begin_step();
+    doc.write_indexed(ink, 0, rect(2, 0, 2, 2), &[1, 1, 1, 1], None)
+        .unwrap();
+    doc.cancel_step().unwrap();
+    assert!(!doc.is_step_open());
+    assert_eq!(doc, start);
+    assert!(doc.can_redo());
+    assert!(!doc.can_undo());
+}
+
+/// The position and size of the cel of `layer` in frame 0.
+fn cel_area(doc: &Document, layer: LayerId) -> Option<(i32, i32, u32, u32)> {
+    let cel = doc.layer(layer)?.cel(0)?;
+    Some((cel.x(), cel.y(), cel.width(), cel.height()))
+}
+
+#[test]
+fn a_cancelled_inner_step_that_grew_a_cel_leaves_the_outer_crop_intact() {
+    let mut doc = Document::new(400, 4).unwrap();
+    let paint = doc.add_layer("p", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.write_rgba(paint, 0, rect(10, 0, 20, 1), &RED.repeat(20), None)
+        .unwrap();
+    let start = doc.clone();
+    let mut once = doc.clone();
+    once.write_rgba(paint, 0, rect(300, 0, 1, 1), &RED, None)
+        .unwrap();
+
+    doc.begin_step();
+    doc.write_rgba(paint, 0, rect(300, 0, 1, 1), &RED, None)
+        .unwrap();
+    // The inner write grows the cel to the left, which moves its image coordinates.
+    doc.begin_step();
+    doc.write_rgba(paint, 0, rect(9, 0, 1, 1), &RED, None)
+        .unwrap();
+    doc.cancel_step().unwrap();
+    doc.end_step();
+
+    assert_eq!(cel_area(&doc, paint), Some((10, 0, 291, 1)));
+    assert_eq!(doc, once);
+    doc.undo().unwrap();
+    assert_eq!(doc, start);
+}
+
+#[test]
+fn a_cancelled_inner_write_does_not_widen_the_outer_crop() {
+    let mut doc = Document::new(400, 4).unwrap();
+    let paint = doc.add_layer("p", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.write_rgba(paint, 0, rect(200, 0, 1, 1), &RED, None)
+        .unwrap();
+    doc.begin_step();
+    doc.write_rgba(paint, 0, rect(220, 0, 1, 1), &RED, None)
+        .unwrap();
+    // Inside the margin the outer write grew the image by.
+    doc.begin_step();
+    doc.write_rgba(paint, 0, rect(280, 0, 1, 1), &RED, None)
+        .unwrap();
+    doc.cancel_step().unwrap();
+    doc.end_step();
+    assert_eq!(cel_area(&doc, paint), Some((200, 0, 21, 1)));
+}
+
+fn span(y: i32, left: i32, right: i32) -> Span {
+    Span { y, left, right }
+}
+
+#[test]
+fn write_spans_checks_its_spans_and_bytes() {
+    let (mut doc, ink, paint) = document();
+    let before = doc.clone();
+    for bad in [
+        vec![span(0, -1, 0)],
+        vec![span(0, 2, 4)],
+        vec![span(2, 0, 0)],
+        vec![span(-1, 0, 0)],
+        vec![span(0, 1, 0)],
+        vec![span(1, 0, 0), span(0, 3, 3)],
+        vec![span(0, 0, 1), span(0, 1, 2)],
+        vec![span(0, 2, 2), span(0, 0, 0)],
+    ] {
+        let last = *bad.last().unwrap();
+        let first_bad = bad
+            .iter()
+            .copied()
+            .find(|s| s.left < 0 || s.right > 3 || s.y < 0 || s.y > 1 || s.left > s.right)
+            .unwrap_or(last);
+        let n = bad.iter().map(|s| s.len() as usize).sum::<usize>();
+        assert_eq!(
+            doc.write_spans(ink, 0, &bad, &vec![1; n]),
+            Err(DocumentError::InvalidSpan(first_bad)),
+            "{bad:?}"
+        );
+    }
+    let one = [span(0, 3, 3)];
+    assert_eq!(
+        doc.write_spans(ink, 0, &one, &[1, 1]),
+        Err(DocumentError::Buffer(BufferError::LengthMismatch {
+            expected: 1,
+            actual: 2
+        }))
+    );
+    assert_eq!(
+        doc.write_spans(paint, 0, &one, &[1]),
+        Err(DocumentError::Buffer(BufferError::LengthMismatch {
+            expected: 4,
+            actual: 1
+        }))
+    );
+    assert_eq!(
+        doc.write_spans(ink, 0, &one, &[9]),
+        Err(DocumentError::IndexOutOfPalette {
+            index: 9,
+            colors: 4
+        })
+    );
+    assert_eq!(
+        doc.write_spans(ink, 5, &one, &[1]),
+        Err(DocumentError::FrameOutOfRange { frame: 5, count: 2 })
+    );
+    doc.set_locked(ink, true).unwrap();
+    assert_eq!(
+        doc.write_spans(ink, 0, &one, &[1]),
+        Err(DocumentError::Locked(ink))
+    );
+    doc.set_locked(ink, false).unwrap();
+    doc.undo().unwrap();
+    doc.undo().unwrap();
+    assert_eq!(doc, before);
+    assert!(!doc.can_undo());
+    // No spans, and pixels that are already there, change nothing and record nothing.
+    assert_eq!(doc.write_spans(ink, 0, &[], &[]), Ok(Vec::new()));
+    assert_eq!(
+        doc.write_spans(ink, 0, &[span(0, 0, 1)], &[1, 2]),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        doc.write_spans(paint, 1, &[span(1, 0, 3)], &[0; 16]),
+        Ok(Vec::new())
+    );
+    assert!(!doc.can_undo());
+}
+
+#[test]
+fn write_spans_reports_and_records_only_changed_pixels() {
+    let (mut doc, ink, _) = document();
+    let start = doc.clone();
+    // The first pixel of the span is already 1, so only (1, 0) to (2, 0) change.
+    let changes = doc
+        .write_spans(ink, 0, &[span(0, 0, 2), span(1, 3, 3)], &[1, 3, 3, 2])
+        .unwrap();
+    assert!(changes.contains(&Change::Pixels {
+        layer: ink,
+        frame: 0,
+        rect: rect(1, 0, 3, 2)
+    }));
+    assert_eq!(
+        doc.read_indexed(ink, 0, rect(0, 0, 4, 2)).unwrap().pixels(),
+        [1, 3, 3, 0, 0, 0, 0, 2]
+    );
+    let cel = doc.layer(ink).unwrap().cel(0).unwrap();
+    assert_eq!((cel.x(), cel.y(), cel.width(), cel.height()), (0, 0, 4, 2));
+    doc.undo().unwrap();
+    assert_eq!(doc, start);
+}
+
+#[test]
+fn write_spans_without_a_transparent_index_needs_covered_cels() {
+    let palette = Palette::new(vec![Rgba8::opaque(0, 0, 0), Rgba8::opaque(9, 9, 9)]).unwrap();
+    let mut doc = Document::with_palette(4, 2, palette, None).unwrap();
+    let ink = doc
+        .add_layer("ink", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    // A gap in the bounding rectangle would need an empty pixel.
+    assert_eq!(
+        doc.write_spans(ink, 0, &[span(0, 0, 0), span(0, 2, 2)], &[1, 1]),
+        Err(DocumentError::NoTransparentIndex)
+    );
+    doc.write_spans(ink, 0, &[span(0, 0, 1)], &[1, 0]).unwrap();
+    // Growing by a full row is covered, growing by part of one is not.
+    assert_eq!(
+        doc.write_spans(ink, 0, &[span(1, 0, 0)], &[1]),
+        Err(DocumentError::NoTransparentIndex)
+    );
+    doc.write_spans(ink, 0, &[span(1, 0, 1)], &[0, 1]).unwrap();
+    assert_eq!(
+        doc.read_indexed(ink, 0, rect(0, 0, 2, 2)).unwrap().pixels(),
+        [1, 0, 0, 1]
+    );
+}
+
+/// Turns the random runs of a row into sorted spans that do not overlap.
+fn spans_from(rows: &[(u8, Vec<(u8, u8)>)], width: i32, height: i32) -> Vec<Span> {
+    let mut spans: Vec<Span> = Vec::new();
+    let mut by_row: Vec<(i32, i32, i32)> = rows
+        .iter()
+        .flat_map(|(y, runs)| {
+            runs.iter().map(move |&(x, len)| {
+                let left = i32::from(x) % width;
+                (
+                    i32::from(*y) % height,
+                    left,
+                    (left + i32::from(len)).min(width - 1),
+                )
+            })
+        })
+        .collect();
+    by_row.sort_unstable();
+    for (y, left, right) in by_row {
+        match spans.last_mut() {
+            Some(last) if last.y == y && left <= last.right + 1 => {
+                last.right = last.right.max(right);
+            }
+            _ => spans.push(span(y, left, right)),
+        }
+    }
+    spans
+}
+
+proptest! {
+    /// A span write gives the same cel, pixels and history as a masked write of the same
+    /// pixels, inside a step or not, and reports every changed pixel.
+    #[test]
+    fn write_spans_matches_a_masked_write(
+        rgba in any::<bool>(),
+        stepped in any::<bool>(),
+        existing in vec((0u32..12, 0u32..8), 0..4),
+        rows in vec((0u8..255, vec((0u8..255, 0u8..6), 1..4)), 1..6),
+        values in vec(0u8..4, 300),
+    ) {
+        let palette = Palette::new(vec![
+            Rgba8::TRANSPARENT,
+            Rgba8::opaque(255, 0, 0),
+            Rgba8::opaque(0, 255, 0),
+            Rgba8::opaque(0, 0, 255),
+        ])
+        .unwrap();
+        let mut doc = Document::with_palette(12, 8, palette, Some(0)).unwrap();
+        let format = if rgba { PixelFormat::Rgba } else { PixelFormat::Indexed };
+        let layer = doc.add_layer("l", Place::Top, format).unwrap();
+        let bpp = if rgba { 4 } else { 1 };
+        for &(x, y) in &existing {
+            let pixel = if rgba { RED.to_vec() } else { vec![2] };
+            doc.write_spans(layer, 0, &[span(y as i32, x as i32, x as i32)], &pixel).unwrap();
+        }
+        doc.clear_history();
+        let start = doc.clone();
+        let spans = spans_from(&rows, 12, 8);
+        let mut bytes = Vec::new();
+        let mut i = 0;
+        for s in &spans {
+            for _ in s.left..=s.right {
+                let v = values[i % values.len()];
+                i += 1;
+                if rgba {
+                    bytes.extend_from_slice(&[v * 60, 1, 2, if v == 0 { 0 } else { 255 }]);
+                } else {
+                    bytes.push(v);
+                }
+            }
+        }
+
+        // The same pixels as one masked write of the whole canvas.
+        let mut masked = doc.clone();
+        let mut grid = vec![0u8; 12 * 8 * bpp];
+        let mut mask = vec![0u8; 12 * 8];
+        let mut at = 0;
+        for s in &spans {
+            for x in s.left..=s.right {
+                let p = (s.y * 12 + x) as usize;
+                mask[p] = 1;
+                grid[p * bpp..(p + 1) * bpp].copy_from_slice(&bytes[at..at + bpp]);
+                at += bpp;
+            }
+        }
+        let mask = Mask::from_bytes(12, 8, mask).unwrap();
+        let canvas = rect(0, 0, 12, 8);
+        let before = doc.composite(0, canvas).unwrap();
+        if stepped {
+            doc.begin_step();
+            masked.begin_step();
+        }
+        let changes = doc.write_spans(layer, 0, &spans, &bytes).unwrap();
+        if rgba {
+            masked.write_rgba(layer, 0, canvas, &grid, Some(&mask)).unwrap();
+        } else {
+            masked.write_indexed(layer, 0, canvas, &grid, Some(&mask)).unwrap();
+        }
+        doc.end_step();
+        masked.end_step();
+        prop_assert_eq!(&doc, &masked);
+
+        // Every changed pixel lies in a reported rectangle.
+        let after = doc.composite(0, canvas).unwrap();
+        for y in 0..8u32 {
+            for x in 0..12u32 {
+                let p = ((y * 12 + x) * 4) as usize;
+                if before.as_bytes()[p..p + 4] != after.as_bytes()[p..p + 4] {
+                    let covered = changes.iter().any(|c| matches!(c,
+                        Change::Pixels { rect, .. } if rect.x <= x && x < rect.x + rect.width
+                            && rect.y <= y && y < rect.y + rect.height));
+                    prop_assert!(covered, "({}, {}) changed without a change", x, y);
+                }
+            }
+        }
+        prop_assert_eq!(doc.can_undo(), doc != start);
+        doc.undo().unwrap();
+        prop_assert_eq!(&doc, &start);
+    }
 }

@@ -346,6 +346,14 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | `octo lint --format github` prints workflow commands next to SARIF | annotations without code scanning, which private repositories get only with GitHub Advanced Security |
 | 2026-12-23 | `octo` reads `.octo` version 2 only with `--allow-draft` and writes only version 2 | spec 11: release readers open drafts only on request; new files should not be version 1 |
 | 2026-12-23 | `octo lint --format sarif` and `json` print a document even when an error stops the run | a CI upload step fails on an empty file |
+| 2026-12-23 | Tools implement a `Tool` trait: `pointer_down`, `pointer_move`, `pointer_up` and `cancel` take a `Context` and return an `Update` | the editor owns the current tool and lends it the document, layer, color and selection for each event |
+| 2026-12-23 | A stroke is one step from pointer down to pointer up; `cancel` uses the new `Document::cancel_step` | undo would leave a redo step, and after a stroke that changed nothing it would take back an older step |
+| 2026-12-23 | Shape previews are drawn into the document in one step per drag; each move writes only the pixels that differ from the last preview with `Document::write_spans`, and pointer up leaves what one draw would | layer order and opacity stay right, a move costs its changed pixels instead of the whole shape, and undo sees one step |
+| 2026-12-23 | Pixel-perfect drops the middle of three kept pixels in a row that form an L and gives it back its value from before the stroke | pixels show under the pointer at once instead of one pixel late |
+| 2026-12-23 | Pencil and fill mask each write with `Selection::to_mask` of the written rectangle, shapes cut their spans with the selection's; selection tools clip to the canvas, and an empty result is no selection | no canvas-sized mask per pointer event; an empty selection would block every tool |
+| 2026-12-23 | Selection changes become undoable in the `octobit-editor` pull request, where the editor owns the selection; `Context.selection` and `Update.selection` may change then | the tools crate has no place to keep them, and the editor will |
+| 2026-12-23 | A `Selection` mask is cropped to its pixels and covers at most 64 Mi pixels | equal pixel sets compare equal, and a union of two selections far apart fails instead of allocating gigabytes |
+| 2026-12-23 | During a stroke only the tool writes to the document; other edits wait for pointer up | a preview gives back pixels it read at pointer down, and the editor will queue remote edits |
 
 ## Links
 

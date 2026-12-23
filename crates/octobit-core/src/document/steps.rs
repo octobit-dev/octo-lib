@@ -1,11 +1,12 @@
 //! Steps, undo and redo, and the cropping of images written in a step.
 
-use std::collections::BTreeMap;
-
-use super::{Change, Document, DocumentError, LayerId, Touched, change, position};
-use crate::ImageId;
+use super::{Change, Document, DocumentError, TouchedImages, change, position};
 use crate::history::{self, Buffer, Edit, Mark};
 use crate::image::Area;
+
+/// Names one open step of a [`Document`], from [`Document::step_token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StepToken(u64);
 
 impl Document {
     /// Starts a step: changes until the matching [`end_step`](Self::end_step) are undone and
@@ -27,6 +28,7 @@ impl Document {
     /// [`Change`](super::Change), so read cel positions and sizes again after the step.
     pub fn begin_step(&mut self) {
         self.history.begin();
+        self.save_touched();
     }
 
     /// Ends a step started with [`begin_step`](Self::begin_step). Without an open step it
@@ -37,9 +39,85 @@ impl Document {
         }
     }
 
+    /// Takes back the edits of the innermost open step, ends it and returns what changed.
+    /// Nothing is recorded for the step and redo keeps its steps. Without an open step it
+    /// does nothing.
+    ///
+    /// This is [`step`](Self::step) failing, for a step that spans several calls: a tool
+    /// cancels a stroke with it, or redraws a preview by cancelling the step of the last
+    /// preview and beginning a new one. Ids handed out in the step are not handed out again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::Buffer`] if an image that shrinks back cannot be allocated.
+    /// Then nothing is taken back and the step stays open.
+    ///
+    /// ```
+    /// use octobit_core::{Change, Document, PixelFormat, Place, Rect};
+    ///
+    /// let mut doc = Document::new(8, 8)?;
+    /// let ink = doc.add_layer("ink", Place::Top, PixelFormat::Rgba)?;
+    /// let dot = Rect { x: 2, y: 2, width: 1, height: 1 };
+    ///
+    /// doc.begin_step();
+    /// doc.write_rgba(ink, 0, dot, &[255, 0, 0, 255], None)?;
+    /// let changes = doc.cancel_step()?;
+    /// assert!(changes.contains(&Change::Pixels { layer: ink, frame: 0, rect: dot }));
+    /// assert!(doc.layer(ink).and_then(|l| l.cel(0)).is_none());
+    /// assert!(!doc.is_step_open());
+    /// # Ok::<(), octobit_core::DocumentError>(())
+    /// ```
+    pub fn cancel_step(&mut self) -> Result<Vec<Change>, DocumentError> {
+        let Some(mut edits) = self
+            .history
+            .start()
+            .and_then(|mark| self.history.take_since(mark))
+        else {
+            return Ok(Vec::new());
+        };
+        if let Err(error) = history::prepare(&mut edits) {
+            self.history.put_back(edits);
+            return Err(error.into());
+        }
+        let (_, changes) = history::apply_step(edits, &mut self.model);
+        let depth = self.history.depth();
+        if let Some((_, touched)) = self.saved.pop_if(|(at, _)| *at == depth) {
+            self.touched = touched;
+        }
+        self.close_step();
+        Ok(change::merge(changes))
+    }
+
     /// Returns whether a step is open.
     pub fn is_step_open(&self) -> bool {
         self.history.depth() > 0
+    }
+
+    /// Returns the token of the innermost open step, or `None` without an open step.
+    ///
+    /// Every step that begins gets a new token, also one that begins at the same depth
+    /// after another step was ended, undone or cancelled. A tool that keeps its step open
+    /// across several calls keeps the token from right after its
+    /// [`begin_step`](Self::begin_step) and compares it on every call, so it notices when
+    /// something else ended its step, for example [`undo`](Self::undo), or began one inside
+    /// it. Tokens of two documents, a document and its clone included, say nothing about
+    /// each other.
+    ///
+    /// ```
+    /// use octobit_core::Document;
+    ///
+    /// let mut doc = Document::new(8, 8)?;
+    /// doc.begin_step();
+    /// let token = doc.step_token();
+    /// doc.undo()?;
+    /// doc.begin_step();
+    /// assert!(doc.step_token().is_some());
+    /// assert_ne!(doc.step_token(), token);
+    /// # Ok::<(), octobit_core::DocumentError>(())
+    /// ```
+    #[must_use]
+    pub fn step_token(&self) -> Option<StepToken> {
+        self.history.number().map(StepToken)
     }
 
     /// Runs `f` inside a step and ends the step afterwards, also if `f` fails or leaves
@@ -83,6 +161,7 @@ impl Document {
         let mark = self.history.mark();
         let touched = self.touched.clone();
         self.history.begin();
+        self.save_touched();
         let result = f(self);
         if result.is_err() {
             self.roll_back(mark, touched);
@@ -94,7 +173,7 @@ impl Document {
     }
 
     /// Undoes the edits recorded since `mark`, if its step is still open.
-    fn roll_back(&mut self, mark: Mark, touched: BTreeMap<(LayerId, ImageId), Touched>) {
+    fn roll_back(&mut self, mark: Mark, touched: TouchedImages) {
         let Some(mut edits) = self.history.take_since(mark) else {
             return;
         };
@@ -173,6 +252,7 @@ impl Document {
     pub fn clear_history(&mut self) {
         self.settle();
         self.history.clear();
+        self.saved.clear();
     }
 
     /// Ends one level of steps; the outermost one crops the images it wrote first.
@@ -181,6 +261,8 @@ impl Document {
             self.settle();
         }
         self.history.end();
+        let depth = self.history.depth();
+        while self.saved.pop_if(|(at, _)| *at > depth).is_some() {}
     }
 
     /// Ends every open step.
@@ -189,6 +271,13 @@ impl Document {
             self.settle();
             self.history.close();
         }
+        self.saved.clear();
+    }
+
+    /// Keeps `touched` for the step that just began, so cancelling it can restore it.
+    fn save_touched(&mut self) {
+        self.saved
+            .push((self.history.depth(), self.touched.clone()));
     }
 
     /// Applies an edit, adds what changed to `changes` and keeps its inverse in history.

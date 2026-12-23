@@ -7,7 +7,7 @@ use super::model::Cels;
 use super::*;
 use crate::composite::mul255;
 use crate::history::{Buffer, Edit};
-use crate::{Image, Mask, PixelFormat};
+use crate::{Image, Mask, PixelFormat, Span};
 
 /// A xorshift generator, so every run sees the same sequences.
 struct Rng(u64);
@@ -305,6 +305,9 @@ fn random_write(doc: &mut Document, rng: &mut Rng, layer: LayerId, frame: usize)
         1 + rng.below(u64::from(w - x)).min(3) as u32
     };
     let r = rect(x, y, width, 1 + rng.below(u64::from(h - y)).min(3) as u32);
+    if rng.chance(25) {
+        return random_spans(doc, rng, layer, frame, r);
+    }
     let n = (r.width * r.height) as usize;
     let mask_bytes: Vec<u8> = (0..n).map(|_| u8::from(rng.chance(60))).collect();
     let mask =
@@ -345,6 +348,95 @@ fn random_write(doc: &mut Document, rng: &mut Rng, layer: LayerId, frame: usize)
         }
     };
     result.map_or(Outcome::Failed, Outcome::Changes)
+}
+
+/// Writes random pixels into spans inside `r`, sometimes the ones already there, and now
+/// and then spans that are out of order or reach outside the canvas.
+fn random_spans(
+    doc: &mut Document,
+    rng: &mut Rng,
+    layer: LayerId,
+    frame: usize,
+    r: Rect,
+) -> Outcome {
+    let mut spans = Vec::new();
+    for y in r.y..r.y + r.height {
+        let mut x = r.x as i32;
+        let end = (r.x + r.width) as i32;
+        while x < end && rng.chance(85) {
+            let left = x + rng.below(2) as i32;
+            let right = (left + rng.below(3) as i32).min(end - 1);
+            if left <= right {
+                spans.push(Span {
+                    y: y as i32,
+                    left,
+                    right,
+                });
+            }
+            x = right + 2;
+        }
+    }
+    if rng.chance(5) {
+        let bad = match rng.below(3) {
+            0 => Span {
+                y: 0,
+                left: -1,
+                right: 0,
+            },
+            1 => Span {
+                y: doc.height() as i32,
+                left: 0,
+                right: 0,
+            },
+            _ => Span {
+                y: 0,
+                left: 1,
+                right: 0,
+            },
+        };
+        spans.push(bad);
+    } else if spans.len() > 1 && rng.chance(5) {
+        spans.swap(0, 1);
+    }
+    let format = doc.layer(layer).and_then(Layer::format);
+    let colors = doc.palette().colors().len() as u64;
+    let empty = doc.transparent_index().unwrap_or(0);
+    let same = rng.chance(10);
+    let mut data = Vec::new();
+    for span in &spans {
+        for x in span.left..=span.right {
+            let at = u32::try_from(x)
+                .ok()
+                .zip(u32::try_from(span.y).ok())
+                .map(|(x, y)| rect(x, y, 1, 1));
+            match format {
+                Some(PixelFormat::Indexed) => match at.map(|a| doc.read_indexed(layer, frame, a)) {
+                    Some(Ok(pixel)) if same => data.extend_from_slice(pixel.pixels()),
+                    _ => data.push(match rng.below(100) {
+                        0..40 => empty,
+                        40..42 => 250,
+                        _ => rng.below(colors) as u8,
+                    }),
+                },
+                _ => match at.map(|a| doc.read_rgba(layer, frame, a)) {
+                    Some(Ok(pixel)) if same => data.extend_from_slice(pixel.as_bytes()),
+                    _ => {
+                        let a = if rng.chance(40) {
+                            0
+                        } else {
+                            rng.pick(&[255, 128, 1])
+                        };
+                        data.extend_from_slice(&[rng.below(256) as u8, 3, 7, a]);
+                    }
+                },
+            }
+        }
+    }
+    if rng.chance(3) {
+        data.push(0);
+    }
+    doc.write_spans(layer, frame, &spans, &data)
+        .map_or(Outcome::Failed, Outcome::Changes)
 }
 
 fn random_op(doc: &mut Document, rng: &mut Rng) -> Outcome {
@@ -559,6 +651,22 @@ fn run(seed: u64, steps: usize) -> Vec<String> {
         } else if edits > 1 {
             doc.begin_step();
             run_edits(&mut doc, &mut rng, &mut errors);
+            if rng.chance(30) {
+                // A nested step that is cancelled leaves no trace, also in the crop of the
+                // outer step.
+                let inner = doc.clone();
+                doc.begin_step();
+                for _ in 0..1 + rng.below(4) {
+                    random_op(&mut doc, &mut rng);
+                }
+                if let Err(error) = doc.cancel_step() {
+                    errors.push(format!("{ctx}: cancel failed: {error}"));
+                }
+                if doc != inner {
+                    errors.push(format!("{ctx}: a cancelled step left changes behind"));
+                }
+                run_edits(&mut doc, &mut rng, &mut errors);
+            }
             doc.end_step();
         } else {
             run_edits(&mut doc, &mut rng, &mut errors);
@@ -627,7 +735,7 @@ fn random_edits_keep_every_rule_and_undo_exactly() {
 }
 
 #[test]
-fn writes_in_a_step_give_the_cels_of_separate_writes() {
+fn writes_in_nested_and_cancelled_steps_give_the_cels_of_separate_writes() {
     for seed in 0..200 {
         let mut rng = Rng::new(seed);
         let mut doc = start(&mut rng);
@@ -641,6 +749,26 @@ fn writes_in_a_step_give_the_cels_of_separate_writes() {
             random_write(&mut doc, &mut rng, layer, frame);
             rng.0 = state;
             random_write(&mut stepped, &mut rng, layer, frame);
+            if rng.chance(25) {
+                // A nested step, ended or cancelled. Only an ended one reaches `doc`.
+                let cancel = rng.chance(60);
+                stepped.begin_step();
+                for _ in 0..1 + rng.below(3) {
+                    let layer = rng.pick(&layers);
+                    let frame = rng.below(3) as usize;
+                    let state = rng.0;
+                    random_write(&mut stepped, &mut rng, layer, frame);
+                    if !cancel {
+                        rng.0 = state;
+                        random_write(&mut doc, &mut rng, layer, frame);
+                    }
+                }
+                if cancel {
+                    stepped.cancel_step().unwrap();
+                } else {
+                    stepped.end_step();
+                }
+            }
             if rng.chance(10) {
                 let x = rng.below(5) as i32 - 2;
                 let a = doc.set_cel_position(layer, frame, x, 1).is_ok();
@@ -650,9 +778,35 @@ fn writes_in_a_step_give_the_cels_of_separate_writes() {
         }
         assert!(stepped.is_step_open());
         stepped.end_step();
-        assert_eq!(stepped, doc, "seed {seed}");
+        // Cancelled steps use up ids, so compare cels without them.
+        assert_eq!(cels(&stepped), cels(&doc), "seed {seed}");
         assert_eq!(invariants(&stepped, "stepped"), Vec::<String>::new());
     }
+}
+
+/// A cel's layer, frame, position, size, opacity and pixels.
+type CelState = (LayerId, usize, i32, i32, u32, u32, u8, Vec<u8>);
+
+/// Every cel of every pixel layer.
+fn cels(doc: &Document) -> Vec<CelState> {
+    let mut out = Vec::new();
+    for layer in pixel_layers(doc) {
+        for frame in 0..doc.frame_count() {
+            if let Some(cel) = doc.layer(layer).and_then(|l| l.cel(frame)) {
+                out.push((
+                    layer,
+                    frame,
+                    cel.x(),
+                    cel.y(),
+                    cel.width(),
+                    cel.height(),
+                    cel.opacity(),
+                    cel.image().bytes().to_vec(),
+                ));
+            }
+        }
+    }
+    out
 }
 
 #[test]
@@ -807,4 +961,60 @@ fn cropping_an_image_in_place_and_growing_it_back() {
     grown.clear(9);
     grown.paste(&image, Area::new(-1, 0, 3, 2));
     assert_eq!(grown.bytes(), &[9, 7, 9, 9, 9, 9]);
+}
+
+#[test]
+fn every_step_gets_a_new_token() {
+    let mut doc = Document::new(4, 4).unwrap();
+    assert_eq!(doc.step_token(), None);
+    let mut seen = Vec::new();
+    let mut fresh = |token: Option<StepToken>| {
+        let token = token.expect("an open step");
+        assert!(!seen.contains(&token), "{token:?} repeats");
+        seen.push(token);
+        token
+    };
+
+    doc.begin_step();
+    let outer = fresh(doc.step_token());
+    // A nested step has its own token, and the outer one comes back when it ends.
+    doc.begin_step();
+    fresh(doc.step_token());
+    doc.end_step();
+    assert_eq!(doc.step_token(), Some(outer));
+    doc.begin_step();
+    fresh(doc.step_token());
+    doc.cancel_step().unwrap();
+    assert_eq!(doc.step_token(), Some(outer));
+
+    // A step at the same depth after an undo, a redo, an end, a cancel or clearing history.
+    let ends: [fn(&mut Document); 5] = [
+        |d| {
+            d.undo().unwrap();
+        },
+        |d| {
+            d.redo().unwrap();
+        },
+        |d| d.end_step(),
+        |d| {
+            d.cancel_step().unwrap();
+        },
+        |d| d.clear_history(),
+    ];
+    for end in ends {
+        end(&mut doc);
+        assert_eq!(doc.step_token(), None);
+        doc.begin_step();
+        fresh(doc.step_token());
+    }
+
+    // `step` begins a step too, and leaves the outer one current.
+    let open = doc.step_token();
+    let inner = doc
+        .step(|d| Ok::<_, DocumentError>(d.step_token()))
+        .unwrap();
+    fresh(inner);
+    assert_eq!(doc.step_token(), open);
+    doc.end_step();
+    assert_eq!(doc.step_token(), None);
 }
