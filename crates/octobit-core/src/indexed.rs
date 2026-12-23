@@ -28,7 +28,8 @@ pub struct PixelChange {
     pub index: u8,
 }
 
-/// Errors from creating or changing an [`IndexedBuffer`] or an [`RgbaBuffer`](crate::RgbaBuffer).
+/// Errors from creating or changing an [`IndexedBuffer`], an [`RgbaBuffer`](crate::RgbaBuffer)
+/// or a [`Mask`](crate::Mask).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BufferError {
@@ -57,6 +58,13 @@ pub enum BufferError {
     },
     /// Two buffers that must have the same size do not.
     SizeMismatch,
+    /// A [`Mask`](crate::Mask) byte is neither 0 nor 1.
+    InvalidMaskByte {
+        /// Position of the byte, counted from the start.
+        offset: usize,
+        /// The byte.
+        value: u8,
+    },
 }
 
 impl fmt::Display for BufferError {
@@ -71,6 +79,9 @@ impl fmt::Display for BufferError {
             }
             Self::OutOfBounds { x, y } => write!(f, "pixel ({x}, {y}) is outside the buffer"),
             Self::SizeMismatch => write!(f, "buffers have different sizes"),
+            Self::InvalidMaskByte { offset, value } => {
+                write!(f, "mask byte {offset} is {value}, expected 0 or 1")
+            }
         }
     }
 }
