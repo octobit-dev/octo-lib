@@ -1,0 +1,10 @@
+GIMP Palette
+Name: palette
+Columns: 0
+Channels: RGBA
+#
+  0   0   0   0	#000000
+ 29  43  83 255	#1d2b53
+ 41 173 255 255	#29adff
+255   0  77 255	#ff004d
+255 241 232 255	#fff1e8

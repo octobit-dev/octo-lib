@@ -4,6 +4,12 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Added
+
+- `octobit-cli`: the `octo` binary. `octo lint` checks PNG files, writes text, JSON, SARIF or GitHub workflow commands, and fixes with `--fix`.
+- `octobit-cli`: `octo convert` between PNG, palette and `.octo` files, one file or many with `--to` and `--out-dir`.
+- `octobit-cli`: `octo export` of upscaled PNGs, sprite sheets with JSON and animated GIFs, from PNG frames or a `.octo` file.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

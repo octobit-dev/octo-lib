@@ -1,0 +1,83 @@
+{
+  "frames": [
+    {
+      "filename": "0",
+      "frame": {
+        "x": 1,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "sourceSize": {
+        "w": 5,
+        "h": 4
+      },
+      "duration": 100
+    },
+    {
+      "filename": "1",
+      "frame": {
+        "x": 1,
+        "y": 5,
+        "w": 5,
+        "h": 4
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "sourceSize": {
+        "w": 5,
+        "h": 4
+      },
+      "duration": 100
+    },
+    {
+      "filename": "2",
+      "frame": {
+        "x": 1,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "sourceSize": {
+        "w": 5,
+        "h": 4
+      },
+      "duration": 100
+    }
+  ],
+  "meta": {
+    "app": "https://github.com/octobit-dev/octo-lib",
+    "version": "VERSION",
+    "image": "blink.png",
+    "format": "I8",
+    "size": {
+      "w": 7,
+      "h": 10
+    },
+    "scale": "1",
+    "frameTags": [],
+    "slices": []
+  }
+}
