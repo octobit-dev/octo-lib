@@ -5,8 +5,11 @@
 //!
 //! A canvas is an [`IndexedBuffer`] of palette indices. A snapshot is its pixels plus its
 //! size. [`IndexedBuffer::diff`] lists the pixels that changed between two snapshots, and
-//! [`IndexedBuffer::changed_rect`] returns the smallest [`Rect`] around them.
-//! [`line()`] gives the pixels of a straight line between two points, in drawing order.
+//! [`IndexedBuffer::changed_rect`] returns the smallest [`Rect`] around them, and
+//! [`IndexedBuffer::diff_rect`] lists the changes inside one rectangle. A
+//! [`Template`] is an image placed on a canvas: it reports progress and the damage between
+//! two snapshots as pixel changes that complete or repair it. [`line()`] gives the pixels of
+//! a straight line between two points, in drawing order.
 //! [`RgbaBuffer`] holds any image as RGBA bytes. The `png` module, on by default, reads and
 //! writes indexed PNG for a canvas and its palette, and RGBA PNG for everything else. The
 //! `gif` module, also on by default, writes animated GIF, for example a canvas timelapse.
@@ -47,6 +50,7 @@ pub mod png;
 mod rect;
 mod rgba;
 mod srgb;
+mod template;
 
 pub use color::{LinearRgb, Oklab, Rgba8};
 pub use indexed::{BufferError, IndexedBuffer, PixelChange};
@@ -54,3 +58,4 @@ pub use line::{Line, line};
 pub use palette::{MAX_COLORS, Palette, PaletteError};
 pub use rect::Rect;
 pub use rgba::RgbaBuffer;
+pub use template::{Progress, Template};

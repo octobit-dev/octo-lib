@@ -3,7 +3,7 @@
 
 #[cfg(feature = "gif")]
 use octobit_core::gif::AnimationEncoder;
-use octobit_core::{IndexedBuffer, Palette, Rgba8, line};
+use octobit_core::{IndexedBuffer, Palette, Rect, Rgba8, Template, line};
 
 #[cfg(feature = "gif")]
 const FRAMES: u32 = 6;
@@ -118,4 +118,61 @@ fn lines_from_the_center_to_the_border() {
     }
 
     octobit_golden::check_indexed("core/lines.png", &canvas, &palette());
+}
+
+/// Fills `rect` of `buffer` with `index`.
+fn fill(buffer: &mut IndexedBuffer, rect: Rect, index: u8) {
+    for y in rect.y..rect.y + rect.height {
+        for x in rect.x..rect.x + rect.width {
+            buffer.set(x, y, index).unwrap();
+        }
+    }
+}
+
+#[test]
+fn template_progress_marks_remaining_pixels() {
+    const CLEAR: u8 = 4;
+    const HIGHLIGHT: u8 = 5;
+    let palette = Palette::new(vec![
+        Rgba8::opaque(29, 43, 83),
+        Rgba8::opaque(255, 241, 232),
+        Rgba8::opaque(255, 0, 77),
+        Rgba8::opaque(0, 228, 54),
+        Rgba8::new(0, 0, 0, 0),
+        Rgba8::opaque(255, 236, 39),
+    ])
+    .unwrap();
+
+    // A 16x12 template: a white frame, a red fill and a green block, with clear corners.
+    let mut image = IndexedBuffer::new(16, 12, 1).unwrap();
+    let r = |x, y, width, height| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    fill(&mut image, r(1, 1, 14, 10), 2);
+    fill(&mut image, r(4, 4, 8, 4), 3);
+    for (x, y) in [(0, 0), (15, 0), (0, 11), (15, 11)] {
+        image.set(x, y, CLEAR).unwrap();
+    }
+
+    // The canvas has the top half of the template and some unrelated pixels.
+    let mut canvas = IndexedBuffer::new(32, 24, 0).unwrap();
+    fill(&mut canvas, r(10, 8, 16, 6), 1);
+    fill(&mut canvas, r(11, 9, 14, 5), 2);
+    fill(&mut canvas, r(14, 12, 8, 2), 3);
+    fill(&mut canvas, r(2, 2, 4, 3), 3);
+    canvas.set(12, 10, 0).unwrap();
+
+    let template = Template::new(&image, 10, 8).skip(CLEAR);
+    let progress = template.progress(&canvas);
+    assert_eq!(progress.total, 16 * 12 - 4);
+    assert_eq!(progress.matched + progress.remaining.len(), progress.total);
+
+    let mut shown = canvas.clone();
+    for change in &progress.remaining {
+        shown.set(change.x, change.y, HIGHLIGHT).unwrap();
+    }
+    octobit_golden::check_indexed("core/template-progress.png", &shown, &palette);
 }

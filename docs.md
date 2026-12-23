@@ -266,6 +266,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-17 | The npm API is a `Canvas` class over handles: a batch of changes is applied whole or not at all and returns the rectangle around the listed pixels; `rgba()` and `pixels()` return views valid until the next call; errors are `OctoError` with a string `code` | Tessera redraws only the changed rectangle with one `putImageData`; an all-or-nothing batch keeps the canvas consistent with the server's check |
 | 2026-12-17 | `@octobit-dev/lib` ships one WebAssembly module with everything, no modules loaded on demand; closes open decision 1 | 99 KB gzipped in total; photo to template is 7 KB of it, so splitting it off saves little, and one `init()` keeps the API simple. PNG (80 KB) is the part to split off if size ever matters |
 | 2026-12-23 | `line` computes every pixel directly as `round(i * d / n)` from the endpoint that is smaller by `(x, y)`, so `line(a, b)` is `line(b, a)` reversed | a premove line in Tessera must cover the same pixels whichever end the user starts from; no running error term means no overflow up to `u32::MAX` |
+| 2026-12-23 | A `Template` is clipped against the canvas and never fails on its position; `IndexedBuffer::diff_rect` rejects a rectangle outside the canvas with `OutOfBounds` | a template partly off the canvas is a normal case in a Place; changes for pixels that do not exist are a caller bug |
 
 ## Links
 
