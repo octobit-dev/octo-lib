@@ -273,6 +273,10 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | Scale2x compares palette indices, not colors; pixels outside the image count as the edge pixel | the result uses only indices of the input, so it stays in the palette, and the transparent index needs no special case |
 | 2026-12-23 | Orphan pixels use 8 neighbours inside the image; off-palette compares exact RGBA, and alpha 0 matches any fully transparent palette color; rule ids are stable kebab-case strings and findings come in row order | 1-pixel diagonal lines are common in pixel art and are not orphans; the rule ids become JSON, SARIF and ML feature names, so they must not change |
 | 2026-12-23 | The npm T3 functions return copies, not views; a template is a `Canvas` and compares indices; the npm size budget rises from 110 to 128 KB gzipped | a view passed back into `apply` would detach when memory grows; with masks, palette files, templates and lines the package is 109 KB (palette files 5.7 KB of it), and 110 KB left no room for a compiler update. PNG stays the part to split off if size matters |
+| 2026-12-23 | Layer lists run bottom to top in the engine; `.octo` keeps Studio's top-to-bottom order | index order is drawing order; the file format stays compatible |
+| 2026-12-23 | Layer opacity is a `u8`; legacy floats map by `round(clamp(f, 0, 1) * 255)` and are written back as the shortest decimal that reads the same | integer compositing; Studio's 2-decimal values round-trip unchanged |
+| 2026-12-23 | Compositing is integer source-over on straight-alpha sRGB, rounded half up; a group below full opacity is composited on its own, and children of a pixel layer are clipped to its pixels, as in Studio | the same bits on native and `wasm32`, and the same picture as Studio, whose files can hold layers dropped inside a pixel layer |
+| 2026-12-23 | History stores inverse edits: a pixel edit keeps only the changed rectangle, a structural edit the command plus the data it removed; 50 steps by default; a canvas resize can be undone | memory per step stays bounded; Studio's limit; Studio clears history on resize, which loses work |
 
 ## Links
 

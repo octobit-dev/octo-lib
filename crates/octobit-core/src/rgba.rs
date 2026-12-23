@@ -72,6 +72,11 @@ impl RgbaBuffer {
         &self.bytes
     }
 
+    /// Returns all pixels as mutable RGBA bytes, for code in this crate that writes rows.
+    pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+
     /// Returns the color at (`x`, `y`), or `None` outside the buffer.
     pub fn get(&self, x: u32, y: u32) -> Option<Rgba8> {
         let i = self.offset(x, y)?;

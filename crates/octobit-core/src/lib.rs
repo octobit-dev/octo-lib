@@ -21,6 +21,9 @@
 //! The `palette_file` module reads and writes palette files: Lospec `.hex`, GIMP `.gpl`
 //! and JASC `.pal`.
 //!
+//! A [`Document`] is what an editor works on: a canvas with frames and a tree of pixel layers
+//! and groups. It composites any rectangle of a frame and keeps undo history.
+//!
 //! ```
 //! use octobit_core::{IndexedBuffer, Palette, PixelChange, Rgba8};
 //!
@@ -47,8 +50,11 @@
 #![deny(missing_docs)]
 
 mod color;
+mod composite;
+mod document;
 #[cfg(feature = "gif")]
 pub mod gif;
+mod history;
 mod indexed;
 mod line;
 mod mask;
@@ -63,6 +69,7 @@ mod srgb;
 mod template;
 
 pub use color::{LinearRgb, Oklab, Rgba8};
+pub use document::{Change, Document, DocumentError, Flip, Layer, LayerId, LayerKind, Place};
 pub use indexed::{BufferError, IndexedBuffer, PixelChange};
 pub use line::{Line, line};
 pub use mask::{Mask, Shape};

@@ -4,7 +4,8 @@
 #[cfg(feature = "gif")]
 use octobit_core::gif::AnimationEncoder;
 use octobit_core::{
-    Connectivity, IndexedBuffer, Mask, Palette, Rect, Regions, Rgba8, Shape, Template, line,
+    Connectivity, Document, IndexedBuffer, LayerId, Mask, Palette, Place, Rect, Regions, Rgba8,
+    Shape, Template, line,
 };
 
 #[cfg(feature = "gif")]
@@ -302,4 +303,75 @@ fn regions_with_four_and_eight_neighbours() {
         &label_image(&eight),
         &label_palette(),
     );
+}
+
+/// Fills a rectangle of a layer with one color.
+fn paint(doc: &mut Document, layer: LayerId, rect: Rect, color: [u8; 4]) {
+    let bytes = color.repeat((rect.width * rect.height) as usize);
+    doc.write_pixels(layer, 0, rect, &bytes).unwrap();
+}
+
+fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// A 24x16 scene: an opaque background, a layer of half-transparent pixels, a layer at
+/// opacity 96, a hidden layer, a group at opacity 128 whose overlapping layers are composited
+/// on their own first, and stripes clipped to the pixels of their parent layer.
+#[test]
+fn composite_of_layers_with_opacity_groups_and_clipping() {
+    let mut doc = Document::new(24, 16).unwrap();
+    let back = doc.add_layer("background", Place::Top).unwrap();
+    paint(&mut doc, back, rect(0, 0, 24, 16), [29, 43, 83, 255]);
+    paint(&mut doc, back, rect(0, 12, 24, 4), [0, 135, 81, 255]);
+
+    let glass = doc.add_layer("glass", Place::Top).unwrap();
+    paint(&mut doc, glass, rect(1, 1, 8, 8), [255, 241, 232, 128]);
+    paint(&mut doc, glass, rect(3, 3, 4, 4), [255, 236, 39, 200]);
+
+    let shadow = doc.add_layer("shadow", Place::Top).unwrap();
+    paint(&mut doc, shadow, rect(5, 10, 14, 4), [0, 0, 0, 255]);
+    doc.set_opacity(shadow, 96).unwrap();
+
+    let hidden = doc.add_layer("hidden", Place::Top).unwrap();
+    paint(&mut doc, hidden, rect(0, 0, 24, 16), [255, 0, 255, 255]);
+    doc.set_visible(hidden, false).unwrap();
+
+    let ghost = doc.add_group("ghost", Place::Top).unwrap();
+    let red = doc.add_layer("red", Place::Inside(ghost)).unwrap();
+    paint(&mut doc, red, rect(10, 2, 6, 6), [255, 0, 77, 255]);
+    let green = doc.add_layer("green", Place::Inside(ghost)).unwrap();
+    paint(&mut doc, green, rect(13, 5, 6, 6), [0, 228, 54, 255]);
+    doc.set_opacity(ghost, 128).unwrap();
+
+    let mask = doc.add_layer("mask", Place::Top).unwrap();
+    for i in 0..8 {
+        paint(
+            &mut doc,
+            mask,
+            rect(15 + i, 8 + i.min(7), 1, 8 - i.min(7)),
+            [194, 195, 199, 255],
+        );
+    }
+    let stripes = doc.add_layer("stripes", Place::Inside(mask)).unwrap();
+    for y in (0..16).step_by(2) {
+        paint(&mut doc, stripes, rect(0, y, 24, 1), [255, 163, 0, 255]);
+    }
+
+    let composite = doc.composite(0, rect(0, 0, 24, 16)).unwrap();
+    octobit_golden::check_rgba("core/composite.png", &composite);
+
+    // The colors of a rectangle match the whole image.
+    let part = doc.composite(0, rect(9, 4, 7, 9)).unwrap();
+    for y in 0..9 {
+        for x in 0..7 {
+            assert_eq!(part.get(x, y), composite.get(9 + x, 4 + y));
+        }
+    }
+    assert_ne!(composite.get(0, 0), Some(Rgba8::opaque(255, 0, 255)));
 }
