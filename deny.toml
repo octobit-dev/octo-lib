@@ -14,3 +14,9 @@ allow = [
 ]
 # The list is a policy, so licenses no dependency uses yet are expected.
 unused-allowed-license = "allow"
+
+# PyO3 needs target-lexicon at build time, through pyo3-build-config. The LLVM exception
+# only adds permissions to Apache-2.0, and the crate is not part of any built package.
+[[licenses.exceptions]]
+crate = "target-lexicon"
+allow = ["Apache-2.0 WITH LLVM-exception"]

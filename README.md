@@ -12,6 +12,7 @@ Status: early development, milestone M0. The design document, roadmap and decisi
 | `octobit-pixel` | image to pixel art: downscaling, palette mapping, dithering, upscaling for print |
 | `octobit-lint` | lint rules for pixel art: orphan pixels, off-palette colors |
 | `octobit-wasm` | WebAssembly bindings, built into the npm package `@octobit-dev/lib`; not published as a crate |
+| `octobit-py` | Python bindings, built into the PyPI package `octobit`; not published as a crate |
 
 Other crates join the workspace when they have real code.
 
@@ -28,6 +29,8 @@ It holds colors with sRGB, linear RGB and OKLab conversions, palettes, indexed a
 `octobit-pixel` turns a photo or any image into pixel art in a given palette: downscaling, palette mapping in OKLab, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels and off-palette colors. Both join crates.io with the next release.
 
 For browsers and Node, the npm package `@octobit-dev/lib` (from the next release) holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines. See [its README](crates/octobit-wasm/npm/README.md).
+
+For Python, the package `octobit` (from the next release) holds palettes and canvases as NumPy arrays, replay of pixel change streams, color regions, lint rules, masks and templates: `pip install octobit`. See [its README](crates/octobit-py/README.md).
 
 ## Build
 

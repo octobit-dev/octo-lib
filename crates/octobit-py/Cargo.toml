@@ -1,0 +1,23 @@
+[package]
+name = "octobit-py"
+version.workspace = true
+description = "Python bindings of octo-lib, built into the PyPI package octobit"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "octobit"
+crate-type = ["cdylib"]
+# Tests run through pytest: a Rust test binary would need libpython to link.
+test = false
+doctest = false
+
+# PyO3 cannot build for WebAssembly, so the crate is empty there.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+octobit-core = { workspace = true, features = ["png"] }
+octobit-pixel.workspace = true
+octobit-lint.workspace = true
+numpy = "0.30.0"
+pyo3 = { version = "0.30.1", features = ["abi3-py310"] }

@@ -1,0 +1,61 @@
+# octobit
+
+Python bindings of [octo-lib](https://github.com/octobit-dev/octo-lib), a deterministic pixel art engine written in Rust. Pixels go in and out as NumPy arrays.
+
+## Install
+
+```
+pip install octobit
+```
+
+Wheels need Python 3.10 or newer and NumPy 1.24 or newer.
+
+## Example
+
+Replay a stream of pixel events and take a snapshot every 1000 events:
+
+```python
+import numpy as np
+import octobit
+
+palette = octobit.Palette([(255, 255, 255), (0, 0, 0), (230, 40, 40)])
+canvas = octobit.Canvas(64, 64, palette)
+
+# One row per event: x, y, palette index.
+events = np.array([[3, 4, 1], [5, 6, 2], [3, 4, 2]] * 1000)
+
+for applied, pixels in octobit.replay(canvas, events, every=1000):
+    print(applied, np.count_nonzero(pixels))
+```
+
+Find connected regions, lint findings and the pixels a template still needs, all as NumPy arrays:
+
+```python
+labels, table = canvas.regions("eight")  # table columns: index, size, x, y, width, height
+large = table[table[:, 1] >= 10]
+
+orphans = octobit.orphan_pixels(canvas)  # (x, y) rows
+off = octobit.off_palette(octobit.decode_png(data), palette)
+
+template = octobit.Template(np.array([[1, 2], [2, 1]]), x=10, y=10)
+matched, total, remaining = template.progress(canvas)
+canvas.apply(remaining)  # completes the template
+
+usable = octobit.mask(64, 64, "circle")  # 1 for usable pixels, 0 for the rest
+points = octobit.line(0, 0, 63, 20)  # (x, y) rows
+```
+
+Palette files are read and written as text, so the caller does the file I/O:
+
+```python
+palette = octobit.Palette.read(open("pico-8.hex").read())  # .hex, .gpl or .pal
+gpl = palette.to_gpl("PICO-8")
+```
+
+`Canvas.upscale(4)` and `Canvas.scale2x()` return enlarged canvases with the same palette.
+
+`Canvas.apply` applies a batch at once, `Canvas.diff` and `Canvas.diff_rect` list the changes between two canvases, and `Canvas.to_png` and `Canvas.from_png` read and write indexed PNG. Invalid sizes, palettes, coordinates, indices, PNG data and palette files raise `octobit.OctoError`, a subclass of `ValueError`.
+
+## License
+
+MIT OR Apache-2.0, at your option.

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "octobit"
+description = "Deterministic pixel art engine: palettes, indexed canvases, replay of pixel changes, color regions and lint rules"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+keywords = ["pixel-art", "palette", "indexed-color", "image"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Multimedia :: Graphics",
+]
+dependencies = ["numpy>=1.24"]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/octobit-dev/octo-lib"
+
+[tool.maturin]
+module-name = "octobit"

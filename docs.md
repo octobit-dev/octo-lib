@@ -198,9 +198,9 @@ M0 checklist:
 | Where | Name |
 | --- | --- |
 | GitHub | `octobit-dev/octo-lib`, later `octobit-dev/studio` |
-| crates.io | `octobit-core`, `octobit-tools`, `octobit-pixel`, `octobit-lint`, `octobit-editor`, `octobit-py`, `octobit-cli` |
+| crates.io | `octobit-core`, `octobit-tools`, `octobit-pixel`, `octobit-lint`, `octobit-editor`, `octobit-cli` |
 | npm | `@octobit-dev/lib` |
-| PyPI | `octobit` (free in September 2026; check again before the first release) |
+| PyPI | `octobit`, built from `octobit-py` (still free on 2026-12-23) |
 | CLI binary | `octo` |
 | License | MIT OR Apache-2.0 |
 
@@ -277,6 +277,9 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | Layer opacity is a `u8`; legacy floats map by `round(clamp(f, 0, 1) * 255)` and are written back as the shortest decimal that reads the same | integer compositing; Studio's 2-decimal values round-trip unchanged |
 | 2026-12-23 | Compositing is integer source-over on straight-alpha sRGB, rounded half up; a group below full opacity is composited on its own, and children of a pixel layer are clipped to its pixels, as in Studio | the same bits on native and `wasm32`, and the same picture as Studio, whose files can hold layers dropped inside a pixel layer |
 | 2026-12-23 | History stores inverse edits: a pixel edit keeps only the changed rectangle, a structural edit the command plus the data it removed; 50 steps by default; a canvas resize can be undone | memory per step stays bounded; Studio's limit; Studio clears history on resize, which loses work |
+| 2026-12-23 | The PyPI package `octobit` is built from `octobit-py` with PyO3 and maturin as abi3 wheels for CPython 3.10 and newer; `octobit-py` is not published on crates.io and is empty on wasm targets | one wheel per platform covers every Python version; a crate of PyO3 classes has no Rust users |
+| 2026-12-23 | The Python API returns NumPy arrays: pixel changes as `(n, 3)` and positions as `(n, 2)` `uint32` rows, regions as a label image plus an `(n, 6)` table; invalid values raise `octobit.OctoError`, a `ValueError`, and wrong types `TypeError` | data and ML code works on whole arrays without Python code per pixel; one exception type is easy to catch |
+| 2026-12-23 | `target-lexicon` (Apache-2.0 WITH LLVM-exception) is allowed as a cargo-deny exception for that crate only | PyO3 needs it at build time and cannot leave it out; the LLVM exception only adds permissions to Apache-2.0, and the crate is not part of any built package |
 
 ## Links
 
