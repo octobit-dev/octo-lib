@@ -147,7 +147,8 @@ def generate_palette(image: NDArray[np.uint8], colors: int) -> Palette:
     """Picks a palette of at most colors colors, 1 to 256, for an RGBA image of shape
     (h, w, 4), with k-means in OKLab and no randomness. Colors are opaque and sorted by
     lightness; if the image has pixels with alpha below 128, transparent black comes first and
-    takes one of the slots. An image with few colors gets exactly those."""
+    takes one of the slots. An image with few colors gets exactly those. Counting the colors
+    needs up to 8 bytes of scratch memory per pixel."""
 
 class Template:
     """An image of palette indices placed on a canvas at (x, y), to compare canvases with.

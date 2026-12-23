@@ -310,8 +310,9 @@ export class Canvas {
  * Picks a palette of at most `colors` colors, 1 to 256, for an image with k-means in OKLab,
  * with no randomness. Colors are opaque and sorted by lightness; if the image has pixels with
  * alpha below 128, transparent black comes first and takes one of the slots. An image with
- * few colors gets exactly those. Returns the colors, 4 bytes (RGBA) each, in the form
- * `Canvas.create` takes. A copy.
+ * few colors gets exactly those. Counting the colors needs up to 8 bytes of scratch memory
+ * per pixel. Returns the colors, 4 bytes (RGBA) each, in the form `Canvas.create` takes. A
+ * copy.
  */
 export function generatePalette(image: RgbaImage, colors: number): Uint8Array;
 

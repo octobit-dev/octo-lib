@@ -598,10 +598,10 @@ test('package version matches the crates', () => {
   assert.equal(pkg.version, version);
 });
 
-test('package stays under 160 KB gzipped', () => {
+test('package stays under 136 KB gzipped', () => {
   const size = ['octobit.wasm', 'index.js'].reduce(
     (sum, name) => sum + gzipSync(readFileSync(new URL(name, npm)), { level: 9 }).length,
     0,
   );
-  assert.ok(size < 160 * 1024, `${size} bytes`);
+  assert.ok(size < 136 * 1024, `${size} bytes`);
 });

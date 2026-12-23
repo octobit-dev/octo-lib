@@ -1,7 +1,7 @@
 use octobit_core::{IndexedBuffer, Palette, RgbaBuffer};
 
 use crate::nearest::Nearest;
-use crate::neighbours::confirmed;
+use crate::neighbours::{confirmed_with, insertion_sort};
 use crate::{Finding, RgbaChange, Rule};
 
 /// Packs the four channels of a color into one `u32` for sorting and searching.
@@ -17,23 +17,14 @@ fn pack(pixel: [u8; 4]) -> u32 {
 ///
 /// Returns one [`Rule::OffPalette`] finding per pixel, in row-major order.
 pub fn off_palette(image: &RgbaBuffer, palette: &Palette) -> Vec<Finding> {
-    let mut colors: Vec<u32> = palette
-        .colors()
-        .iter()
-        .map(|c| pack([c.r, c.g, c.b, c.a]))
-        .collect();
-    colors.sort_unstable();
-    colors.dedup();
-    let has_transparent = palette.colors().iter().any(|c| c.a == 0);
-
+    let colors = Colors::new(palette);
     let (pixels, _) = image.as_bytes().as_chunks::<4>();
     // `RgbaBuffer` is never empty, so `width` is at least 1.
     let width = image.width() as usize;
     let mut findings = Vec::new();
     for (y, row) in (0u32..).zip(pixels.chunks_exact(width)) {
         for (x, &pixel) in (0u32..).zip(row) {
-            let transparent = pixel[3] == 0 && has_transparent;
-            if !transparent && colors.binary_search(&pack(pixel)).is_err() {
+            if !colors.contains(pixel) {
                 findings.push(Finding {
                     rule: Rule::OffPalette,
                     x,
@@ -43,6 +34,34 @@ pub fn off_palette(image: &RgbaBuffer, palette: &Palette) -> Vec<Finding> {
         }
     }
     findings
+}
+
+/// The colors of a palette, sorted for searching.
+struct Colors {
+    packed: Vec<u32>,
+    has_transparent: bool,
+}
+
+impl Colors {
+    fn new(palette: &Palette) -> Self {
+        let mut packed: Vec<u32> = palette
+            .colors()
+            .iter()
+            .map(|c| pack([c.r, c.g, c.b, c.a]))
+            .collect();
+        insertion_sort(&mut packed, |a, b| a < b);
+        packed.dedup();
+        let has_transparent = palette.colors().iter().any(|c| c.a == 0);
+        Self {
+            packed,
+            has_transparent,
+        }
+    }
+
+    /// Returns `true` if a pixel of this color is on the palette, as [`off_palette`] decides.
+    fn contains(&self, pixel: [u8; 4]) -> bool {
+        (pixel[3] == 0 && self.has_transparent) || self.packed.binary_search(&pack(pixel)).is_ok()
+    }
 }
 
 /// Finds pixels whose index is not in `palette`: the index is equal to or larger than the
@@ -83,8 +102,17 @@ pub fn fix_off_palette(
     palette: &Palette,
     findings: &[Finding],
 ) -> Vec<RgbaChange> {
+    let colors = Colors::new(palette);
+    let off = |x, y| {
+        image
+            .get(x, y)
+            .is_some_and(|c| !colors.contains([c.r, c.g, c.b, c.a]))
+    };
+    let targets = confirmed_with(findings, Rule::OffPalette, off, || {
+        off_palette(image, palette)
+    });
     let nearest = Nearest::new(palette);
-    confirmed(findings, &off_palette(image, palette), Rule::OffPalette)
+    targets
         .into_iter()
         .filter_map(|(x, y)| {
             let color = palette.get(nearest.index(image.get(x, y)?))?;
@@ -260,6 +288,24 @@ mod tests {
                 fixed.set(change.x, change.y, change.color).unwrap();
             }
             prop_assert!(off_palette(&fixed, &palette).is_empty());
+        }
+
+        /// Findings out of order or repeated give the same changes as in row-major order.
+        #[test]
+        fn fix_ignores_the_order_of_findings(
+            image in any_image(),
+            palette in any_palette(),
+            extra in (0u32..11, 0u32..11),
+        ) {
+            let mut findings = off_palette(&image, &palette);
+            let expected = fix_off_palette(&image, &palette, &findings);
+            let extra = Finding { rule: Rule::OffPalette, x: extra.0, y: extra.1 };
+            if !findings.contains(&extra) {
+                findings.push(extra);
+            }
+            findings.extend(findings.clone());
+            findings.reverse();
+            prop_assert_eq!(fix_off_palette(&image, &palette, &findings), expected);
         }
 
         #[test]
