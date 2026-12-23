@@ -518,6 +518,7 @@ impl Document {
         }
     }
 
+    #[cfg(feature = "octo")]
     pub(crate) fn model(&self) -> &Model {
         &self.model
     }
