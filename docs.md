@@ -216,6 +216,8 @@ Crates are published only when they contain real functionality. crates.io prohib
 - **The minimum supported Rust version** rises only in a minor release. Its value is open decision 4.
 - **Changelog.** Every pull request that changes behavior adds a line to `CHANGELOG.md` under Unreleased. The release pull request turns Unreleased into the new version, and the release workflow publishes that section as the GitHub release.
 - **1.0** comes no earlier than M3, when Studio runs on the engine and the API has met a real UI.
+- **A release per milestone part.** Unreleased stays under about 20 lines. Fixes and features Tessera needs in between go out as patch releases.
+- **Planned versions:** 0.5.0 closes M1 with the document model and `.octo` version 2. 0.6.0 adds `octobit-tools` and the `octo` CLI. 0.7.0 adds the `octobit-editor` facade, undoable selections, and documents in npm and Python. 0.8.0 adds history in `.octo` with the hash chain and signatures. 0.9.x holds fixes from moving Studio onto the engine. 1.0.0 comes with M3 and freezes `.octo` 2.0.
 
 ## Non-goals
 
@@ -337,6 +339,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | A cel's image ends within `i32` coordinates: x + width and y + height at most 2^31 | a writer can crop and offset any cel without overflow |
 | 2026-12-23 | Unknown ancillary chunks that are safe to copy stay in `Info` and are written back; unsafe ones are dropped | spec 3.5; the library cannot tell whether an edit broke what an unsafe chunk refers to |
 | 2026-12-23 | CI fuzzes `octo::read` with cargo-fuzz; `libfuzzer-sys` alone may use NCSA | spec section 8 asks for it; NCSA is permissive, and the fuzz crate is never published |
+| 2026-12-23 | A release follows each part of a milestone, with the planned versions 0.5 to 1.0 in Versioning | Unreleased had grown to 43 lines with two breaking changes; smaller releases are easier to adopt and check |
 
 ## Links
 

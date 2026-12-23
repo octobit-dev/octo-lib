@@ -24,7 +24,7 @@ Add the core crate to a Rust project:
 cargo add octobit-core
 ```
 
-It holds colors with sRGB, linear RGB and OKLab conversions, palettes, indexed and RGBA pixel buffers, snapshots and diffs, layered documents with undo, PNG read and write, animated GIF write, sprite sheets with the JSON data Aseprite writes, and OctoBit Studio's `.octo` files. API docs are on [docs.rs](https://docs.rs/octobit-core).
+It holds colors with sRGB, linear RGB, OKLab and OKLCH conversions, palettes, indexed and RGBA pixel buffers, snapshots and diffs, lines, shapes and selection masks, documents with indexed and RGBA layers, cels and undo, PNG read and write, animated GIF write, sprite sheets with the JSON data Aseprite writes, and `.octo` files: version 2, and version 1 from OctoBit Studio. API docs are on [docs.rs](https://docs.rs/octobit-core).
 
 `octobit-pixel` turns a photo or any image into pixel art in a given or generated palette: downscaling, palette mapping in OKLab, outlines, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels, doubles, off-palette, unused and near-duplicate colors and semi-transparent pixels, and can fix them. Both are on crates.io too: `cargo add octobit-pixel octobit-lint`.
 
