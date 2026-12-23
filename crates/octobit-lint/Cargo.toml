@@ -1,0 +1,17 @@
+[package]
+name = "octobit-lint"
+version.workspace = true
+description = "Pixel art lint rules of octo-lib, a deterministic pixel art engine: findings for orphan pixels and off-palette colors"
+keywords = ["pixel-art", "lint", "palette", "image", "gamedev"]
+categories = ["graphics", "multimedia::images", "game-development"]
+readme.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+octobit-core.workspace = true
+
+[dev-dependencies]
+octobit-golden = { path = "../octobit-golden" }
+proptest.workspace = true
