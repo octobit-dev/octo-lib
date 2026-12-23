@@ -5,9 +5,9 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use octobit_core::IndexedBuffer;
+use octobit_core::{IndexedBuffer, PixelChange, RgbaBuffer};
 
-use crate::OctoError;
+use crate::{OctoError, octo_error};
 
 /// An integer array: the input as given if it already is a NumPy array, or converted.
 pub(crate) struct IntArray<'py> {
@@ -139,4 +139,86 @@ pub(crate) fn pixels<'py>(
 ) -> PyResult<Bound<'py, PyArray2<u8>>> {
     let shape = [buffer.height() as usize, buffer.width() as usize];
     PyArray1::from_slice(py, buffer.pixels()).reshape(shape)
+}
+
+/// Converts a size from a NumPy shape to `u32`.
+fn size(n: usize) -> PyResult<u32> {
+    u32::try_from(n).map_err(|_| OctoError::new_err(format!("size {n} is too large")))
+}
+
+/// Reads a 2D integer array of shape `(height, width)` as an indexed buffer. Every value
+/// must be in `0..limit`.
+pub(crate) fn indexed(value: &Bound<'_, PyAny>, limit: u16, what: &str) -> PyResult<IndexedBuffer> {
+    let array = IntArray::new(value, what)?;
+    let [height, width] = array.shape[..] else {
+        return Err(OctoError::new_err(format!(
+            "{what} must have 2 dimensions, not {}",
+            array.shape.len()
+        )));
+    };
+    let bytes = if array.is_empty() {
+        Vec::new()
+    } else {
+        array.to_bytes(limit, what)?
+    };
+    IndexedBuffer::from_pixels(size(width)?, size(height)?, bytes).map_err(octo_error)
+}
+
+/// Reads an RGBA image from a NumPy `uint8` array of shape `(h, w, 4)`.
+pub(crate) fn rgba_image(image: &Bound<'_, PyAny>) -> PyResult<RgbaBuffer> {
+    let array = IntArray::new(image, "image")?;
+    let [height, width, 4] = array.shape[..] else {
+        return Err(OctoError::new_err(format!(
+            "image must have the shape (h, w, 4), not {:?}",
+            array.shape
+        )));
+    };
+    let bytes = if array.is_empty() {
+        Vec::new()
+    } else {
+        array.to_u8_exact("image")?.readonly().as_slice()?.to_vec()
+    };
+    RgbaBuffer::from_bytes(size(width)?, size(height)?, bytes).map_err(octo_error)
+}
+
+/// Creates an empty vector with room for `capacity` values. Raises `OctoError` instead of
+/// aborting when they do not fit in memory.
+pub(crate) fn try_vec<T>(capacity: usize) -> PyResult<Vec<T>> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(capacity)
+        .map_err(|_| OctoError::new_err(format!("{capacity} values do not fit in memory")))?;
+    Ok(values)
+}
+
+/// Turns `values` into a NumPy array of shape `(values.len() / columns, columns)` without
+/// copying them.
+pub(crate) fn table<'py, T: numpy::Element>(
+    py: Python<'py>,
+    values: Vec<T>,
+    columns: usize,
+) -> PyResult<Bound<'py, PyArray2<T>>> {
+    let rows = values.len() / columns;
+    PyArray1::from_vec(py, values).reshape([rows, columns])
+}
+
+/// Returns pixel changes as a NumPy `uint32` array of `(x, y, index)` rows.
+pub(crate) fn changes_table<'py>(
+    py: Python<'py>,
+    changes: &[PixelChange],
+) -> PyResult<Bound<'py, PyArray2<u32>>> {
+    let mut words = try_vec(changes.len().saturating_mul(3))?;
+    words.extend(changes.iter().flat_map(|c| [c.x, c.y, u32::from(c.index)]));
+    table(py, words, 3)
+}
+
+/// Returns `count` points as a NumPy `uint32` array of `(x, y)` rows.
+pub(crate) fn points_table<'py>(
+    py: Python<'py>,
+    points: impl Iterator<Item = (u32, u32)>,
+    count: usize,
+) -> PyResult<Bound<'py, PyArray2<u32>>> {
+    let mut words = try_vec(count.saturating_mul(2))?;
+    words.extend(points.flat_map(|(x, y)| [x, y]));
+    table(py, words, 2)
 }

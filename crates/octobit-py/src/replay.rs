@@ -60,6 +60,14 @@ pub fn replay(canvas: &PyCanvas, changes: &Bound<'_, PyAny>, every: i64) -> PyRe
         .filter(|&n| n > 0)
         .ok_or_else(|| OctoError::new_err(format!("every must be at least 1, not {every}")))?;
     let changes = arrays::changes(changes)?;
+    // A private copy: an int64 array passes through `arrays::changes` unchanged, and the
+    // caller could change it between chunks.
+    let owned = changes
+        .readonly()
+        .as_array()
+        .as_standard_layout()
+        .into_owned();
+    let changes = PyArray2::from_owned_array(changes.py(), owned);
     Ok(Replay {
         pixels: canvas.pixels.clone(),
         palette: canvas.palette.clone(),

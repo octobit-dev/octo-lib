@@ -3,7 +3,7 @@
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyUntypedArray};
 use pyo3::prelude::*;
 
-use octobit_core::{Palette, Rgba8};
+use octobit_core::{Palette, Rgba8, palette_file};
 
 use crate::arrays::IntArray;
 use crate::{OctoError, octo_error};
@@ -68,6 +68,49 @@ impl PyPalette {
     /// `(r, g, b, a)` tuple, or `None` if the palette does not hold it.
     fn index_of(&self, color: Vec<i64>) -> PyResult<Option<u8>> {
         Ok(self.0.index_of(rgba(color)?))
+    }
+
+    /// Reads a palette file from its text and detects the format from the first non-empty
+    /// line: `GIMP Palette` reads GPL, `JASC-PAL` reads PAL, anything else reads HEX.
+    #[staticmethod]
+    fn read(text: &str) -> PyResult<Self> {
+        palette_file::read(text).map(Self).map_err(octo_error)
+    }
+
+    /// Reads a Lospec `.hex` file: one `RRGGBB` or `RRGGBBAA` color per line, `#` optional.
+    #[staticmethod]
+    fn read_hex(text: &str) -> PyResult<Self> {
+        palette_file::read_hex(text).map(Self).map_err(octo_error)
+    }
+
+    /// Reads a GIMP `.gpl` file, with or without an alpha column. Color names are ignored.
+    #[staticmethod]
+    fn read_gpl(text: &str) -> PyResult<Self> {
+        palette_file::read_gpl(text).map(Self).map_err(octo_error)
+    }
+
+    /// Reads a JASC `.pal` file, as written by Paint Shop Pro.
+    #[staticmethod]
+    fn read_pal(text: &str) -> PyResult<Self> {
+        palette_file::read_pal(text).map(Self).map_err(octo_error)
+    }
+
+    /// Returns the palette as a Lospec `.hex` file: one lowercase `rrggbb` line per color,
+    /// `rrggbbaa` for colors that are not fully opaque.
+    fn to_hex(&self) -> String {
+        palette_file::write_hex(&self.0)
+    }
+
+    /// Returns the palette as a GIMP `.gpl` file with `name` in its `Name:` line. A palette
+    /// with a color that is not fully opaque gets an alpha column.
+    fn to_gpl(&self, name: &str) -> String {
+        palette_file::write_gpl(&self.0, name)
+    }
+
+    /// Returns the palette as a JASC `.pal` file with `\r\n` line endings. Raises `OctoError`
+    /// for a color that is not fully opaque, because the format has no alpha.
+    fn to_pal(&self) -> PyResult<String> {
+        palette_file::write_pal(&self.0).map_err(octo_error)
     }
 
     fn __repr__(&self) -> String {

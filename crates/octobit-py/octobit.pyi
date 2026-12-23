@@ -1,12 +1,14 @@
-"""Deterministic pixel art engine: palettes, indexed canvases and replay of pixel changes."""
+"""Deterministic pixel art engine: palettes, indexed canvases, replay of pixel changes,
+regions, lint rules, masks, templates and palette files."""
 
 from collections.abc import Iterator, Sequence
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 class OctoError(ValueError):
-    """An invalid size, palette, coordinate, palette index or PNG file."""
+    """An invalid size, palette, coordinate, palette index, PNG or palette file."""
 
 class Palette:
     """An ordered list of 1 to 256 RGBA colors. Canvas pixels refer to colors by index."""
@@ -21,6 +23,28 @@ class Palette:
     def index_of(self, color: Sequence[int]) -> int | None:
         """Returns the index of the first color equal to an (r, g, b) or (r, g, b, a) tuple,
         or None if the palette does not hold it."""
+    @staticmethod
+    def read(text: str) -> Palette:
+        """Reads a palette file and detects the format from the first non-empty line:
+        "GIMP Palette" reads GPL, "JASC-PAL" reads PAL, anything else reads HEX."""
+    @staticmethod
+    def read_hex(text: str) -> Palette:
+        """Reads a Lospec .hex file: one RRGGBB or RRGGBBAA color per line, # optional."""
+    @staticmethod
+    def read_gpl(text: str) -> Palette:
+        """Reads a GIMP .gpl file, with or without an alpha column. Names are ignored."""
+    @staticmethod
+    def read_pal(text: str) -> Palette:
+        """Reads a JASC .pal file, as written by Paint Shop Pro."""
+    def to_hex(self) -> str:
+        """Returns the palette as a Lospec .hex file: one lowercase rrggbb line per color,
+        rrggbbaa for colors that are not fully opaque."""
+    def to_gpl(self, name: str) -> str:
+        """Returns the palette as a GIMP .gpl file with name in its Name: line. A palette
+        with a color that is not fully opaque gets an alpha column."""
+    def to_pal(self) -> str:
+        """Returns the palette as a JASC .pal file with \\r\\n line endings. Raises OctoError
+        for a color that is not fully opaque."""
     def __eq__(self, other: object) -> bool: ...
 
 class Canvas:
@@ -54,6 +78,29 @@ class Canvas:
         rectangle (x, y, width, height) around the listed pixels, or None for an empty batch."""
     def diff(self, other: Canvas) -> NDArray[np.uint32]:
         """Returns the (x, y, index) rows that turn this canvas into other, in row order."""
+    def diff_rect(
+        self, other: Canvas, x: int, y: int, width: int, height: int
+    ) -> NDArray[np.uint32]:
+        """Returns the (x, y, index) rows inside the rectangle that turn this canvas into
+        other, in row order. The rectangle must lie inside the canvas; an empty one gives
+        no rows."""
+    def regions(
+        self, connectivity: Literal["four", "eight"] = "four"
+    ) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:
+        """Splits the canvas into connected areas of one palette index. "four" connects
+        edge neighbours, "eight" also corner neighbours.
+
+        Returns (labels, table). labels has the shape (height, width) and holds the region
+        of every pixel. table has the shape (n, 6), row i for region i, with the columns
+        index, size, x, y, width, height: the palette index, the pixel count and the
+        bounding rectangle. Regions are numbered in the order a row-by-row scan meets their
+        first pixel."""
+    def upscale(self, factor: int) -> Canvas:
+        """Returns a new canvas factor times as wide and high, with the same palette. Every
+        pixel becomes a factor x factor block."""
+    def scale2x(self) -> Canvas:
+        """Returns a new canvas twice as wide and high, with the same palette, scaled with
+        Scale2x: diagonal steps are rounded off and no new index appears."""
     def copy(self) -> Canvas:
         """Returns an independent copy of the canvas."""
     def to_png(self) -> bytes:
@@ -77,3 +124,62 @@ def replay(canvas: Canvas, changes: ArrayLike, every: int) -> Replay:
 
 def decode_png(data: bytes) -> NDArray[np.uint8]:
     """Decodes a PNG of any color type into a uint8 RGBA array of shape (h, w, 4)."""
+
+class Template:
+    """An image of palette indices placed on a canvas at (x, y), to compare canvases with.
+    Pixels with the skip index do not count; parts past the right or bottom edge of the
+    canvas are clipped."""
+
+    def __init__(
+        self, image: Canvas | ArrayLike, x: int, y: int, skip: int | None = None
+    ) -> None:
+        """Places image, a Canvas or a 2D integer array of palette indices of shape
+        (height, width), with its top left corner at (x, y)."""
+    @property
+    def x(self) -> int:
+        """Column of the top left corner on the canvas."""
+    @property
+    def y(self) -> int:
+        """Row of the top left corner on the canvas."""
+    @property
+    def skip(self) -> int | None:
+        """The palette index that does not count, or None."""
+    def progress(self, canvas: Canvas) -> tuple[int, int, NDArray[np.uint32]]:
+        """Returns (matched, total, remaining): template pixels the canvas matches, template
+        pixels that count, and the (x, y, index) rows that still differ, in row order.
+        canvas.apply(remaining) completes the template."""
+    def damage(self, before: Canvas, after: Canvas) -> NDArray[np.uint32]:
+        """Returns the (x, y, index) rows of template pixels that matched in before and
+        differ in after, in row order. after.apply(damage) repairs them."""
+
+ORPHAN_PIXEL: Literal["orphan-pixel"]
+"""Stable id of the orphan pixel rule."""
+
+OFF_PALETTE: Literal["off-palette"]
+"""Stable id of the off-palette rule."""
+
+def orphan_pixels(canvas: Canvas) -> NDArray[np.uint32]:
+    """Returns the (x, y) rows, in row order, of pixels with no neighbour of their own
+    palette index among the up to 8 pixels around them."""
+
+def off_palette(image: NDArray[np.uint8], palette: Palette) -> NDArray[np.uint32]:
+    """Returns the (x, y) rows, in row order, of pixels of an RGBA image of shape (h, w, 4)
+    whose exact color is not in palette. A fully transparent pixel is on the palette when
+    the palette has any fully transparent color."""
+
+def mask(
+    width: int, height: int, shape: Literal["full", "square", "circle", "triangle"]
+) -> NDArray[np.uint8]:
+    """Returns the usable pixels of a width x height canvas of shape as a uint8 array of
+    shape (height, width), 1 for usable and 0 for not. "square" is the largest centered
+    square, "circle" the circle inside it, "triangle" has its base along the bottom edge
+    and its apex at the middle of the top edge."""
+
+def mask_from_alpha(image: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    """Returns 1 where the alpha of an RGBA image of shape (h, w, 4) is 128 or more, else 0,
+    as a uint8 array of shape (h, w)."""
+
+def line(x0: int, y0: int, x1: int, y1: int) -> NDArray[np.uint32]:
+    """Returns the pixels of a straight line from (x0, y0) to (x1, y1), both included, as
+    (x, y) rows in drawing order: max(|dx|, |dy|) + 1 Bresenham pixels. Raises OctoError for
+    a line longer than 2**26 pixels."""

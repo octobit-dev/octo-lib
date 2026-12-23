@@ -4,10 +4,10 @@ use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-use octobit_core::{IndexedBuffer, Palette, Rect, RgbaBuffer, png};
-use octobit_pixel::{Dither, downscale, map_to_palette};
+use octobit_core::{Connectivity, IndexedBuffer, Palette, Rect, Regions, png};
+use octobit_pixel::{Dither, downscale, map_to_palette, scale2x, upscale};
 
-use crate::arrays::{self, IntArray};
+use crate::arrays;
 use crate::palette::PyPalette;
 use crate::{OctoError, octo_error};
 
@@ -20,8 +20,11 @@ pub struct PyCanvas {
     pub(crate) palette: Palette,
 }
 
+/// The label image and the region table that `Canvas.regions` returns.
+type RegionArrays<'py> = (Bound<'py, PyArray2<u32>>, Bound<'py, PyArray2<u32>>);
+
 /// Converts a size or coordinate from Python, which may be negative or too large.
-fn coordinate(value: i64, what: &str) -> PyResult<u32> {
+pub(crate) fn coordinate(value: i64, what: &str) -> PyResult<u32> {
     u32::try_from(value).map_err(|_| {
         OctoError::new_err(format!("{what} is {value}, outside the range 0 to 2^32-1"))
     })
@@ -57,24 +60,8 @@ impl PyCanvas {
     /// Creates a canvas from a 2D integer array of palette indices, shape `(height, width)`.
     #[staticmethod]
     fn from_array(array: &Bound<'_, PyAny>, palette: PyRef<'_, PyPalette>) -> PyResult<Self> {
-        let array = IntArray::new(array, "array")?;
-        let [height, width] = array.shape[..] else {
-            return Err(OctoError::new_err(format!(
-                "array must have 2 dimensions, not {}",
-                array.shape.len()
-            )));
-        };
         let limit = palette.0.colors().len() as u16;
-        let bytes = if array.is_empty() {
-            Vec::new()
-        } else {
-            array.to_bytes(limit, "array")?
-        };
-        let size = |n: usize| {
-            u32::try_from(n).map_err(|_| OctoError::new_err(format!("size {n} is too large")))
-        };
-        let pixels =
-            IndexedBuffer::from_pixels(size(width)?, size(height)?, bytes).map_err(octo_error)?;
+        let pixels = arrays::indexed(array, limit, "array")?;
         Ok(Self {
             pixels,
             palette: palette.0.clone(),
@@ -136,11 +123,84 @@ impl PyCanvas {
     /// NumPy `uint32` array of `(x, y, index)` rows in row order. Palettes are not compared.
     fn diff<'py>(&self, py: Python<'py>, other: &Self) -> PyResult<Bound<'py, PyArray2<u32>>> {
         let changes = self.pixels.diff(&other.pixels).map_err(octo_error)?;
-        let words: Vec<u32> = changes
-            .iter()
-            .flat_map(|c| [c.x, c.y, u32::from(c.index)])
-            .collect();
-        PyArray1::from_vec(py, words).reshape([changes.len(), 3])
+        arrays::changes_table(py, &changes)
+    }
+
+    /// Returns the changes inside the rectangle at (`x`, `y`) of `width` x `height` pixels
+    /// that turn this canvas into `other`, a canvas of the same size, as a NumPy `uint32`
+    /// array of `(x, y, index)` rows in row order. The rectangle must lie inside the canvas;
+    /// an empty one gives no changes.
+    fn diff_rect<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Self,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+    ) -> PyResult<Bound<'py, PyArray2<u32>>> {
+        let rect = Rect {
+            x: coordinate(x, "x")?,
+            y: coordinate(y, "y")?,
+            width: coordinate(width, "width")?,
+            height: coordinate(height, "height")?,
+        };
+        let changes = self
+            .pixels
+            .diff_rect(&other.pixels, rect)
+            .map_err(octo_error)?;
+        arrays::changes_table(py, &changes)
+    }
+
+    /// Splits the canvas into connected areas of one palette index. `connectivity` is
+    /// `"four"` (edge neighbours) or `"eight"` (edge and corner neighbours).
+    ///
+    /// Returns `(labels, table)`. `labels` is a NumPy `uint32` array of shape
+    /// `(height, width)` with the region of every pixel. `table` is a `uint32` array of shape
+    /// `(n, 6)`, row `i` for region `i`, with the columns `index, size, x, y, width, height`:
+    /// the palette index, the pixel count and the bounding rectangle. Regions are numbered in
+    /// the order a row-by-row scan meets their first pixel.
+    #[pyo3(signature = (connectivity = "four"))]
+    fn regions<'py>(&self, py: Python<'py>, connectivity: &str) -> PyResult<RegionArrays<'py>> {
+        let connectivity = match connectivity {
+            "four" => Connectivity::Four,
+            "eight" => Connectivity::Eight,
+            other => {
+                return Err(OctoError::new_err(format!(
+                    "unknown connectivity {other:?}, expected \"four\" or \"eight\""
+                )));
+            }
+        };
+        let regions = Regions::find(&self.pixels, connectivity).map_err(octo_error)?;
+        let mut labels = arrays::try_vec(regions.labels().len())?;
+        labels.extend_from_slice(regions.labels());
+        let mut rows = arrays::try_vec(regions.regions().len().saturating_mul(6))?;
+        rows.extend(regions.regions().iter().flat_map(|r| {
+            [
+                u32::from(r.index),
+                r.size,
+                r.rect.x,
+                r.rect.y,
+                r.rect.width,
+                r.rect.height,
+            ]
+        }));
+        let labels = arrays::table(py, labels, self.pixels.width() as usize)?;
+        Ok((labels, arrays::table(py, rows, 6)?))
+    }
+
+    /// Returns a new canvas `factor` times as wide and high, with the same palette. Every
+    /// pixel becomes a `factor` x `factor` block.
+    fn upscale(&self, factor: i64) -> PyResult<Self> {
+        let pixels = upscale(&self.pixels, coordinate(factor, "factor")?).map_err(octo_error)?;
+        Ok(self.with_pixels(pixels))
+    }
+
+    /// Returns a new canvas twice as wide and high, with the same palette, scaled with
+    /// Scale2x: diagonal steps are rounded off and no new index appears.
+    fn scale2x(&self) -> PyResult<Self> {
+        let pixels = scale2x(&self.pixels).map_err(octo_error)?;
+        Ok(self.with_pixels(pixels))
     }
 
     /// Returns an independent copy of the canvas.
@@ -177,17 +237,14 @@ impl PyCanvas {
             }
         };
         let (width, height) = (coordinate(width, "width")?, coordinate(height, "height")?);
-        let image = rgba_image(image)?;
+        let image = arrays::rgba_image(image)?;
         let small = if (width, height) == (image.width(), image.height()) {
             image
         } else {
             downscale(&image, width, height).map_err(octo_error)?
         };
         let pixels = map_to_palette(&small, &self.palette, dither).map_err(octo_error)?;
-        Ok(Self {
-            pixels,
-            palette: self.palette.clone(),
-        })
+        Ok(self.with_pixels(pixels))
     }
 
     fn __repr__(&self) -> String {
@@ -201,6 +258,14 @@ impl PyCanvas {
 }
 
 impl PyCanvas {
+    /// A new canvas with `pixels` and the palette of this one.
+    fn with_pixels(&self, pixels: IndexedBuffer) -> Self {
+        Self {
+            pixels,
+            palette: self.palette.clone(),
+        }
+    }
+
     fn outside(&self, x: i64, y: i64) -> PyErr {
         OctoError::new_err(format!(
             "({x}, {y}) is outside the {}x{} canvas",
@@ -259,26 +324,6 @@ pub(crate) fn apply_rows(
         width: x1 - x0 + 1,
         height: y1 - y0 + 1,
     }))
-}
-
-/// Reads an RGBA image from a NumPy `uint8` array of shape `(h, w, 4)`.
-fn rgba_image(image: &Bound<'_, PyAny>) -> PyResult<RgbaBuffer> {
-    let array = IntArray::new(image, "image")?;
-    let [height, width, 4] = array.shape[..] else {
-        return Err(OctoError::new_err(format!(
-            "image must have the shape (h, w, 4), not {:?}",
-            array.shape
-        )));
-    };
-    let bytes = if array.is_empty() {
-        Vec::new()
-    } else {
-        array.to_u8_exact("image")?.readonly().as_slice()?.to_vec()
-    };
-    let size = |n: usize| {
-        u32::try_from(n).map_err(|_| OctoError::new_err(format!("size {n} is too large")))
-    };
-    RgbaBuffer::from_bytes(size(width)?, size(height)?, bytes).map_err(octo_error)
 }
 
 /// Decodes a PNG of any color type into a NumPy `uint8` array of shape `(h, w, 4)`.
