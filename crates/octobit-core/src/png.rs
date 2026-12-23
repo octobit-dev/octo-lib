@@ -13,7 +13,7 @@ use crate::{BufferError, IndexedBuffer, Palette, PaletteError, Rgba8, RgbaBuffer
 
 /// Largest image the decoder accepts, in pixels: 64 Mi, for example 8192x8192. Larger
 /// images are rejected before their pixels are allocated.
-const MAX_DECODED_PIXELS: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_DECODED_PIXELS: usize = 64 * 1024 * 1024;
 
 /// Errors from reading or writing PNG files.
 #[derive(Debug, Clone, PartialEq, Eq)]

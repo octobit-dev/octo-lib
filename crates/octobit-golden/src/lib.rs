@@ -4,9 +4,11 @@
 //! the expected file and compares pixels and palette exactly, so a different PNG encoder
 //! setting never fails a test, but a single changed pixel does.
 //!
-//! When a check fails, the actual image is written to `target/golden-actual/` with the same
-//! name, so the pull request can show before and after. To accept an intended change, run the
-//! tests with `OCTOBIT_BLESS=1`, which rewrites the expected files:
+//! [`check_text`] compares text, such as JSON, line by line.
+//!
+//! When a check fails, the actual image or text is written to `target/golden-actual/` with the
+//! same name, so the pull request can show before and after. To accept an intended change,
+//! run the tests with `OCTOBIT_BLESS=1`, which rewrites the expected files:
 //!
 //! ```text
 //! OCTOBIT_BLESS=1 cargo test -p octobit-core
@@ -142,6 +144,42 @@ fn rgba_problem(expected: &RgbaBuffer, actual: &RgbaBuffer) -> Option<String> {
     first_difference(expected_pixels, actual_pixels, actual.width())
 }
 
+/// Checks text, for example JSON, against the expected file `tests/golden/<name>`. Line endings
+/// in the expected file are read as `\n`, so a checkout with `\r\n` endings still passes.
+pub fn check_text(name: &str, actual: &str) {
+    if blessing() {
+        write(&expected_path(name), actual.as_bytes());
+        return;
+    }
+    let expected = String::from_utf8_lossy(&read(name)).replace("\r\n", "\n");
+    if let Some(problem) = text_problem(&expected, actual) {
+        fail(name, &problem, actual.as_bytes());
+    }
+}
+
+/// Describes the first line where two texts differ, or returns `None`.
+fn text_problem(expected: &str, actual: &str) -> Option<String> {
+    if expected == actual {
+        return None;
+    }
+    let mut expected_lines = expected.lines();
+    let mut actual_lines = actual.lines();
+    for line in 1.. {
+        match (expected_lines.next(), actual_lines.next()) {
+            (Some(e), Some(a)) if e == a => continue,
+            (None, None) => break,
+            (e, a) => {
+                return Some(format!(
+                    "line {line} differs: expected {:?}, got {:?}",
+                    e.unwrap_or("end of text"),
+                    a.unwrap_or("end of text")
+                ));
+            }
+        }
+    }
+    Some("the texts differ at the end of a line".to_string())
+}
+
 /// Describes how many pixels differ and where the first one is, or returns `None`.
 fn first_difference<T: PartialEq + std::fmt::Debug>(
     expected: &[T],
@@ -168,7 +206,7 @@ fn fail(name: &str, problem: &str, encoded: &[u8]) -> ! {
     let path = actual_path(name);
     write(&path, encoded);
     panic!(
-        "golden image {name}: {problem}.\nThe actual image is in {}.\nIf the change is intended, \
+        "golden file {name}: {problem}.\nThe actual output is in {}.\nIf the change is intended, \
          run the tests with {BLESS}=1 and show before and after in the pull request.",
         path.display()
     );
@@ -208,6 +246,23 @@ mod tests {
             Some("the palette differs".to_string())
         );
         assert_eq!(indexed_problem(&image, &palette, &image, &palette), None);
+    }
+
+    #[test]
+    fn reports_the_first_differing_line() {
+        assert_eq!(
+            text_problem("a\nb\nc", "a\nx\nc"),
+            Some("line 2 differs: expected \"b\", got \"x\"".to_string())
+        );
+        assert_eq!(
+            text_problem("a\nb", "a"),
+            Some("line 2 differs: expected \"b\", got \"end of text\"".to_string())
+        );
+        assert_eq!(
+            text_problem("a\n", "a"),
+            Some("the texts differ at the end of a line".to_string())
+        );
+        assert_eq!(text_problem("a\n", "a\n"), None);
     }
 
     #[test]

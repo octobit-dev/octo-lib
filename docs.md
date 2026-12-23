@@ -299,6 +299,12 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | OKLCH colors with chroma under 1e-5 are gray, with chroma 0 and hue 0 | grays from 8-bit sRGB have rounding noise under 3e-7, so their hue would be random |
 | 2026-12-23 | `Oklch::map_to_srgb_gamut` lowers chroma at fixed lightness and hue to the largest chroma inside, found from where each cubic channel leaves 0 to 1 | a shifted hue stays put, where clipping bends it; inside chroma can have gaps, so plain bisection lands on the wrong edge |
 | 2026-12-23 | `Oklch::is_in_srgb_gamut` checks the linear channels in `f64`, within 1e-5 of 0 to 1 | the same answer on every target; 8-bit colors converted to OKLCH land up to 1.8e-6 outside |
+| 2026-12-23 | Sprite sheet JSON follows Aseprite's `--sheet --data`, hash and array; `frame` leaves out inner padding | game engines and their importers already read it; with padding inside, a sprite would shift by the padding |
+| 2026-12-23 | Sheet JSON is behind a `json` feature, on by default; the layout needs no feature | the layout has no dependencies; `json` names what `serde` adds and can serve other JSON output |
+| 2026-12-23 | Packed sheets use a bottom-left skyline over 13 widths and prefer a squarer sheet | no randomness; GPUs limit the longer side |
+| 2026-12-23 | `pack_indexed` takes the transparent index; with `None` nothing is trimmed and gaps get index 0 | a document has one transparent index, as in Aseprite and `.octo`, and a color with alpha 0 may still be drawn |
+| 2026-12-23 | Sheet frames are named `0`, `1`, ... without a title, `<title> <i>` with one, and a single frame just `<title>` | Phaser looks frames up by index; Aseprite names frames this way |
+| 2026-12-23 | `Tag` lives in `animation`, with repeat and color as in `.octo` | sheets use it now and `Document` will |
 
 ## Links
 
