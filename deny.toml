@@ -14,9 +14,17 @@ allow = [
 ]
 # The list is a policy, so licenses no dependency uses yet are expected.
 unused-allowed-license = "allow"
+# This file also serves the fuzz workspace in fuzz/, so each exception is unused in one of them.
+unused-license-exception = "allow"
 
 # PyO3 needs target-lexicon at build time, through pyo3-build-config. The LLVM exception
 # only adds permissions to Apache-2.0, and the crate is not part of any built package.
 [[licenses.exceptions]]
 crate = "target-lexicon"
 allow = ["Apache-2.0 WITH LLVM-exception"]
+
+# The fuzz target in fuzz/ needs libfuzzer-sys, which bundles LLVM's libFuzzer under NCSA.
+# NCSA is a permissive BSD-style license, and the fuzz crate is never published.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]

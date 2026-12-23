@@ -52,3 +52,29 @@ jobs:
           VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop -m crates/octobit-py/Cargo.toml
       - name: Test through the Python API
         run: .venv/bin/pytest crates/octobit-py/tests
+
+  # Fuzzes the .octo reader for 2 minutes (spec/octo.md, section 8). The malloc limit is the
+  # 256 MiB cap on one chunk plus headroom; the RSS limit leaves room for 1 GiB of images.
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install nightly --profile minimal && rustup default nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+      - name: Fuzz the reader
+        working-directory: fuzz
+        run: |
+          mkdir -p corpus/octo_read
+          cargo fuzz run octo_read corpus/octo_read ../tests/octo ../tests/octo/bad -- \
+            -dict=octo.dict -max_total_time=120 -rss_limit_mb=2560 -malloc_limit_mb=512
+      - name: Upload the crash
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
