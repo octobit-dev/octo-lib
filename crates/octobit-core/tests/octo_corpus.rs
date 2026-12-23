@@ -6,7 +6,8 @@
 //! hold what the canonical writer never writes, such as stored images, unknown chunks,
 //! fields of a later minor version, palette ramps and metadata that is not text; a small
 //! generator below builds them from a canonical file, without an `iNDX`, which is optional.
-//! `bad/<name>.octo` are invalid files, and [`bad_files`] names the error of each. Every
+//! `bad/<name>.octo` are invalid files, and [`bad_files`] names the error of each.
+//! `v1/studio.octo` is a version 1 file for the bindings, see [`version_1`]. Every
 //! file is compared byte by byte, so a writer change that changes one fails here;
 //! `OCTOBIT_BLESS=1` rewrites the files.
 
@@ -15,7 +16,7 @@
 mod octo_support;
 
 use octo_support::{RawChunk, find, join, split};
-use octobit_core::octo::{self, Info, Limit, OctoError, OctoFile, ReadOptions, View};
+use octobit_core::octo::{self, Info, Limit, OctoError, OctoFile, ReadOptions, V1Info, View};
 use octobit_core::{Document, Palette, PixelFormat, Place, Rect, Rgba8};
 
 fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
@@ -518,4 +519,67 @@ fn bad_files() {
         options.allow_draft = allow_draft;
         assert_eq!(octo::read(&stored, &options).err(), Some(error), "{name}");
     }
+}
+
+/// A version 1 file, as the legacy Studio saves it, for the tests of the bindings: RGBA
+/// layers, one inside a group below full opacity, a hidden one, and a palette whose first
+/// color is transparent, which becomes the transparent index. Version 1 holds one frame.
+#[test]
+fn version_1() {
+    let palette = Palette::new(vec![
+        Rgba8::TRANSPARENT,
+        Rgba8::opaque(255, 0, 77),
+        Rgba8::opaque(41, 173, 255),
+    ])
+    .unwrap();
+    let mut doc = Document::with_palette(8, 6, palette, Some(0)).unwrap();
+    doc.set_color_mode(PixelFormat::Rgba);
+    let sky = doc.add_layer("sky", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.write_rgba(
+        sky,
+        0,
+        rect(0, 0, 8, 3),
+        &[41, 173, 255, 255].repeat(24),
+        None,
+    )
+    .unwrap();
+    let fx = doc.add_group("fx", Place::Top).unwrap();
+    let dot = doc
+        .add_layer("dot", Place::Inside(fx), PixelFormat::Rgba)
+        .unwrap();
+    let dot_pixels: Vec<u8> = (0..9)
+        .flat_map(|i| {
+            if i % 2 == 0 {
+                [255, 0, 77, 255]
+            } else {
+                [0; 4]
+            }
+        })
+        .collect();
+    doc.write_rgba(dot, 0, rect(2, 2, 3, 3), &dot_pixels, None)
+        .unwrap();
+    doc.set_opacity(fx, 160).unwrap();
+    let hidden = doc
+        .add_layer("hidden", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(hidden, 0, rect(0, 5, 8, 1), &[255; 32], None)
+        .unwrap();
+    doc.set_visible(hidden, false).unwrap();
+    let mut info = V1Info::default();
+    info.id = "studio".to_owned();
+    info.name = "studio".to_owned();
+
+    let path = "../octo/v1/studio.octo";
+    octobit_golden::check_bytes(path, &octo::write_v1(&doc, &info).unwrap());
+    let stored = octobit_golden::read_bytes(path);
+    let Ok(OctoFile::V1(read, read_info)) = octo::read(&stored, &ReadOptions::default()) else {
+        panic!("studio.octo does not read as version 1");
+    };
+    assert_eq!(read_info.name, "studio");
+    assert_eq!(read.transparent_index(), Some(0));
+    assert_eq!(read.color_mode(), PixelFormat::Rgba);
+    assert_eq!(read.frame_count(), 1);
+    let composite = read.composite(0, rect(0, 0, 8, 6)).unwrap();
+    octobit_golden::check_rgba("../octo/v1/studio-0.png", &composite);
+    assert_eq!(composite, doc.composite(0, rect(0, 0, 8, 6)).unwrap());
 }

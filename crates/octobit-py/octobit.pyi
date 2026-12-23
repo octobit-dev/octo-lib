@@ -1,14 +1,52 @@
 """Deterministic pixel art engine: palettes, indexed canvases, replay of pixel changes,
-regions, lint rules and fixes, masks, templates and palette files."""
+regions, lint rules and fixes, masks, templates, palette files, layered documents with undo
+and .octo files."""
 
 from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager
 from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+ErrorCode = Literal[
+    "invalid-argument",
+    "out-of-memory",
+    "out-of-bounds",
+    "index-out-of-palette",
+    "invalid-png",
+    "invalid-palette",
+    "invalid-palette-file",
+    "unknown-layer",
+    "not-pixel-layer",
+    "locked",
+    "frame-out-of-range",
+    "invalid-move",
+    "too-deep",
+    "last-frame",
+    "format-mismatch",
+    "no-transparent-index",
+    "invalid-octo",
+    "unsupported-octo",
+    "draft",
+    "limit",
+]
+
 class OctoError(ValueError):
-    """An invalid size, palette, coordinate, palette index, PNG or palette file."""
+    """An invalid size, palette, coordinate, palette index, layer, frame, PNG, palette file
+    or .octo file. An integer argument outside int64 raises it too, with the code
+    invalid-argument. A call that raises it changes nothing.
+
+    >>> try:
+    ...     octobit.Document(4, 4).layer(7)
+    ... except octobit.OctoError as e:
+    ...     print(e.code)
+    unknown-layer
+    """
+
+    code: ErrorCode | None
+    """A stable code, the same as in the npm package. None only for an OctoError that
+    Python code raises itself."""
 
 class Palette:
     """An ordered list of 1 to 256 RGBA colors. Canvas pixels refer to colors by index."""
@@ -159,7 +197,8 @@ class Template:
         self, image: Canvas | ArrayLike, x: int, y: int, skip: int | None = None
     ) -> None:
         """Places image, a Canvas or a 2D integer array of palette indices of shape
-        (height, width), with its top left corner at (x, y)."""
+        (height, width), with its top left corner at (x, y). An array value outside 0 to 255
+        raises OctoError invalid-argument."""
     @property
     def x(self) -> int:
         """Column of the top left corner on the canvas."""
@@ -284,3 +323,222 @@ def line(x0: int, y0: int, x1: int, y1: int) -> NDArray[np.int32]:
     int32 (x, y) rows in drawing order: max(|dx|, |dy|) + 1 Bresenham pixels. Points may be
     negative. Raises OctoError for a coordinate outside int32 or a line longer than 2**26
     pixels."""
+
+ColorMode = Literal["indexed", "rgba"]
+LayerKind = Literal["indexed", "rgba", "group"]
+ChangeKind = Literal[
+    "pixels", "cel", "layer", "layers", "frames", "canvas", "palette", "color-mode"
+]
+
+class Change:
+    """What a call changed, frozen and compared by value. layer is set for pixels, cel and
+    layer; frame for pixels and cel; rect, (x, y, width, height) on the canvas, for pixels
+    only. pixels means redraw rect, cel means read Document.cel again, the other kinds
+    redraw everything."""
+
+    kind: ChangeKind
+    layer: int | None
+    frame: int | None
+    rect: tuple[int, int, int, int] | None
+
+class Layer:
+    """A layer at the time of the call, frozen and compared by value. Ids start at 1 and are
+    never reused. parent is None at the root; children are ids bottom to top: the layers of a
+    group, or the layers clipped to a pixel layer. opacity is 0 to 255."""
+
+    id: int
+    name: str
+    kind: LayerKind
+    visible: bool
+    locked: bool
+    opacity: int
+    parent: int | None
+    children: tuple[int, ...]
+
+class Cel:
+    """Where a cel's image lies on the canvas, frozen and compared by value. x and y may be
+    negative; pixels off the canvas are kept."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+    opacity: int
+
+class OctoInfo:
+    """What a .octo file keeps next to the document (name, metadata, editor state, unknown
+    chunks that are safe to copy), carried from read_octo to write_octo unread."""
+
+    @property
+    def version(self) -> int:
+        """The version of the file it was read from, 1 or 2. write_octo always writes 2."""
+
+class Document:
+    """A layered document with frames, a palette and undo history. Every edit is one undo
+    step and returns a list of Change; an empty list means nothing changed and no step. A
+    call that raises changes nothing. Use a document from one thread at a time: while
+    composite or write_octo runs on it, an edit from another thread raises RuntimeError.
+
+    >>> doc = octobit.Document(16, 16, "rgba")
+    >>> ink = doc.add_layer("ink")
+    >>> white = np.full((1, 2, 4), 255, dtype=np.uint8)
+    >>> [c.rect for c in doc.write_rgba(ink, 0, 2, 3, white)]
+    [None, (2, 3, 2, 1)]
+    >>> [c.kind for c in doc.undo()]
+    ['cel', 'pixels']
+    """
+
+    def __init__(self, width: int, height: int, color_mode: ColorMode = "indexed") -> None:
+        """An empty document: one frame of 100 ms, no layers, a palette of one transparent
+        color that is also the transparent index 0, and nothing to undo. Sides are 1 to
+        65535 pixels with at most 64 Mi pixels."""
+    @staticmethod
+    def with_palette(
+        width: int, height: int, palette: Palette, transparent_index: int | None
+    ) -> Document:
+        """An indexed document with a palette and a transparent index, or None if every
+        index is a color.
+
+        >>> pico = octobit.Palette([(0, 0, 0, 0), (255, 0, 77), (41, 173, 255)])
+        >>> doc = octobit.Document.with_palette(32, 32, pico, 0)
+        """
+    @property
+    def width(self) -> int: ...
+    @property
+    def height(self) -> int: ...
+    @property
+    def color_mode(self) -> ColorMode:
+        """The format a UI offers for new layers and export. Layers keep their own."""
+    @property
+    def transparent_index(self) -> int | None:
+        """The palette index that draws nothing, or None."""
+    @property
+    def frame_count(self) -> int: ...
+    @property
+    def can_undo(self) -> bool: ...
+    @property
+    def can_redo(self) -> bool: ...
+    @property
+    def palette(self) -> Palette: ...
+    def frame_durations(self) -> list[int]:
+        """How long each frame shows, in milliseconds."""
+    def layers(self) -> list[Layer]:
+        """Every layer, depth first: each list bottom to top, a group before its children."""
+    def layer(self, id: int) -> Layer:
+        """One layer. Raises OctoError unknown-layer."""
+    def cel(self, layer: int, frame: int) -> Cel | None:
+        """The cel of a layer in a frame, or None for no cel or a group. Raises OctoError
+        frame-out-of-range for a missing frame."""
+    def composite(
+        self, frame: int = 0, rect: tuple[int, int, int, int] | None = None
+    ) -> NDArray[np.uint8]:
+        """The composite of frame inside rect, (x, y, width, height), the whole canvas by
+        default, as a new uint8 array of shape (height, width, 4). An empty rectangle or one
+        outside the canvas raises OctoError out-of-bounds, a missing frame
+        frame-out-of-range.
+
+        >>> doc.composite(0, (0, 0, 4, 2)).shape
+        (2, 4, 4)
+        """
+    def cel_pixels(self, layer: int, frame: int) -> NDArray[np.uint8] | None:
+        """A copy of the cel's whole image: shape (h, w) for an indexed layer, (h, w, 4) for
+        RGBA. None for no cel or a group. Raises OctoError frame-out-of-range for a missing
+        frame."""
+    def add_layer(
+        self,
+        name: str,
+        kind: LayerKind | None = None,
+        *,
+        above: int | None = None,
+        below: int | None = None,
+        inside: int | None = None,
+    ) -> int:
+        """Adds a layer of kind, the color mode by default, and returns its id. At most one
+        of above, below and inside, each a layer id; none puts it on top of the root list.
+
+        >>> fx = doc.add_layer("fx", "group")
+        >>> glow = doc.add_layer("glow", "rgba", inside=fx)
+        """
+    def remove_layer(self, id: int) -> list[Change]:
+        """Removes a layer and its children."""
+    def rename_layer(self, id: int, name: str) -> list[Change]: ...
+    def move_layer(
+        self,
+        id: int,
+        *,
+        above: int | None = None,
+        below: int | None = None,
+        inside: int | None = None,
+    ) -> list[Change]:
+        """Moves a layer as add_layer places one. Raises OctoError invalid-move for a place
+        relative to the layer itself or inside its own subtree."""
+    def set_visible(self, id: int, visible: bool) -> list[Change]: ...
+    def set_locked(self, id: int, locked: bool) -> list[Change]:
+        """A locked layer refuses pixel writes with OctoError locked."""
+    def set_opacity(self, id: int, opacity: int) -> list[Change]:
+        """Sets the layer opacity, 0 to 255."""
+    def add_frame(self, index: int | None = None) -> list[Change]:
+        """Inserts a frame of 100 ms without cels at index, 0 to frame_count, the end by
+        default."""
+    def remove_frame(self, index: int) -> list[Change]:
+        """Removes a frame and its cels. Raises OctoError last-frame for the only one."""
+    def move_frame(self, src: int, dst: int) -> list[Change]: ...
+    def set_frame_duration(self, frame: int, duration: int) -> list[Change]:
+        """Sets how long a frame shows, 1 to 65535 milliseconds."""
+    def write_indexed(
+        self, layer: int, frame: int, x: int, y: int, pixels: ArrayLike
+    ) -> list[Change]:
+        """Writes a 2D integer array of palette indices, shape (h, w), with its top left at
+        (x, y) on the canvas. The transparent index erases. Creates or grows the cel; linked
+        cels change too. Raises OctoError frame-out-of-range for a missing frame.
+
+        >>> ink = doc.add_layer("ink", "indexed")
+        >>> changes = doc.write_indexed(ink, 0, x=4, y=4, pixels=[[1, 2], [2, 1]])
+        """
+    def write_rgba(
+        self, layer: int, frame: int, x: int, y: int, image: NDArray[np.uint8]
+    ) -> list[Change]:
+        """Writes a uint8 RGBA array of shape (h, w, 4); alpha 0 erases. Otherwise as
+        write_indexed."""
+    def set_palette(self, palette: Palette) -> list[Change]:
+        """Replaces the palette. Raises OctoError index-out-of-palette if a pixel uses an
+        index the new palette lacks."""
+    def resize_canvas(
+        self, width: int, height: int, offset_x: int = 0, offset_y: int = 0
+    ) -> list[Change]:
+        """Resizes the canvas and moves every cel by the offset, which may be negative."""
+    def undo(self) -> list[Change]: ...
+    def redo(self) -> list[Change]: ...
+    def begin_step(self) -> None:
+        """Edits until end_step undo as one step. Steps nest; the outermost counts. Call
+        end_step also after an error, or use step()."""
+    def end_step(self) -> None: ...
+    def step(self) -> AbstractContextManager[None]:
+        """with doc.step(): runs begin_step and end_step, also when the block raises. Edits
+        made before an exception stay, as one undo step.
+
+        >>> with doc.step():
+        ...     doc.set_opacity(ink, 128)
+        ...     doc.rename_layer(ink, "line")
+        """
+    def __eq__(self, other: object) -> bool:
+        """Same size, frames, palette, layers, cels, pixels and ids. History is not
+        compared."""
+
+def read_octo(
+    data: bytes | bytearray | memoryview, allow_draft: bool = False
+) -> tuple[Document, OctoInfo]:
+    """Reads a .octo file of version 1 or 2 from bytes or any other C-contiguous buffer of
+    bytes, without copying it. Version 2 drafts (every file until the format
+    freezes) raise OctoError draft unless allow_draft is set.
+
+    >>> doc, info = octobit.read_octo(open("hero.octo", "rb").read(), allow_draft=True)
+    """
+
+def write_octo(document: Document, info: OctoInfo | None = None) -> bytes:
+    """Writes a version 2 .octo file, the same bytes for the same document and info on every
+    platform. Pass the info from read_octo to keep the file's name, metadata and editor
+    state.
+
+    >>> open("hero.octo", "wb").write(octobit.write_octo(doc, info))
+    """

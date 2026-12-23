@@ -3,11 +3,11 @@
 use numpy::{PyArray1, PyArray2, PyArrayDyn, PyArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyMemoryView};
 
 use octobit_core::{IndexedBuffer, PixelChange, RgbaBuffer};
 
-use crate::{OctoError, octo_error};
+use crate::errors::{Code, error, octo_error};
 
 /// An integer array: the input as given if it already is a NumPy array, or converted.
 pub(crate) struct IntArray<'py> {
@@ -21,11 +21,14 @@ impl<'py> IntArray<'py> {
     /// dtype, because `numpy.asarray([])` is a float array.
     pub(crate) fn new(value: &Bound<'py, PyAny>, what: &str) -> PyResult<Self> {
         let numpy = value.py().import("numpy")?;
-        let array = numpy.call_method1("asarray", (value,)).map_err(|error| {
-            if error.is_instance_of::<PyValueError>(value.py()) {
-                OctoError::new_err(format!("{what} is not a regular array: {error}"))
+        let array = numpy.call_method1("asarray", (value,)).map_err(|cause| {
+            if cause.is_instance_of::<PyValueError>(value.py()) {
+                error(
+                    Code::InvalidArgument,
+                    format!("{what} is not a regular array: {cause}"),
+                )
             } else {
-                error
+                cause
             }
         })?;
         let shape: Vec<usize> = array.getattr("shape")?.extract()?;
@@ -60,13 +63,13 @@ impl<'py> IntArray<'py> {
     }
 
     /// Returns the values as bytes, row by row. Every value must be in `0..limit`, with
-    /// `limit` at most 256.
-    pub(crate) fn to_bytes(&self, limit: u16, what: &str) -> PyResult<Vec<u8>> {
+    /// `limit` at most 256; a value outside raises `OctoError` with `code`.
+    pub(crate) fn to_bytes(&self, limit: u16, code: Code, what: &str) -> PyResult<Vec<u8>> {
         if self.is_u8()? {
             let array = self.contiguous("uint8")?.cast_into::<PyArrayDyn<u8>>()?;
             let bytes = array.readonly().as_slice()?.to_vec();
             if let Some(&value) = bytes.iter().find(|&&v| u16::from(v) >= limit) {
-                return Err(out_of_range(what, i64::from(value), limit));
+                return Err(out_of_range(code, what, i64::from(value), limit));
             }
             return Ok(bytes);
         }
@@ -79,7 +82,7 @@ impl<'py> IntArray<'py> {
                 u8::try_from(value)
                     .ok()
                     .filter(|&v| u16::from(v) < limit)
-                    .ok_or_else(|| out_of_range(what, value, limit))
+                    .ok_or_else(|| out_of_range(code, what, value, limit))
             })
             .collect()
     }
@@ -108,11 +111,11 @@ impl<'py> IntArray<'py> {
     }
 }
 
-fn out_of_range(what: &str, value: i64, limit: u16) -> PyErr {
-    OctoError::new_err(format!(
-        "{what} holds {value}, outside the range 0 to {}",
-        limit - 1
-    ))
+fn out_of_range(code: Code, what: &str, value: i64, limit: u16) -> PyErr {
+    error(
+        code,
+        format!("{what} holds {value}, outside the range 0 to {}", limit - 1),
+    )
 }
 
 /// Reads rows of integer pixel changes `(x, y, index)` as a C-contiguous `int64` array of
@@ -134,10 +137,13 @@ pub(crate) fn rows<'py>(
         return Ok(PyArray2::zeros(py, [0, columns], false));
     }
     if array.shape.len() != 2 || array.shape[1] != columns {
-        return Err(OctoError::new_err(format!(
-            "{what} must have the shape (n, {columns}), not {:?}",
-            array.shape
-        )));
+        return Err(error(
+            Code::InvalidArgument,
+            format!(
+                "{what} must have the shape (n, {columns}), not {:?}",
+                array.shape
+            ),
+        ));
     }
     Ok(array.to_i64()?.cast_into::<PyArray2<i64>>()?)
 }
@@ -149,10 +155,10 @@ pub(crate) fn values(value: &Bound<'_, PyAny>, what: &str) -> PyResult<Vec<i64>>
         return Ok(Vec::new());
     }
     if array.shape.len() != 1 {
-        return Err(OctoError::new_err(format!(
-            "{what} must have the shape (n,), not {:?}",
-            array.shape
-        )));
+        return Err(error(
+            Code::InvalidArgument,
+            format!("{what} must have the shape (n,), not {:?}", array.shape),
+        ));
     }
     Ok(array.to_i64()?.readonly().as_slice()?.to_vec())
 }
@@ -168,51 +174,116 @@ pub(crate) fn pixels<'py>(
 
 /// Converts a size from a NumPy shape to `u32`.
 fn size(n: usize) -> PyResult<u32> {
-    u32::try_from(n).map_err(|_| OctoError::new_err(format!("size {n} is too large")))
+    u32::try_from(n).map_err(|_| error(Code::InvalidArgument, format!("size {n} is too large")))
 }
 
 /// Reads a 2D integer array of shape `(height, width)` as an indexed buffer. Every value
-/// must be in `0..limit`.
-pub(crate) fn indexed(value: &Bound<'_, PyAny>, limit: u16, what: &str) -> PyResult<IndexedBuffer> {
+/// must be in `0..limit`, or `OctoError` with `code` is raised.
+pub(crate) fn indexed(
+    value: &Bound<'_, PyAny>,
+    limit: u16,
+    code: Code,
+    what: &str,
+) -> PyResult<IndexedBuffer> {
+    let (width, height, bytes) = indices(value, limit, code, what)?;
+    IndexedBuffer::from_pixels(width, height, bytes).map_err(octo_error)
+}
+
+/// Reads a 2D integer array of shape `(height, width)` as `(width, height, bytes)`, row by
+/// row. Every value must be in `0..limit`, or `OctoError` with `code` is raised. Either size
+/// may be 0.
+pub(crate) fn indices(
+    value: &Bound<'_, PyAny>,
+    limit: u16,
+    code: Code,
+    what: &str,
+) -> PyResult<(u32, u32, Vec<u8>)> {
     let array = IntArray::new(value, what)?;
     let [height, width] = array.shape[..] else {
-        return Err(OctoError::new_err(format!(
-            "{what} must have 2 dimensions, not {}",
-            array.shape.len()
-        )));
+        return Err(error(
+            Code::InvalidArgument,
+            format!("{what} must have 2 dimensions, not {}", array.shape.len()),
+        ));
     };
     let bytes = if array.is_empty() {
         Vec::new()
     } else {
-        array.to_bytes(limit, what)?
+        array.to_bytes(limit, code, what)?
     };
-    IndexedBuffer::from_pixels(size(width)?, size(height)?, bytes).map_err(octo_error)
+    Ok((size(width)?, size(height)?, bytes))
+}
+
+/// Views a C-contiguous buffer of bytes, such as `bytes`, `bytearray` or `memoryview`, as a
+/// NumPy `uint8` array without copying it. The array keeps the buffer exported, so a
+/// `bytearray` cannot be resized while it lives.
+///
+/// # Errors
+///
+/// Raises `TypeError` if `value` is not a buffer, is not C-contiguous or has items of more
+/// than one byte.
+pub(crate) fn byte_buffer<'py>(
+    value: &Bound<'py, PyAny>,
+    what: &str,
+) -> PyResult<Bound<'py, PyArray1<u8>>> {
+    let view = PyMemoryView::from(value)?;
+    let contiguous: bool = view.getattr("c_contiguous")?.extract()?;
+    let item: usize = view.getattr("itemsize")?.extract()?;
+    if !contiguous || item != 1 {
+        return Err(PyTypeError::new_err(format!(
+            "{what} must be a C-contiguous buffer of bytes"
+        )));
+    }
+    let kwargs = PyDict::new(value.py());
+    kwargs.set_item("dtype", "uint8")?;
+    Ok(value
+        .py()
+        .import("numpy")?
+        .call_method("frombuffer", (view,), Some(&kwargs))?
+        .cast_into::<PyArray1<u8>>()?)
 }
 
 /// Reads an RGBA image from a NumPy `uint8` array of shape `(h, w, 4)`.
 pub(crate) fn rgba_image(image: &Bound<'_, PyAny>) -> PyResult<RgbaBuffer> {
+    let (width, height, array) = rgba(image)?;
+    let bytes = match array {
+        Some(array) => array.readonly().as_slice()?.to_vec(),
+        None => Vec::new(),
+    };
+    RgbaBuffer::from_bytes(width, height, bytes).map_err(octo_error)
+}
+
+/// The width, the height and, unless it is empty, the C-contiguous `uint8` array of an RGBA
+/// image.
+pub(crate) type Rgba<'py> = (u32, u32, Option<Bound<'py, PyArrayDyn<u8>>>);
+
+/// Reads a NumPy `uint8` array of shape `(h, w, 4)` without copying it if it is already
+/// C-contiguous. Either size may be 0.
+pub(crate) fn rgba<'py>(image: &Bound<'py, PyAny>) -> PyResult<Rgba<'py>> {
     let array = IntArray::new(image, "image")?;
     let [height, width, 4] = array.shape[..] else {
-        return Err(OctoError::new_err(format!(
-            "image must have the shape (h, w, 4), not {:?}",
-            array.shape
-        )));
+        return Err(error(
+            Code::InvalidArgument,
+            format!("image must have the shape (h, w, 4), not {:?}", array.shape),
+        ));
     };
     let bytes = if array.is_empty() {
-        Vec::new()
+        None
     } else {
-        array.to_u8_exact("image")?.readonly().as_slice()?.to_vec()
+        Some(array.to_u8_exact("image")?)
     };
-    RgbaBuffer::from_bytes(size(width)?, size(height)?, bytes).map_err(octo_error)
+    Ok((size(width)?, size(height)?, bytes))
 }
 
 /// Creates an empty vector with room for `capacity` values. Raises `OctoError` instead of
 /// aborting when they do not fit in memory.
 pub(crate) fn try_vec<T>(capacity: usize) -> PyResult<Vec<T>> {
     let mut values = Vec::new();
-    values
-        .try_reserve_exact(capacity)
-        .map_err(|_| OctoError::new_err(format!("{capacity} values do not fit in memory")))?;
+    values.try_reserve_exact(capacity).map_err(|_| {
+        error(
+            Code::OutOfMemory,
+            format!("{capacity} values do not fit in memory"),
+        )
+    })?;
     Ok(values)
 }
 

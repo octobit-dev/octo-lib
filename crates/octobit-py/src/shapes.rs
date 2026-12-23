@@ -7,7 +7,7 @@ use octobit_core::{Mask, Shape};
 
 use crate::arrays;
 use crate::canvas::coordinate;
-use crate::{OctoError, octo_error};
+use crate::errors::{Code, Int, error, octo_error};
 
 /// Returns the bytes of `mask` as a NumPy `uint8` array of shape `(height, width)`.
 fn mask_array<'py>(py: Python<'py>, mask: &Mask) -> PyResult<Bound<'py, PyArray2<u8>>> {
@@ -23,8 +23,8 @@ fn mask_array<'py>(py: Python<'py>, mask: &Mask) -> PyResult<Bound<'py, PyArray2
 #[pyfunction]
 pub fn mask<'py>(
     py: Python<'py>,
-    width: i64,
-    height: i64,
+    width: Int,
+    height: Int,
     shape: &str,
 ) -> PyResult<Bound<'py, PyArray2<u8>>> {
     let shape = match shape {
@@ -33,9 +33,12 @@ pub fn mask<'py>(
         "circle" => Shape::Circle,
         "triangle" => Shape::Triangle,
         other => {
-            return Err(OctoError::new_err(format!(
-                "unknown shape {other:?}, expected \"full\", \"square\", \"circle\" or \"triangle\""
-            )));
+            return Err(error(
+                Code::InvalidArgument,
+                format!(
+                    "unknown shape {other:?}, expected \"full\", \"square\", \"circle\" or \"triangle\""
+                ),
+            ));
         }
     };
     let mask = Mask::new(
@@ -66,19 +69,20 @@ pub fn mask_from_alpha<'py>(
 #[pyfunction]
 pub fn line<'py>(
     py: Python<'py>,
-    x0: i64,
-    y0: i64,
-    x1: i64,
-    y1: i64,
+    x0: Int,
+    y0: Int,
+    x1: Int,
+    y1: Int,
 ) -> PyResult<Bound<'py, PyArray2<i32>>> {
     let from = (signed(x0, "x0")?, signed(y0, "y0")?);
     let to = (signed(x1, "x1")?, signed(y1, "y1")?);
     let pixels = octobit_core::line(from, to);
     let count = pixels.size_hint().0;
     if count > MAX_LINE {
-        return Err(OctoError::new_err(format!(
-            "a line of {count} pixels is longer than the limit of {MAX_LINE}"
-        )));
+        return Err(error(
+            Code::OutOfMemory,
+            format!("a line of {count} pixels is longer than the limit of {MAX_LINE}"),
+        ));
     }
     let mut words = arrays::try_vec(count.saturating_mul(2))?;
     words.extend(pixels.flat_map(|(x, y)| [x, y]));
@@ -86,11 +90,12 @@ pub fn line<'py>(
 }
 
 /// Converts a point coordinate of `line` to `i32`.
-fn signed(value: i64, what: &str) -> PyResult<i32> {
+fn signed(Int(value): Int, what: &str) -> PyResult<i32> {
     i32::try_from(value).map_err(|_| {
-        OctoError::new_err(format!(
-            "{what} is {value}, outside the range -2^31 to 2^31-1"
-        ))
+        error(
+            Code::InvalidArgument,
+            format!("{what} is {value}, outside the range -2^31 to 2^31-1"),
+        )
     })
 }
 

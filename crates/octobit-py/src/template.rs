@@ -7,7 +7,7 @@ use octobit_core::{IndexedBuffer, Template};
 
 use crate::arrays;
 use crate::canvas::{PyCanvas, coordinate};
-use crate::{OctoError, octo_error};
+use crate::errors::{Code, Int, error, octo_error};
 
 /// An image of palette indices placed on a canvas at (`x`, `y`), to compare canvases with.
 /// The image uses the canvas palette. Pixels with the `skip` index do not count; parts past
@@ -26,15 +26,18 @@ impl PyTemplate {
     /// integer array of palette indices of shape `(height, width)`, each from 0 to 255.
     #[new]
     #[pyo3(signature = (image, x, y, skip = None))]
-    fn new(image: &Bound<'_, PyAny>, x: i64, y: i64, skip: Option<i64>) -> PyResult<Self> {
+    fn new(image: &Bound<'_, PyAny>, x: Int, y: Int, skip: Option<Int>) -> PyResult<Self> {
         let image = match image.cast::<PyCanvas>() {
             Ok(canvas) => canvas.borrow().pixels.clone(),
-            Err(_) => arrays::indexed(image, 256, "image")?,
+            Err(_) => arrays::indexed(image, 256, Code::InvalidArgument, "image")?,
         };
         let skip = skip
-            .map(|index| {
+            .map(|Int(index)| {
                 u8::try_from(index).map_err(|_| {
-                    OctoError::new_err(format!("skip is {index}, outside the range 0 to 255"))
+                    error(
+                        Code::InvalidArgument,
+                        format!("skip is {index}, outside the range 0 to 255"),
+                    )
                 })
             })
             .transpose()?;
