@@ -336,6 +336,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | A pixel layer keeps its cels in a map by frame, not one slot per frame | memory follows the cels; 65535 layers and frames would need about 100 GB |
 | 2026-12-23 | A cel's image ends within `i32` coordinates: x + width and y + height at most 2^31 | a writer can crop and offset any cel without overflow |
 | 2026-12-23 | Unknown ancillary chunks that are safe to copy stay in `Info` and are written back; unsafe ones are dropped | spec 3.5; the library cannot tell whether an edit broke what an unsafe chunk refers to |
+| 2026-12-23 | CI fuzzes `octo::read` with cargo-fuzz; `libfuzzer-sys` alone may use NCSA | spec section 8 asks for it; NCSA is permissive, and the fuzz crate is never published |
 
 ## Links
 
