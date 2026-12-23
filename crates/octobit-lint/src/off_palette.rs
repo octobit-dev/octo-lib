@@ -1,6 +1,8 @@
 use octobit_core::{IndexedBuffer, Palette, RgbaBuffer};
 
-use crate::{Finding, Rule};
+use crate::nearest::Nearest;
+use crate::neighbours::confirmed;
+use crate::{Finding, RgbaChange, Rule};
 
 /// Packs the four channels of a color into one `u32` for sorting and searching.
 fn pack(pixel: [u8; 4]) -> u32 {
@@ -66,6 +68,31 @@ pub fn off_palette_indexed(image: &IndexedBuffer, palette: &Palette) -> Vec<Find
     findings
 }
 
+/// Returns the changes that fix the given off-palette findings of an RGBA image: each pixel
+/// takes the palette color nearest to it in OKLab, the lower index on a tie.
+///
+/// The rules are those of `map_to_palette` in `octobit-pixel` without dithering: a pixel with
+/// alpha below 128 takes the first fully transparent palette color, if there is one. Every
+/// other pixel takes one of the palette colors that are not fully transparent, compared by
+/// color only, or any palette color if all of them are transparent.
+///
+/// Findings of other rules and pixels that [`off_palette`] does not report are skipped.
+/// Returns the changes in row-major order.
+pub fn fix_off_palette(
+    image: &RgbaBuffer,
+    palette: &Palette,
+    findings: &[Finding],
+) -> Vec<RgbaChange> {
+    let nearest = Nearest::new(palette);
+    confirmed(findings, &off_palette(image, palette), Rule::OffPalette)
+        .into_iter()
+        .filter_map(|(x, y)| {
+            let color = palette.get(nearest.index(image.get(x, y)?))?;
+            Some(RgbaChange { x, y, color })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +149,36 @@ mod tests {
         let findings = off_palette_indexed(&image, &palette);
         assert_eq!(positions(&findings), [(2, 0), (0, 1)]);
         assert!(findings.iter().all(|f| f.rule == Rule::OffPalette));
+    }
+
+    #[test]
+    fn fix_takes_the_nearest_color() {
+        let red = Rgba8::opaque(200, 0, 0);
+        let palette = Palette::new(vec![Rgba8::TRANSPARENT, BLACK, WHITE, red]).unwrap();
+        let image = rgba(
+            4,
+            &[
+                Rgba8::opaque(240, 240, 240),
+                Rgba8::opaque(180, 20, 10),
+                Rgba8::new(255, 255, 255, 100),
+                Rgba8::new(10, 10, 10, 128),
+            ],
+        );
+        let changes = fix_off_palette(&image, &palette, &off_palette(&image, &palette));
+        let colors: Vec<Rgba8> = changes.iter().map(|c| c.color).collect();
+        assert_eq!(colors, [WHITE, red, Rgba8::TRANSPARENT, BLACK]);
+    }
+
+    #[test]
+    fn fix_skips_pixels_on_the_palette() {
+        let palette = Palette::new(vec![BLACK, WHITE]).unwrap();
+        let image = rgba(2, &[BLACK, WHITE]);
+        let finding = Finding {
+            rule: Rule::OffPalette,
+            x: 0,
+            y: 0,
+        };
+        assert!(fix_off_palette(&image, &palette, &[finding]).is_empty());
     }
 
     fn any_color() -> impl Strategy<Value = Rgba8> {
@@ -187,6 +244,22 @@ mod tests {
             let keys: Vec<(u32, u32)> =
                 off_palette(&image, &palette).iter().map(|f| (f.y, f.x)).collect();
             prop_assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+
+        #[test]
+        fn fix_puts_palette_colors_at_every_finding(image in any_image(), palette in any_palette()) {
+            let findings = off_palette(&image, &palette);
+            let changes = fix_off_palette(&image, &palette, &findings);
+            prop_assert_eq!(changes.len(), findings.len());
+            prop_assert!(changes.iter().all(|c| palette.contains(c.color)));
+            let keys: Vec<(u32, u32)> = changes.iter().map(|c| (c.y, c.x)).collect();
+            prop_assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+
+            let mut fixed = image.clone();
+            for change in &changes {
+                fixed.set(change.x, change.y, change.color).unwrap();
+            }
+            prop_assert!(off_palette(&fixed, &palette).is_empty());
         }
 
         #[test]
