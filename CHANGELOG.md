@@ -4,6 +4,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 
 - `octobit-core`: `LinearRgb` and `Oklab` color conversions, with the same bits on every target.
@@ -51,7 +53,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 - `octobit-core`: `Rgba8`, `Palette` with 1 to 256 colors, and `IndexedBuffer` with snapshots, `diff` and `apply`.
 
-[Unreleased]: https://github.com/octobit-dev/octo-lib/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/octobit-dev/octo-lib/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/octobit-dev/octo-lib/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/octobit-dev/octo-lib/compare/octobit-core-v0.2.0...v0.3.0
 [0.2.0]: https://github.com/octobit-dev/octo-lib/compare/octobit-core-v0.1.0...octobit-core-v0.2.0
 [0.1.0]: https://github.com/octobit-dev/octo-lib/tree/octobit-core-v0.1.0

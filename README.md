@@ -26,11 +26,11 @@ cargo add octobit-core
 
 It holds colors with sRGB, linear RGB and OKLab conversions, palettes, indexed and RGBA pixel buffers, snapshots and diffs, layered documents with undo, PNG read and write, animated GIF write, and OctoBit Studio's `.octo` files. API docs are on [docs.rs](https://docs.rs/octobit-core).
 
-`octobit-pixel` turns a photo or any image into pixel art in a given or generated palette: downscaling, palette mapping in OKLab, outlines, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels, doubles, off-palette, unused and near-duplicate colors and semi-transparent pixels, and can fix them. Both join crates.io with the next release.
+`octobit-pixel` turns a photo or any image into pixel art in a given or generated palette: downscaling, palette mapping in OKLab, outlines, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels, doubles, off-palette, unused and near-duplicate colors and semi-transparent pixels, and can fix them. Both are on crates.io too: `cargo add octobit-pixel octobit-lint`.
 
-For browsers and Node, the npm package `@octobit-dev/lib` (from the next release) holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines. See [its README](crates/octobit-wasm/npm/README.md).
+For browsers and Node, the npm package `@octobit-dev/lib` holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines: `npm install @octobit-dev/lib`. See [its README](crates/octobit-wasm/npm/README.md).
 
-For Python, the package `octobit` (from the next release) holds palettes and canvases as NumPy arrays, replay of pixel change streams, color regions, lint rules, masks and templates: `pip install octobit`. See [its README](crates/octobit-py/README.md).
+For Python, the package `octobit` holds palettes and canvases as NumPy arrays, replay of pixel change streams, color regions, lint rules, masks and templates: `pip install octobit`. See [its README](crates/octobit-py/README.md).
 
 ## Build
 
