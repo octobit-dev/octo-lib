@@ -30,7 +30,8 @@
 //! indexed or RGBA layers and groups. Each layer has at most one [`Cel`] per frame, an
 //! [`Image`] at a position on the canvas; linked cels share one image. A document composites
 //! any rectangle of a frame and keeps undo history. The `octo` module, on by default, reads
-//! and writes OctoBit Studio's `.octo` files.
+//! and writes `.octo` files: version 2, the format of octo-lib, and version 1 from the legacy
+//! Studio.
 //!
 //! ```
 //! use octobit_core::{IndexedBuffer, Palette, PixelChange, Rgba8};

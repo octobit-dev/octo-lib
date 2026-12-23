@@ -6,7 +6,7 @@ use std::io::Write;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use octobit_core::octo::{self, OctoError, OctoInfo};
+use octobit_core::octo::{self, Limit, OctoError, OctoFile, ReadOptions, V1Info};
 use octobit_core::png::encode_rgba;
 use octobit_core::{
     Document, DocumentError, LayerId, LayerKind, Palette, PixelFormat, Place, Rect, Rgba8,
@@ -14,6 +14,14 @@ use octobit_core::{
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
+
+/// Reads a version 1 file.
+fn read(bytes: &[u8]) -> Result<(Document, V1Info), OctoError> {
+    match octo::read(bytes, &ReadOptions::default())? {
+        OctoFile::V1(doc, info) => Ok((doc, info)),
+        _ => panic!("not a version 1 file"),
+    }
+}
 
 fn gzip(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -121,7 +129,7 @@ fn names(doc: &Document, list: &[LayerId]) -> Vec<String> {
 
 #[test]
 fn reads_a_studio_file() {
-    let (doc, info) = octo::read(&studio_file()).unwrap();
+    let (doc, info) = read(&studio_file()).unwrap();
     assert_eq!((doc.width(), doc.height(), doc.frame_count()), (4, 3, 1));
     assert_eq!(doc.frame_duration(0), Some(100));
 
@@ -209,7 +217,7 @@ fn reads_the_defaults_studio_uses_for_missing_fields() {
                     "type": "pixel", "children": []}],
         "activeLayerIndex": 9,
     });
-    let (doc, info) = octo::read(&file(1, &meta, &[])).unwrap();
+    let (doc, info) = read(&file(1, &meta, &[])).unwrap();
     assert_eq!(info.scale, 20.0);
     assert!(info.color_history.is_empty());
     assert_eq!(info.document_palette, Default::default());
@@ -221,14 +229,14 @@ fn reads_the_defaults_studio_uses_for_missing_fields() {
 #[test]
 fn round_trips_version_1() {
     let original = studio_file();
-    let (doc, info) = octo::read(&original).unwrap();
-    let written = octo::write(&doc, &info).unwrap();
+    let (doc, info) = read(&original).unwrap();
+    let written = octo::write_v1(&doc, &info).unwrap();
     assert_eq!(&written[..6], b"OCTO\x00\x01");
-    let (again, again_info) = octo::read(&written).unwrap();
+    let (again, again_info) = read(&written).unwrap();
     assert_eq!(again, doc);
     assert_eq!(again_info, info);
     // Writing is deterministic.
-    assert_eq!(octo::write(&again, &again_info).unwrap(), written);
+    assert_eq!(octo::write_v1(&again, &again_info).unwrap(), written);
 }
 
 #[test]
@@ -250,7 +258,7 @@ fn version_1_blob_ids_are_the_layer_ids_studio_reads() {
         None,
     )
     .unwrap();
-    let bytes = octo::write(&doc, &OctoInfo::default()).unwrap();
+    let bytes = octo::write_v1(&doc, &V1Info::default()).unwrap();
     // One blob: the transparent layer has none.
     assert_eq!(&bytes[10..14], &1u32.to_be_bytes());
     let meta_len = u32::from_be_bytes(bytes[6..10].try_into().unwrap()) as usize;
@@ -273,7 +281,7 @@ fn version_1_blob_ids_are_the_layer_ids_studio_reads() {
 
 #[test]
 fn round_trips_edits_and_an_unset_active_layer() {
-    let (mut doc, mut info) = octo::read(&studio_file()).unwrap();
+    let (mut doc, mut info) = read(&studio_file()).unwrap();
     let line = doc.layer(doc.roots()[1]).unwrap().children()[2];
     doc.write_rgba(
         line,
@@ -291,9 +299,9 @@ fn round_trips_edits_and_an_unset_active_layer() {
     doc.set_opacity(line, 77).unwrap();
     info.active_layer = None;
 
-    let written = octo::write(&doc, &info).unwrap();
+    let written = octo::write_v1(&doc, &info).unwrap();
     assert_eq!(&written[..6], b"OCTO\x00\x01");
-    let (again, again_info) = octo::read(&written).unwrap();
+    let (again, again_info) = read(&written).unwrap();
     assert_eq!(again, doc);
     // An unset active layer is written as the first one.
     assert_eq!(
@@ -304,11 +312,11 @@ fn round_trips_edits_and_an_unset_active_layer() {
 
 #[test]
 fn writing_needs_exactly_one_frame() {
-    let (mut doc, info) = octo::read(&studio_file()).unwrap();
+    let (mut doc, info) = read(&studio_file()).unwrap();
     doc.add_frame(1).unwrap();
     doc.add_frame(2).unwrap();
     assert_eq!(
-        octo::write(&doc, &info),
+        octo::write_v1(&doc, &info),
         Err(OctoError::TooManyFrames { frames: 3 })
     );
 }
@@ -328,11 +336,11 @@ fn written_meta(bytes: &[u8]) -> Value {
 fn drops_the_frame_duration_and_keeps_unknown_fields() {
     let mut meta = studio_meta();
     meta["futureField"] = json!({"kept": [1, 2]});
-    let (mut doc, info) = octo::read(&file(1, &meta, &[])).unwrap();
+    let (mut doc, info) = read(&file(1, &meta, &[])).unwrap();
     doc.set_frame_duration(0, 250).unwrap();
-    let written = octo::write(&doc, &info).unwrap();
+    let written = octo::write_v1(&doc, &info).unwrap();
     assert_eq!(&written[..6], b"OCTO\x00\x01");
-    let (again, again_info) = octo::read(&written).unwrap();
+    let (again, again_info) = read(&written).unwrap();
     // Version 1 has no durations, so the frame reads back with the default.
     assert_eq!(again.frame_duration(0), Some(100));
     assert_eq!(again_info, info);
@@ -344,10 +352,10 @@ fn drops_the_frame_duration_and_keeps_unknown_fields() {
     // `frames` is not part of version 1: it is not read, only kept like any unknown field.
     let mut meta = studio_meta();
     meta["frames"] = json!([{"duration": 40}, {"duration": 60}]);
-    let (doc, info) = octo::read(&file(1, &meta, &[])).unwrap();
+    let (doc, info) = read(&file(1, &meta, &[])).unwrap();
     assert_eq!(doc.frame_count(), 1);
     assert_eq!(doc.frame_duration(0), Some(100));
-    let written = written_meta(&octo::write(&doc, &info).unwrap());
+    let written = written_meta(&octo::write_v1(&doc, &info).unwrap());
     assert_eq!(written["frames"], meta["frames"]);
 }
 
@@ -360,12 +368,12 @@ fn every_opacity_survives_a_round_trip() {
         let id = doc.add_layer("l", Place::Top, PixelFormat::Rgba).unwrap();
         doc.set_opacity(id, opacity).unwrap();
     }
-    let (again, _) = octo::read(&octo::write(&doc, &OctoInfo::default()).unwrap()).unwrap();
+    let (again, _) = read(&octo::write_v1(&doc, &V1Info::default()).unwrap()).unwrap();
     assert_eq!(again, doc);
 }
 
 fn read_err(bytes: &[u8]) -> OctoError {
-    octo::read(bytes).unwrap_err()
+    read(bytes).unwrap_err()
 }
 
 #[test]
@@ -424,10 +432,10 @@ fn rejects_bad_metadata() {
     meta["height"] = json!(10000);
     assert_eq!(
         read_err(&file(1, &meta, &[])),
-        OctoError::TooLarge {
+        OctoError::Limit(Limit::Canvas {
             width: 10000,
             height: 10000
-        }
+        })
     );
 
     let mut meta = studio_meta();
@@ -442,7 +450,10 @@ fn rejects_bad_metadata() {
 fn rejects_metadata_that_expands_beyond_16_mib() {
     let mut meta = studio_meta();
     meta["padding"] = json!(" ".repeat(17 * 1024 * 1024));
-    assert_eq!(read_err(&file(1, &meta, &[])), OctoError::MetadataTooLarge);
+    assert_eq!(
+        read_err(&file(1, &meta, &[])),
+        OctoError::Limit(Limit::Metadata)
+    );
 }
 
 #[test]
@@ -462,7 +473,10 @@ fn rejects_deep_nesting_and_too_many_pixels() {
     meta["layers"] = (0..17)
         .map(|i| layer(&i.to_string(), "a", "pixel", json!([])))
         .collect();
-    assert_eq!(read_err(&file(1, &meta, &[])), OctoError::TooManyPixels);
+    assert_eq!(
+        read_err(&file(1, &meta, &[])),
+        OctoError::Limit(Limit::TotalPixels)
+    );
 }
 
 #[test]
@@ -519,7 +533,7 @@ proptest! {
     ) {
         let mut data = if header { b"OCTO\x00\x01".to_vec() } else { Vec::new() };
         data.extend_from_slice(&bytes);
-        let _ = octo::read(&data);
+        let _ = read(&data);
     }
 
     #[test]
@@ -536,7 +550,7 @@ proptest! {
         if truncate {
             data.truncate(cut.index(data.len()));
         }
-        let _ = octo::read(&data);
+        let _ = read(&data);
     }
 
     #[test]
@@ -553,7 +567,7 @@ proptest! {
         data.extend_from_slice(&(meta.len() as u32).to_be_bytes());
         data.extend_from_slice(&0u32.to_be_bytes());
         data.extend_from_slice(&meta);
-        let _ = octo::read(&data);
+        let _ = read(&data);
     }
 }
 
@@ -566,14 +580,14 @@ fn layer_ids_survive_a_round_trip_and_new_ids_stay_unique() {
     let b = doc
         .add_layer("b", Place::Inside(g), PixelFormat::Rgba)
         .unwrap();
-    let (mut again, _) = octo::read(&octo::write(&doc, &OctoInfo::default()).unwrap()).unwrap();
+    let (mut again, _) = read(&octo::write_v1(&doc, &V1Info::default()).unwrap()).unwrap();
     assert_eq!(again.roots(), &[g]);
     assert_eq!(again.layer(g).unwrap().children(), &[b]);
     let c = again.add_layer("c", Place::Top, PixelFormat::Rgba).unwrap();
     assert!(c > b);
 
     // Studio's ids are strings, so layers are numbered in file order.
-    let (mut studio, _) = octo::read(&studio_file()).unwrap();
+    let (mut studio, _) = read(&studio_file()).unwrap();
     assert_eq!(studio.roots().last(), Some(&LayerId::new(1)));
     // Six layers, the palette, then three images and three cels.
     assert_eq!(
@@ -586,7 +600,7 @@ fn layer_ids_survive_a_round_trip_and_new_ids_stay_unique() {
         "width": 1, "height": 1,
         "layers": [layer("9", "a", "pixel", json!([])), layer("x", "b", "pixel", json!([]))],
     });
-    let (mixed, _) = octo::read(&file(1, &meta, &[])).unwrap();
+    let (mixed, _) = read(&file(1, &meta, &[])).unwrap();
     assert_eq!(mixed.roots(), &[LayerId::new(2), LayerId::new(1)]);
 }
 
@@ -594,13 +608,13 @@ fn layer_ids_survive_a_round_trip_and_new_ids_stay_unique() {
 fn a_kept_id_near_the_limit_never_comes_back() {
     let meta = json!({
         "width": 1, "height": 1,
-        "layers": [layer("4294967294", "a", "pixel", json!([]))],
+        "layers": [layer("4294967293", "a", "pixel", json!([]))],
     });
-    let (mut doc, _) = octo::read(&file(1, &meta, &[])).unwrap();
-    assert_eq!(doc.roots(), &[LayerId::new(u32::MAX - 1)]);
+    let (mut doc, _) = read(&file(1, &meta, &[])).unwrap();
+    assert_eq!(doc.roots(), &[LayerId::new(u32::MAX - 2)]);
     assert_eq!(
         doc.add_layer("b", Place::Top, PixelFormat::Rgba),
-        Ok(LayerId::new(u32::MAX))
+        Ok(LayerId::new(u32::MAX - 1))
     );
     assert_eq!(
         doc.add_layer("c", Place::Top, PixelFormat::Rgba),
@@ -608,16 +622,16 @@ fn a_kept_id_near_the_limit_never_comes_back() {
     );
     assert_eq!(
         doc.roots(),
-        &[LayerId::new(u32::MAX - 1), LayerId::new(u32::MAX)]
+        &[LayerId::new(u32::MAX - 2), LayerId::new(u32::MAX - 1)]
     );
 
-    // The largest id cannot be kept, so the layers are numbered from 1, and the palette
-    // takes 2.
+    // A larger id leaves the document no id to hand out, so the layers are numbered from
+    // 1, and the palette takes 2.
     let meta = json!({
         "width": 1, "height": 1,
-        "layers": [layer("4294967295", "a", "pixel", json!([]))],
+        "layers": [layer("4294967294", "a", "pixel", json!([]))],
     });
-    let (mut doc, _) = octo::read(&file(1, &meta, &[])).unwrap();
+    let (mut doc, _) = read(&file(1, &meta, &[])).unwrap();
     assert_eq!(doc.roots(), &[LayerId::new(1)]);
     assert_eq!(
         doc.add_layer("b", Place::Top, PixelFormat::Rgba),
@@ -630,7 +644,7 @@ fn canvas_sizes_may_be_integer_floats() {
     let mut meta = studio_meta();
     meta["width"] = json!(4.0);
     meta["height"] = json!(3.0);
-    let (doc, _) = octo::read(&file(1, &meta, &[])).unwrap();
+    let (doc, _) = read(&file(1, &meta, &[])).unwrap();
     assert_eq!((doc.width(), doc.height()), (4, 3));
 
     for bad in [
@@ -648,17 +662,17 @@ fn canvas_sizes_may_be_integer_floats() {
 
 #[test]
 fn times_that_are_not_finite_are_written_as_0() {
-    let (doc, mut info) = octo::read(&studio_file()).unwrap();
+    let (doc, mut info) = read(&studio_file()).unwrap();
     info.document_palette.created_at = f64::NAN;
     info.document_palette.updated_at = f64::INFINITY;
-    let (_, again) = octo::read(&octo::write(&doc, &info).unwrap()).unwrap();
+    let (_, again) = read(&octo::write_v1(&doc, &info).unwrap()).unwrap();
     assert_eq!(again.document_palette.created_at, 0.0);
     assert_eq!(again.document_palette.updated_at, 0.0);
 
     let mut meta = studio_meta();
     meta["documentPalette"]["createdAt"] = Value::Null;
     meta["documentPalette"]["updatedAt"] = Value::Null;
-    let (_, info) = octo::read(&file(1, &meta, &[])).unwrap();
+    let (_, info) = read(&file(1, &meta, &[])).unwrap();
     assert_eq!(info.document_palette.created_at, 0.0);
     assert_eq!(info.document_palette.updated_at, 0.0);
 }
@@ -667,21 +681,21 @@ fn times_that_are_not_finite_are_written_as_0() {
 fn writing_needs_a_layer() {
     let doc = Document::new(2, 2).unwrap();
     assert_eq!(
-        octo::write(&doc, &OctoInfo::default()),
+        octo::write_v1(&doc, &V1Info::default()),
         Err(OctoError::NoLayers)
     );
 }
 
 #[test]
 fn writing_refuses_what_version_1_cannot_store() {
-    let (doc, info) = octo::read(&studio_file()).unwrap();
+    let (doc, info) = read(&studio_file()).unwrap();
 
     let mut indexed = doc.clone();
     let id = indexed
         .add_layer("indexed", Place::Top, PixelFormat::Indexed)
         .unwrap();
     assert_eq!(
-        octo::write(&indexed, &info),
+        octo::write_v1(&indexed, &info),
         Err(OctoError::IndexedLayer(id))
     );
 
@@ -697,7 +711,7 @@ fn writing_refuses_what_version_1_cannot_store() {
     let mut faded = doc.clone();
     faded.set_cel_opacity(sketch, 0, 200).unwrap();
     assert_eq!(
-        octo::write(&faded, &info),
+        octo::write_v1(&faded, &info),
         Err(OctoError::CelOpacity(sketch))
     );
 
@@ -705,7 +719,7 @@ fn writing_refuses_what_version_1_cannot_store() {
     let mut moved = doc.clone();
     moved.set_cel_position(sketch, 0, -1, 0).unwrap();
     assert_eq!(
-        octo::write(&moved, &info),
+        octo::write_v1(&moved, &info),
         Err(OctoError::OffCanvas(sketch))
     );
 
@@ -718,7 +732,7 @@ fn writing_refuses_what_version_1_cannot_store() {
         .write_rgba(sketch, 0, rect(0, 0, 1, 1), &[0; 4], None)
         .unwrap();
     moved.set_cel_position(sketch, 0, -1, -1).unwrap();
-    let (back, _) = octo::read(&octo::write(&moved, &info).unwrap()).unwrap();
+    let (back, _) = read(&octo::write_v1(&moved, &info).unwrap()).unwrap();
     assert_eq!(back.composite(0, all), moved.composite(0, all));
     let cel = back.layer(sketch).unwrap().cel(0).unwrap();
     assert_eq!((cel.x(), cel.y(), cel.width(), cel.height()), (2, 1, 1, 1));
@@ -732,7 +746,7 @@ fn a_blob_with_only_transparent_pixels_reads_as_no_cel() {
         "layers": [layer("1", "empty", "pixel", json!([]))],
     });
     let blob = png(3, 2, 0, 0, Rgba8::new(10, 20, 30, 0));
-    let (doc, _) = octo::read(&file(1, &meta, &[("1", blob)])).unwrap();
+    let (doc, _) = read(&file(1, &meta, &[("1", blob)])).unwrap();
     let id = doc.roots()[0];
     assert!(doc.layer(id).unwrap().cel(0).is_none());
     assert_eq!(doc.layer(id).unwrap().format(), Some(PixelFormat::Rgba));
@@ -749,8 +763,8 @@ fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
 
 #[test]
 fn writes_the_document_palette_and_keeps_swatch_names_that_still_match() {
-    let (mut doc, info) = octo::read(&studio_file()).unwrap();
-    let written = written_meta(&octo::write(&doc, &info).unwrap());
+    let (mut doc, info) = read(&studio_file()).unwrap();
+    let written = written_meta(&octo::write_v1(&doc, &info).unwrap());
     assert_eq!(
         written["documentPalette"]["colors"],
         studio_meta()["documentPalette"]["colors"]
@@ -763,7 +777,7 @@ fn writes_the_document_palette_and_keeps_swatch_names_that_still_match() {
     ])
     .unwrap();
     doc.set_palette(palette).unwrap();
-    let written = written_meta(&octo::write(&doc, &info).unwrap());
+    let written = written_meta(&octo::write_v1(&doc, &info).unwrap());
     let palette = &written["documentPalette"];
     assert_eq!(palette["id"], "document-1766000000000");
     assert_eq!(
@@ -774,6 +788,6 @@ fn writes_the_document_palette_and_keeps_swatch_names_that_still_match() {
             {"id": "color-2", "hex": "#04050607"},
         ])
     );
-    let (again, _) = octo::read(&octo::write(&doc, &info).unwrap()).unwrap();
+    let (again, _) = read(&octo::write_v1(&doc, &info).unwrap()).unwrap();
     assert_eq!(again.palette(), doc.palette());
 }

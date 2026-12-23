@@ -67,7 +67,7 @@ impl Document {
         }
         let mut cels = Vec::with_capacity(merged.len());
         for (frame, result) in merged {
-            let existing = self.pixels(target)?.cels.get(frame).copied().flatten();
+            let existing = self.pixels(target)?.cels.get(frame);
             let cel = match result {
                 Merged::Unchanged => continue,
                 Merged::Empty if existing.is_none() => continue,

@@ -23,7 +23,7 @@ impl Document {
         place: Place,
         format: PixelFormat,
     ) -> Result<LayerId, DocumentError> {
-        let pixels = Pixels::new(format, self.frame_count());
+        let pixels = Pixels::new(format);
         self.add(name, place, Content::Pixel(pixels))
     }
 

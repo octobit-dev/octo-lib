@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use super::model::Cels;
 use super::*;
 use crate::composite::mul255;
 use crate::history::{Buffer, Edit};
@@ -159,10 +160,12 @@ fn invariants(doc: &Document, ctx: &str) -> Vec<String> {
         let Content::Pixel(p) = &layer.content else {
             continue;
         };
-        if p.cels.len() != m.durations.len() {
-            errors.push(format!("{ctx}: layer {id} has {} cel slots", p.cels.len()));
-        }
-        for cel in p.cels.iter().flatten() {
+        for (frame, cel) in p.cels.iter() {
+            if frame >= m.durations.len() {
+                errors.push(format!(
+                    "{ctx}: layer {id} has a cel in missing frame {frame}"
+                ));
+            }
             add_id(cel.id, "cel", &mut errors);
             if !p.images.contains_key(&cel.image) {
                 errors.push(format!("{ctx}: a cel of layer {id} shows a missing image"));
@@ -655,9 +658,11 @@ fn writes_in_a_step_give_the_cels_of_separate_writes() {
 #[test]
 fn ids_run_out_instead_of_repeating() {
     let mut doc = Document::new(1, 1).unwrap();
-    doc.next_id = u64::from(u32::MAX);
+    doc.next_id = u64::from(u32::MAX - 1);
     let last = doc.add_group("last", Place::Top).unwrap();
-    assert_eq!(last, LayerId::new(u32::MAX));
+    // u32::MAX is never handed out, so the next id still fits in a u32 for `.octo`.
+    assert_eq!(last, LayerId::new(u32::MAX - 1));
+    assert_eq!(doc.next_id, u64::from(u32::MAX));
     assert_eq!(
         doc.add_layer("a", Place::Top, PixelFormat::Indexed),
         Err(DocumentError::IdsExhausted)
@@ -674,13 +679,77 @@ fn ids_run_out_instead_of_repeating() {
 fn a_new_cel_needs_two_ids() {
     let mut doc = Document::new(2, 1).unwrap();
     let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
-    doc.next_id = u64::from(u32::MAX);
+    doc.next_id = u64::from(u32::MAX - 1);
     assert_eq!(
         doc.write_rgba(a, 0, rect(0, 0, 1, 1), &[1, 2, 3, 4], None),
         Err(DocumentError::IdsExhausted)
     );
     assert!(doc.layer(a).unwrap().cel(0).is_none());
+    assert_eq!(doc.next_id, u64::from(u32::MAX - 1));
+    doc.next_id = u64::from(u32::MAX - 2);
+    doc.write_rgba(a, 0, rect(0, 0, 1, 1), &[1, 2, 3, 4], None)
+        .unwrap();
     assert_eq!(doc.next_id, u64::from(u32::MAX));
+}
+
+#[test]
+fn cels_end_within_i32() {
+    let mut doc = Document::new(4, 1).unwrap();
+    let a = doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    doc.write_rgba(a, 0, rect(0, 0, 2, 1), &[9; 8], None)
+        .unwrap();
+    // The image is 2 wide, so its left edge may be at most 2^31 - 2.
+    let last = i32::MAX - 1;
+    doc.set_cel_position(a, 0, last, 0).unwrap();
+    assert_eq!(
+        doc.set_cel_position(a, 0, i32::MAX, 0),
+        Err(DocumentError::PositionOutOfRange)
+    );
+    // The image is 1 high, so its top edge may be i32::MAX.
+    doc.set_cel_position(a, 0, i32::MIN, i32::MAX).unwrap();
+    assert_eq!(
+        doc.resize_canvas(4, 1, 0, 1),
+        Err(DocumentError::PositionOutOfRange)
+    );
+    doc.set_cel_position(a, 0, last, 0).unwrap();
+    assert_eq!(
+        doc.resize_canvas(4, 1, 1, 0),
+        Err(DocumentError::PositionOutOfRange)
+    );
+    // Growing the image would push a linked cel past 2^31.
+    doc.set_cel_position(a, 0, 0, 0).unwrap();
+    doc.add_frame(1).unwrap();
+    doc.link_cel(a, 0, 1).unwrap();
+    doc.set_cel_position(a, 1, last, 0).unwrap();
+    assert_eq!(
+        doc.write_rgba(a, 0, rect(2, 0, 1, 1), &[9; 4], None),
+        Err(DocumentError::PositionOutOfRange)
+    );
+    assert_eq!(invariants(&doc, "end"), Vec::<String>::new());
+}
+
+#[test]
+fn cels_shift_with_frames() {
+    let mut cels = Cels::default();
+    let cel = |id| CelData::new(id, ImageId::new(id), 0, 0);
+    cels.set(1, Some(cel(1)));
+    cels.set(3, Some(cel(3)));
+    cels.insert_frame(2);
+    assert_eq!(cels.iter().collect::<Vec<_>>(), [(1, cel(1)), (4, cel(3))]);
+    assert_eq!(cels.remove_frame(1), Some(cel(1)));
+    assert_eq!(cels.iter().collect::<Vec<_>>(), [(3, cel(3))]);
+    cels.move_frame(3, 0);
+    assert_eq!(cels.iter().collect::<Vec<_>>(), [(0, cel(3))]);
+    cels.move_frame(0, 2);
+    assert_eq!(cels.iter().collect::<Vec<_>>(), [(2, cel(3))]);
+    assert!(cels.alike(0..=1));
+    assert!(cels.alike(2..=2));
+    assert!(!cels.alike(1..=2));
+    cels.set(2, None);
+    assert!(cels.alike(0..=usize::MAX));
+    #[allow(clippy::reversed_empty_ranges)]
+    let empty = 3..=1;
+    assert!(cels.alike(empty));
 }
 
 #[test]

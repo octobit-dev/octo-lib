@@ -5,7 +5,6 @@ use super::{
     position,
 };
 use crate::history::Edit;
-use crate::image::Area;
 
 impl Document {
     /// Inserts a frame of 100 ms without cels at `index`, from 0 to the frame count.
@@ -53,14 +52,13 @@ impl Document {
         // Moving rotates the frames from `from` to `to` by one, which changes nothing only
         // if they are all equal.
         let range = from.min(to)..=from.max(to);
-        let alike = |items: &[_]| items.windows(2).all(|pair| pair[0] == pair[1]);
         let durations = self.model.durations.get(range.clone()).unwrap_or_default();
         let cels_alike = self
             .model
             .layers
             .values()
             .all(|layer| match &layer.content {
-                Content::Pixel(pixels) => alike(pixels.cels.get(range.clone()).unwrap_or_default()),
+                Content::Pixel(pixels) => pixels.cels.alike(range.clone()),
                 Content::Group => true,
             });
         if durations.windows(2).all(|pair| pair[0] == pair[1]) && cels_alike {
@@ -112,8 +110,8 @@ impl Document {
         self.settle();
         check_canvas_size(width, height)?;
         let (dx, dy) = (i64::from(offset_x), i64::from(offset_y));
-        for cel in self.model.cels() {
-            position(Area::new(i64::from(cel.x), i64::from(cel.y), 1, 1).offset(dx, dy))?;
+        for (_, area) in self.model.cels() {
+            position(area.offset(dx, dy))?;
         }
         let moves = (dx, dy) != (0, 0) && self.model.cels().next().is_some();
         if (width, height) == (self.width(), self.height()) && !moves {

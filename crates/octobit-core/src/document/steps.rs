@@ -226,10 +226,13 @@ impl Document {
             // Cels move toward where they were before the step grew them, so this holds
             // unless something moved them in between, which crops first.
             let fits = pixels.showing(image).all(|(_, cel)| {
-                position(
-                    Area::new(i64::from(cel.x), i64::from(cel.y), 1, 1).offset(target.x, target.y),
-                )
-                .is_ok()
+                let at = Area::new(
+                    i64::from(cel.x),
+                    i64::from(cel.y),
+                    target.width,
+                    target.height,
+                );
+                position(at.offset(target.x, target.y)).is_ok()
             });
             if fits {
                 let crop = Edit::Resize {

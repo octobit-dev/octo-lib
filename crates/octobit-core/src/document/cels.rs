@@ -8,13 +8,15 @@ use crate::{BufferError, ImageId};
 
 impl Document {
     /// Moves the cel of a layer in one frame so its top left pixel lies at (`x`, `y`). Cels
-    /// may lie partly or fully off the canvas; their pixels are kept.
+    /// may lie partly or fully off the canvas; their pixels are kept. The cel's image must
+    /// end within `i32` coordinates: `x` plus its width and `y` plus its height at most 2^31.
     ///
     /// # Errors
     ///
     /// Returns [`DocumentError::UnknownLayer`], [`DocumentError::NotPixelLayer`],
-    /// [`DocumentError::Locked`], [`DocumentError::FrameOutOfRange`] and
-    /// [`DocumentError::NoCel`].
+    /// [`DocumentError::Locked`], [`DocumentError::FrameOutOfRange`],
+    /// [`DocumentError::NoCel`] and [`DocumentError::PositionOutOfRange`] if the image would
+    /// reach past 2^31.
     pub fn set_cel_position(
         &mut self,
         layer: LayerId,
@@ -24,7 +26,9 @@ impl Document {
     ) -> Result<Vec<Change>, DocumentError> {
         self.settle();
         let cel = self.existing_cel(layer, frame)?;
-        Ok(self.set_cel(layer, frame, CelData { x, y, ..cel }))
+        let moved = CelData { x, y, ..cel };
+        position(self.pixels(layer)?.area(moved))?;
+        Ok(self.set_cel(layer, frame, moved))
     }
 
     /// Sets the opacity of the cel of a layer in one frame, from 0 to 255. Compositing
@@ -48,10 +52,7 @@ impl Document {
 
     /// Records a cel that shows an image the layer already has, unless nothing changes.
     fn set_cel(&mut self, layer: LayerId, frame: usize, cel: CelData) -> Vec<Change> {
-        let current = self
-            .model
-            .pixels(layer)
-            .and_then(|p| p.cels.get(frame).copied().flatten());
+        let current = self.model.pixels(layer).and_then(|p| p.cels.get(frame));
         if current == Some(cel) {
             return Vec::new();
         }
@@ -125,9 +126,13 @@ impl Document {
             return Ok(Vec::new());
         }
         for (_, other) in &frames {
-            let moved = Area::new(i64::from(other.x), i64::from(other.y), 1, 1)
+            let moved = Area::new(i64::from(other.x), i64::from(other.y), 0, 0)
                 .offset(content.x, content.y);
-            position(moved)?;
+            position(Area {
+                width: content.width,
+                height: content.height,
+                ..moved
+            })?;
         }
         Ok(self.record_one(Edit::Resize {
             layer,
@@ -156,7 +161,7 @@ impl Document {
         self.settle();
         self.check_frame(target)?;
         let cel = self.existing_cel(layer, source)?;
-        let existing = self.pixels(layer)?.cels.get(target).copied().flatten();
+        let existing = self.pixels(layer)?.cels.get(target);
         let id = match existing {
             Some(existing) => existing.id,
             None => self.new_id()?,

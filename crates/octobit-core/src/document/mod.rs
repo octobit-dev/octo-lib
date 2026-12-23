@@ -116,8 +116,9 @@ const MIN_IMAGE_LIMIT: i128 = 1 << 24;
 ///
 /// The document hands out ids in increasing order, starting at 1, and never reuses one, so an
 /// id stays valid as long as its layer exists, also across undo and redo. The palette,
-/// layers, cels and images share one sequence of ids. Once it has handed out `u32::MAX`,
-/// adding a layer, a cel or an image fails with [`DocumentError::IdsExhausted`].
+/// layers, cels and images share one sequence of ids. The last id it hands out is
+/// `u32::MAX - 1`, because a `.octo` file stores the next id as a `u32` above every id.
+/// After that, adding a layer, a cel or an image fails with [`DocumentError::IdsExhausted`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LayerId(u32);
 
@@ -274,7 +275,7 @@ impl Touched {
 #[derive(Debug, Clone)]
 pub struct Document {
     model: Model,
-    /// The next id to hand out. Past `u32::MAX`, ids are exhausted.
+    /// The next id to hand out. From `u32::MAX` on, ids are exhausted.
     next_id: u64,
     history: History,
     /// Images written in the open step.
@@ -344,6 +345,12 @@ impl Document {
         &self.model
     }
 
+    /// Returns the next id the document hands out, above every id it has handed out.
+    #[cfg(feature = "octo")]
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
     /// Returns the canvas width in pixels.
     pub fn width(&self) -> u32 {
         self.model.width
@@ -409,7 +416,10 @@ impl Document {
 
     /// Hands out the next id. An id is never handed out twice.
     fn new_id(&mut self) -> Result<u32, DocumentError> {
-        let raw = u32::try_from(self.next_id).map_err(|_| DocumentError::IdsExhausted)?;
+        let raw = u32::try_from(self.next_id)
+            .ok()
+            .filter(|&id| id < u32::MAX)
+            .ok_or(DocumentError::IdsExhausted)?;
         self.next_id += 1;
         Ok(raw)
     }
@@ -417,7 +427,7 @@ impl Document {
     /// Checks that `count` more ids are left, so an edit that needs several fails before it
     /// changes anything.
     fn check_ids(&self, count: u64) -> Result<(), DocumentError> {
-        if self.next_id + count - 1 > u64::from(u32::MAX) {
+        if self.next_id.saturating_add(count) > u64::from(u32::MAX) {
             return Err(DocumentError::IdsExhausted);
         }
         Ok(())
@@ -502,10 +512,15 @@ fn is_empty(rect: Rect) -> bool {
     rect.width == 0 || rect.height == 0
 }
 
-/// Returns the top left corner of an area as a cel position.
-fn position(area: Area) -> Result<(i32, i32), DocumentError> {
+/// Returns the top left corner of a cel's canvas area as its position, after checking that
+/// the whole area has `i32` coordinates: x and y fit in `i32`, and x + width and y + height
+/// are at most 2^31. Every cel keeps to this, so a writer can crop a cel and add the offset
+/// without overflow.
+pub(crate) fn position(area: Area) -> Result<(i32, i32), DocumentError> {
+    const END: i64 = 1 << 31;
+    let fits = |start: i64, len: i64| start.checked_add(len).is_some_and(|end| end <= END);
     match (i32::try_from(area.x), i32::try_from(area.y)) {
-        (Ok(x), Ok(y)) => Ok((x, y)),
+        (Ok(x), Ok(y)) if fits(area.x, area.width) && fits(area.y, area.height) => Ok((x, y)),
         _ => Err(DocumentError::PositionOutOfRange),
     }
 }

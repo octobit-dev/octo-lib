@@ -1,77 +1,6 @@
-//! Version 1 of `.octo`, the format of the legacy TypeScript OctoBit Studio. Requires the
-//! `octo` feature, which is on by default.
-//!
-//! This module exists for compatibility: [`read`] opens files the legacy Studio saved, and
-//! [`write`](fn@write) writes files it can open. A new `.octo` format, with frames and more,
-//! is being designed and will replace version 1.
-//!
-//! # Layout
-//!
-//! All numbers are big-endian.
-//!
-//! ```text
-//! magic        4 bytes   "OCTO"
-//! version      u16       1
-//! meta length  u32       length of the compressed metadata
-//! blob count   u32
-//! metadata               gzip-compressed UTF-8 JSON
-//! blobs, each:
-//!   id length  u16
-//!   id                   UTF-8
-//!   PNG length u32
-//!   PNG                  an image of the canvas size
-//! ```
-//!
-//! The metadata holds `id`, `name`, `width`, `height`, `primaryColor`, `secondaryColor`,
-//! `colorHistory`, `scale`, `activeLayerIndex`, `documentPalette` and `layers`. `layers` is
-//! a tree of `{id, name, visible, locked, collapsed, opacity, type, children}` with `type`
-//! `"pixel"` or `"group"` and `opacity` from 0 to 1. Lists run top to bottom, the reverse
-//! of [`Document`] order. `activeLayerIndex` counts layers in that order, each layer before
-//! its children.
-//!
-//! A version 1 file holds one frame and no frame duration. Each pixel layer has at most one
-//! blob, whose id is the layer id; a layer without a blob is transparent. [`read`] gives the
-//! frame the default duration of 100 ms, and [`write`](fn@write) does not store it.
-//!
-//! # Mapping to documents
-//!
-//! [`read`] gives an RGBA document: every layer is RGBA, and so is the color mode. A blob
-//! becomes a cel cropped to its pixels with alpha above 0; a layer without such pixels has
-//! no cel. Pixels with alpha 0 lose their hidden color. The colors of `documentPalette`
-//! become the document palette when each is a hex color such as `#ff004d` and there are 1
-//! to 256 of them; otherwise the palette is one transparent color. The transparent index is
-//! the first color with alpha 0, if there is one. [`OctoInfo`] keeps the full Studio
-//! palette. [`write`](fn@write) stores it unchanged when its colors are the document
-//! palette, and otherwise stores the document palette, keeping the id of each swatch and
-//! its name where its color is the same.
-//!
-//! [`write`](fn@write) refuses what version 1 cannot hold: more than one frame, indexed
-//! layers, cel opacity below 255 and pixels outside the canvas. Linked cels need two frames,
-//! so they are refused with them.
-//!
-//! # Layer ids
-//!
-//! [`write`](fn@write) uses the number of each [`LayerId`] as the layer's id in the file.
-//! [`read`] keeps these numbers when every layer id in a file is such a number and the
-//! largest leaves room for the other ids below `u32::MAX`, so layer ids survive a round
-//! trip. Otherwise, for example in files from Studio, which uses random strings, it numbers
-//! the layers from 1 in file order. The palette takes id 1 if no layer has it, as in a new
-//! document, and otherwise the next id. Each cel's image and the cel take the ids after
-//! that, in file order of their layers. Version 1 has no image or cel ids, so they do not
-//! survive a round trip.
-//!
-//! # Limits
-//!
-//! The canvas may have at most 64 Mi pixels, all pixel layers of a file together at most
-//! 256 Mi pixels, and the metadata at most 16 MiB once decompressed. Layers nest at most 32
-//! levels deep. Studio sets no upper bound on the canvas size, so [`read`] rejects larger
-//! canvases that Studio saved.
-//!
-//! [`write`](fn@write) needs a document with at least one layer, because Studio cannot open
-//! a file without one, and with exactly one frame.
+//! Version 1, the format of the legacy TypeScript Studio.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::io::{Read, Write};
 
 use flate2::read::GzDecoder;
@@ -80,13 +9,15 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use super::v2::{Info, View};
+use super::{Limit, OctoError};
 use crate::document::{
     CelData, Content, Layer, MAX_DEPTH, Model, Pixels, Props, check_canvas_size,
 };
 use crate::image::for_overlap;
 use crate::indexed::pixel_count;
 use crate::palette_file::parse_hex_color;
-use crate::png::{PngError, decode_rgba, encode_rgba};
+use crate::png::{decode_rgba, encode_rgba};
 use crate::{
     Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat, Rgba8, RgbaBuffer,
 };
@@ -94,161 +25,21 @@ use crate::{
 const MAGIC: &[u8; 4] = b"OCTO";
 /// The only version this module reads and writes.
 const VERSION: u16 = 1;
-const MAX_CANVAS_PIXELS: usize = 64 * 1024 * 1024;
-const MAX_FILE_PIXELS: usize = 256 * 1024 * 1024;
-const MAX_METADATA: u64 = 16 * 1024 * 1024;
-
-/// Errors from reading or writing `.octo` files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum OctoError {
-    /// The data does not start with the `OCTO` magic bytes.
-    NotOcto,
-    /// The file has a version this library does not read.
-    UnsupportedVersion(u16),
-    /// The file ends before a length in it says it should.
-    Truncated,
-    /// The metadata is not valid gzip. Holds the decoder's message.
-    Gzip(String),
-    /// The metadata is larger than 16 MiB once decompressed.
-    MetadataTooLarge,
-    /// The metadata is not the JSON Studio writes. Holds the parser's message.
-    Json(String),
-    /// The canvas has more than 64 Mi pixels.
-    TooLarge {
-        /// Width of the canvas.
-        width: u32,
-        /// Height of the canvas.
-        height: u32,
-    },
-    /// All pixel layers together have more than 256 Mi pixels.
-    TooManyPixels,
-    /// Layers are nested deeper than 32 levels.
-    TooDeep,
-    /// Two layers have the same id.
-    DuplicateLayerId(String),
-    /// A blob id is not valid UTF-8.
-    InvalidBlobId,
-    /// Two blobs have the same id.
-    DuplicateBlob(String),
-    /// A blob belongs to no pixel layer.
-    UnknownBlob(String),
-    /// A blob's image does not have the canvas size.
-    BlobSize {
-        /// The blob id.
-        id: String,
-        /// Width of the image.
-        width: u32,
-        /// Height of the image.
-        height: u32,
-    },
-    /// A blob is not a valid PNG.
-    Png(PngError),
-    /// The document could not be built, for example for a zero canvas size.
-    Document(DocumentError),
-    /// A part of the document is too large for the lengths of the format.
-    TooLargeToWrite,
-    /// The document has no layers, and Studio cannot open a file without one.
-    NoLayers,
-    /// The document has more than one frame. Version 1 holds one frame; the new `.octo`
-    /// format, being designed, will hold more.
-    TooManyFrames {
-        /// The number of frames in the document.
-        frames: usize,
-    },
-    /// The layer is indexed. Version 1 holds only RGBA layers.
-    IndexedLayer(LayerId),
-    /// The cel of the layer has an opacity below 255, which version 1 cannot hold.
-    CelOpacity(LayerId),
-    /// The cel of the layer has pixels outside the canvas, which version 1 would drop.
-    OffCanvas(LayerId),
-}
-
-impl fmt::Display for OctoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotOcto => write!(f, "not an .octo file"),
-            Self::UnsupportedVersion(v) => write!(f, ".octo version {v} is not supported"),
-            Self::Truncated => write!(f, "the .octo file is truncated"),
-            Self::Gzip(message) => write!(f, "invalid compressed metadata: {message}"),
-            Self::MetadataTooLarge => write!(f, "the metadata is larger than {MAX_METADATA} bytes"),
-            Self::Json(message) => write!(f, "invalid metadata: {message}"),
-            Self::TooLarge { width, height } => write!(
-                f,
-                "a {width}x{height} canvas has more than {MAX_CANVAS_PIXELS} pixels"
-            ),
-            Self::TooManyPixels => {
-                write!(
-                    f,
-                    "the pixel layers have more than {MAX_FILE_PIXELS} pixels together"
-                )
-            }
-            Self::TooDeep => write!(f, "layers are nested deeper than {MAX_DEPTH} levels"),
-            Self::DuplicateLayerId(id) => write!(f, "two layers have the id {id:?}"),
-            Self::InvalidBlobId => write!(f, "a blob id is not valid UTF-8"),
-            Self::DuplicateBlob(id) => write!(f, "two blobs have the id {id:?}"),
-            Self::UnknownBlob(id) => write!(f, "blob {id:?} belongs to no pixel layer"),
-            Self::BlobSize { id, width, height } => {
-                write!(f, "blob {id:?} is {width}x{height}, not the canvas size")
-            }
-            Self::Png(error) => write!(f, "invalid blob: {error}"),
-            Self::Document(error) => write!(f, "invalid document: {error}"),
-            Self::TooLargeToWrite => write!(f, "the document is too large for an .octo file"),
-            Self::NoLayers => write!(f, "an .octo file needs at least one layer"),
-            Self::TooManyFrames { frames } => {
-                write!(f, "an .octo version 1 file holds one frame, not {frames}")
-            }
-            Self::IndexedLayer(id) => {
-                write!(
-                    f,
-                    "layer {id} is indexed, and .octo version 1 holds only RGBA"
-                )
-            }
-            Self::CelOpacity(id) => write!(
-                f,
-                "layer {id} has a cel opacity, which .octo version 1 cannot hold"
-            ),
-            Self::OffCanvas(id) => write!(
-                f,
-                "layer {id} has pixels outside the canvas, which .octo version 1 would drop"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for OctoError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Png(error) => Some(error),
-            Self::Document(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl From<PngError> for OctoError {
-    fn from(error: PngError) -> Self {
-        Self::Png(error)
-    }
-}
-
-impl From<DocumentError> for OctoError {
-    fn from(error: DocumentError) -> Self {
-        Self::Document(error)
-    }
-}
+pub(super) const MAX_CANVAS_PIXELS: usize = 64 * 1024 * 1024;
+pub(super) const MAX_FILE_PIXELS: usize = 256 * 1024 * 1024;
+pub(super) const MAX_METADATA: u64 = 16 * 1024 * 1024;
 
 /// What Studio keeps in an `.octo` file next to the document: the project and editor state.
 ///
-/// The engine does not use these values; [`write`](fn@write) stores them so Studio gets them
+/// The engine does not use these values; [`write_v1`](super::write_v1) stores them so Studio gets them
 /// back. Fields of the top-level metadata that this library does not know are kept too and
 /// written back unchanged. Unknown fields inside layers and the palette are dropped.
 ///
 /// Set [`id`](Self::id) before writing a new project. Studio keys open projects by it, so
-/// two files with the same id, for example the empty id of [`OctoInfo::default`], collide
+/// two files with the same id, for example the empty id of [`V1Info::default`], collide
 /// in Studio.
 #[derive(Debug, Clone, PartialEq)]
-pub struct OctoInfo {
+pub struct V1Info {
     /// The project id. Studio uses a random UUID and keys open projects by it. The caller
     /// must set it, unique per project: the default is empty, and two projects with the same
     /// id collide in Studio.
@@ -270,7 +61,7 @@ pub struct OctoInfo {
     unknown: Map<String, Value>,
 }
 
-impl Default for OctoInfo {
+impl Default for V1Info {
     /// Studio's values for a new project, with an empty id that the caller must set.
     fn default() -> Self {
         Self {
@@ -300,10 +91,10 @@ pub struct DocumentPalette {
     pub kind: String,
     /// The colors in palette order.
     pub colors: Vec<Swatch>,
-    /// Creation time in milliseconds since 1970. [`write`](fn@write) stores a value that is
+    /// Creation time in milliseconds since 1970. [`write_v1`](super::write_v1) stores a value that is
     /// not finite as 0.
     pub created_at: f64,
-    /// Time of the last change in milliseconds since 1970. [`write`](fn@write) stores a
+    /// Time of the last change in milliseconds since 1970. [`write_v1`](super::write_v1) stores a
     /// value that is not finite as 0.
     pub updated_at: f64,
 }
@@ -478,18 +269,9 @@ fn opacity_to_float(opacity: u8) -> f64 {
     f64::from(opacity) / 255.0
 }
 
-/// Reads a version 1 `.octo` file.
-///
-/// Returns the document, with one frame of 100 ms and empty history, and the Studio state
-/// stored next to it.
-///
-/// # Errors
-///
-/// Returns an [`OctoError`] for every kind of malformed or oversized file: a wrong magic, a
-/// version other than 1, lengths past the end of the data, bad gzip or JSON, blobs that
-/// belong to no pixel layer or have the wrong size, and the limits listed in the
-/// [module documentation](self).
-pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
+/// Reads a version 1 `.octo` file: the document, with one frame of 100 ms and empty
+/// history, and the Studio state stored next to it.
+pub(super) fn read(bytes: &[u8]) -> Result<(Document, V1Info), OctoError> {
     let mut input = Input { bytes };
     if input.take(MAGIC.len())? != MAGIC {
         return Err(OctoError::NotOcto);
@@ -519,7 +301,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
     if pixel_count(width, height).map_err(DocumentError::from)? > MAX_CANVAS_PIXELS
         || check_canvas_size(width, height).is_err()
     {
-        return Err(OctoError::TooLarge { width, height });
+        return Err(OctoError::Limit(Limit::Canvas { width, height }));
     }
 
     let mut scan = Scan::default();
@@ -528,15 +310,16 @@ pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
         .checked_mul(scan.pixel_layers)
         .is_none_or(|pixels| pixels > MAX_FILE_PIXELS)
     {
-        return Err(OctoError::TooManyPixels);
+        return Err(OctoError::Limit(Limit::TotalPixels));
     }
 
     // The palette takes id 1 if no layer has it, as in a new document, and otherwise the
     // first id above the layers. Images and cels follow. Kept ids leave room for all of
-    // them below u32::MAX, so the document can still hand out ids.
+    // them and the document's next id below u32::MAX, so the document can still hand out
+    // ids.
     let one_taken = scan.ids.contains("1");
     let keep_ids = scan.numeric
-        && u64::from(scan.max_id) + u64::from(one_taken) + 2 * (blobs.len() as u64)
+        && u64::from(scan.max_id) + u64::from(one_taken) + 2 * (blobs.len() as u64) + 1
             < u64::from(u32::MAX);
     let last_layer = if keep_ids {
         u64::from(scan.max_id)
@@ -579,15 +362,15 @@ pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
         // Studio clamps the index to the layer list. The cast saturates, NaN becomes 0.
         order.get(index.max(0.0) as usize).copied().unwrap_or(last)
     });
-    let info = OctoInfo {
+    let info = V1Info {
         id: meta.id,
         name: meta.name,
         primary_color: meta
             .primary_color
-            .unwrap_or_else(|| OctoInfo::default().primary_color),
+            .unwrap_or_else(|| V1Info::default().primary_color),
         secondary_color: meta
             .secondary_color
-            .unwrap_or_else(|| OctoInfo::default().secondary_color),
+            .unwrap_or_else(|| V1Info::default().secondary_color),
         color_history: meta.color_history.unwrap_or_default(),
         scale: meta.scale.unwrap_or(DEFAULT_SCALE),
         active_layer,
@@ -608,7 +391,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
 ///
 /// Blobs are RGBA PNG. Pixel layers whose pixels are all transparent get no blob. The
 /// document palette becomes Studio's palette, as described in the
-/// [module documentation](self). The frame's duration is not stored, because version 1 has
+/// [module documentation](super). The frame's duration is not stored, because version 1 has
 /// none. The output is the same for the same document and info.
 ///
 /// # Errors
@@ -618,9 +401,9 @@ pub fn read(bytes: &[u8]) -> Result<(Document, OctoInfo), OctoError> {
 /// out linked cels, [`OctoError::IndexedLayer`] for an indexed layer,
 /// [`OctoError::CelOpacity`] for a cel opacity below 255, [`OctoError::OffCanvas`] for a
 /// pixel that is not empty outside the canvas, [`OctoError::Png`] if a layer cannot be
-/// encoded and [`OctoError::TooLargeToWrite`] if a part does not fit
-/// the lengths of the format.
-pub fn write(doc: &Document, info: &OctoInfo) -> Result<Vec<u8>, OctoError> {
+/// encoded and [`OctoError::Limit`] with [`Limit::Length`] if a part does not
+/// fit the lengths of the format.
+pub fn write_v1(doc: &Document, info: &V1Info) -> Result<Vec<u8>, OctoError> {
     let model = doc.model();
     if model.roots.is_empty() {
         return Err(OctoError::NoLayers);
@@ -678,6 +461,61 @@ pub fn write(doc: &Document, info: &OctoInfo) -> Result<Vec<u8>, OctoError> {
         out.extend_from_slice(&png);
     }
     Ok(out)
+}
+
+/// Returns what a version 2 file keeps of the Studio state next to a document read from
+/// version 1 (spec/octo.md, sections 4.11 and 9.3): the name, the palette name, the swatch
+/// names where the swatch has the color of the document palette at its index, and the
+/// editor state. Colors that are not hex colors become those of a new Studio project, and
+/// unreadable recent colors are left out. The project id and the palette's id and times
+/// are dropped, since version 2 has no random ids or times.
+pub(super) fn v2_info(doc: &Document, info: &V1Info) -> Info {
+    let colors = doc.palette().colors();
+    let mut color_names: Vec<Option<String>> = colors
+        .iter()
+        .zip(&info.document_palette.colors)
+        .map(|(&color, swatch)| {
+            swatch
+                .name
+                .clone()
+                .filter(|_| parse_hex_color(&swatch.hex) == Some(color))
+        })
+        .collect();
+    while color_names.last().is_some_and(Option::is_none) {
+        color_names.pop();
+    }
+    let defaults = View::default();
+    let view = View {
+        active_layer: info.active_layer,
+        zoom: zoom(info.scale),
+        primary: parse_hex_color(&info.primary_color).unwrap_or(defaults.primary),
+        secondary: parse_hex_color(&info.secondary_color).unwrap_or(defaults.secondary),
+        recent: info
+            .color_history
+            .iter()
+            .filter_map(|hex| parse_hex_color(hex))
+            .take(usize::from(u16::MAX))
+            .collect(),
+        ..defaults
+    };
+    Info {
+        name: info.name.clone(),
+        palette_name: info.document_palette.name.clone(),
+        color_names,
+        view: Some(view),
+        ..Info::default()
+    }
+}
+
+/// Turns Studio's scale, screen pixels per canvas pixel, into a zoom in percent from 1 to
+/// 65535. A scale that is not finite gives 100%.
+fn zoom(scale: f64) -> u16 {
+    if scale.is_finite() {
+        // Clamped first, so the cast never saturates.
+        (scale * 100.0).round().clamp(1.0, f64::from(u16::MAX)) as u16
+    } else {
+        100
+    }
 }
 
 /// Returns the pixels of a layer as an image of the canvas size, or `None` for a group and
@@ -766,7 +604,7 @@ fn hex_color(color: Rgba8) -> String {
 }
 
 fn length<T: TryFrom<usize>>(len: usize) -> Result<T, OctoError> {
-    T::try_from(len).map_err(|_| OctoError::TooLargeToWrite)
+    T::try_from(len).map_err(|_| OctoError::Limit(Limit::Length))
 }
 
 fn layers_json(model: &Model, list: &[LayerId]) -> Vec<LayerJson> {
@@ -796,7 +634,7 @@ fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, OctoError> {
         .read_to_end(&mut out)
         .map_err(|e| OctoError::Gzip(e.to_string()))?;
     if out.len() as u64 > MAX_METADATA {
-        return Err(OctoError::MetadataTooLarge);
+        return Err(OctoError::Limit(Limit::Metadata));
     }
     Ok(out)
 }
@@ -927,7 +765,7 @@ impl Builder<'_> {
     /// transparent, or none.
     fn cel(&mut self, layer: &str) -> Result<Pixels, OctoError> {
         let (width, height) = (self.model.width, self.model.height);
-        let mut pixels = Pixels::new(PixelFormat::Rgba, 1);
+        let mut pixels = Pixels::new(PixelFormat::Rgba);
         let Some(png) = self.blobs.get(layer) else {
             return Ok(pixels);
         };
@@ -961,7 +799,7 @@ impl Builder<'_> {
         let (Ok(x), Ok(y)) = (i32::try_from(content.x), i32::try_from(content.y)) else {
             return Err(DocumentError::PositionOutOfRange.into());
         };
-        pixels.cels = vec![Some(CelData::new(cel_id, id, x, y))];
+        pixels.cels.set(0, Some(CelData::new(cel_id, id, x, y)));
         pixels.images.insert(id, image);
         Ok(pixels)
     }

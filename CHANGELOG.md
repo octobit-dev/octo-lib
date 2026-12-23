@@ -20,6 +20,11 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: cels with their own position, size and opacity, linked cels, and `crop_cel`.
 - `octobit-core`: `read_indexed` and `read_rgba` return a layer's pixels in canvas coordinates.
 - `octobit-core`: `Document::step` runs edits as one undo step and takes them back on error; `is_step_open` tells whether a step is open.
+- `octobit-core`: `octo::write` writes `.octo` version 2, canonically, with 256x256 tiles for larger images.
+- `octobit-core`: `octo::read` reads `.octo` version 1 and 2; version 2 drafts open only with `ReadOptions::allow_draft`.
+- `octobit-core`: `octo::Info` holds a version 2 file's name, grid, color names, metadata, editor state and unknown chunks that are safe to copy.
+- `octobit-core`: `OctoFile::into_parts` turns a version 1 file's Studio state into an `Info` for saving as version 2.
+- `tests/octo/`: version 2 test files with the expected composite of every frame, and invalid files in `bad/`, for other readers.
 
 ### Changed
 
@@ -27,7 +32,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: layers hold indexed or RGBA pixels, and new documents are indexed. `add_layer` takes a `PixelFormat`; `write_indexed` and `write_rgba` replace `write_pixels`.
 - `octobit-core`: `Document` edits return every change as `Vec<Change>`, and `Layer::cel` returns a `Cel`.
 - `octobit-core`: `resize_canvas` moves cels and keeps the pixels that end up outside the canvas.
-- `octobit-core`: `octo::write` refuses indexed layers, more than one frame, linked cels and cel opacity, which version 1 cannot store.
+- `octobit-core`: `octo::write_v1` refuses indexed layers, more than one frame, linked cels and cel opacity, which version 1 cannot store.
 - `octobit-core`: `write_indexed` and `write_rgba` take an optional `Mask`; only pixels inside it are written.
 - `octobit-core`: `undo` and `redo` return `Result<Vec<Change>, DocumentError>`, empty with nothing to undo, and change nothing on error.
 - `octobit-core`: one call reports each change once per layer and frame, with one joined rectangle.
@@ -38,8 +43,13 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `write_rgba` stores pixels with alpha 0 as `[0, 0, 0, 0]`.
 - `octobit-core`: the palette and cels take ids from the counter of layers and images, so new layer ids start at 2.
 - `octobit-core`: `octo::read` crops cels to their pixels, stores colors with alpha 0 as zeros and gives the palette, images and cels ids of their own.
-- `octobit-core`: `octo::write` writes the document palette and keeps swatch ids and names where the color did not change.
+- `octobit-core`: `octo::write_v1` writes the document palette and keeps swatch ids and names where the color did not change.
 - `octobit-core`: `Place` and `Flip` are `#[non_exhaustive]`.
+- `octobit-core`: `octo::read` takes `ReadOptions` and returns `OctoFile`.
+- `octobit-core`: `octo::write` writes version 2; the version 1 writer is `octo::write_v1`, and `OctoInfo` is `V1Info`.
+- `octobit-core`: `OctoError::Limit` holds a `Limit` and replaces `TooLarge`, `TooManyPixels`, `MetadataTooLarge` and `TooLargeToWrite`.
+- `octobit-core`: a document never hands out the id `u32::MAX`, so its next id fits in a `.octo` file.
+- `octobit-core`: a cel's image must end within `i32` coordinates; edits past that return `DocumentError::PositionOutOfRange`.
 
 ### Fixed
 

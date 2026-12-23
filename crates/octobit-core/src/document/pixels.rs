@@ -483,8 +483,13 @@ impl Document {
         bounds: Area,
     ) -> Result<(), DocumentError> {
         for (_, other) in self.pixels(layer)?.showing(image) {
-            let moved = Area::new(i64::from(other.x), i64::from(other.y), 1, 1)
-                .offset(area.x - bounds.x, area.y - bounds.y);
+            let moved = Area::new(
+                i64::from(other.x),
+                i64::from(other.y),
+                area.width,
+                area.height,
+            )
+            .offset(area.x - bounds.x, area.y - bounds.y);
             position(moved)?;
         }
         Ok(())
