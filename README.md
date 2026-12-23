@@ -27,7 +27,7 @@ It holds colors with sRGB, linear RGB and OKLab conversions, palettes, indexed a
 
 `octobit-pixel` turns a photo or any image into pixel art in a given palette: downscaling, palette mapping in OKLab, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels and off-palette colors. Both join crates.io with the next release.
 
-For browsers and Node, the npm package `@octobit-dev/lib` (from the next release) holds canvas buffers, PNG and photo to template. See [its README](crates/octobit-wasm/npm/README.md).
+For browsers and Node, the npm package `@octobit-dev/lib` (from the next release) holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines. See [its README](crates/octobit-wasm/npm/README.md).
 
 ## Build
 

@@ -35,6 +35,9 @@ pub enum Code {
     InvalidPng = -6,
     /// The palette has no colors or more than 256.
     InvalidPalette = -7,
+    /// The text is not a palette file this function can read, or the palette cannot be
+    /// written in the format. The output holds the message.
+    InvalidPaletteFile = -8,
 }
 
 impl From<BufferError> for Code {

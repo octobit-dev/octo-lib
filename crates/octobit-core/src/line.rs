@@ -69,14 +69,17 @@ impl Line {
 /// and stays between `start` and `end`.
 fn coordinate(start: u32, end: u32, i: u64, steps: u64) -> u32 {
     let d = u64::from(start.abs_diff(end));
-    let offset = if steps == 0 {
-        0
-    } else {
-        // 2 * i * d is up to 2^65, so the product needs 128 bits.
-        let twice = 2 * u128::from(steps);
-        let rounded = (2 * u128::from(i) * u128::from(d) + u128::from(steps) - 1) / twice;
-        // rounded <= d <= u32::MAX, so this never saturates.
-        u32::try_from(rounded).unwrap_or(u32::MAX)
+    // i and d are at most u32::MAX, so i * d fits in 64 bits, and 2 * r < 2 * steps does too.
+    // 64-bit division is one instruction on wasm32; 128-bit division is a library call.
+    let product = i * d;
+    let offset = match (product.checked_div(steps), product.checked_rem(steps)) {
+        (Some(q), Some(r)) => {
+            let rounded = q + u64::from(2 * r > steps);
+            // rounded <= d <= u32::MAX, so this never saturates.
+            u32::try_from(rounded).unwrap_or(u32::MAX)
+        }
+        // A single point: zero steps, zero offset.
+        _ => 0,
     };
     if end >= start {
         start + offset

@@ -8,7 +8,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 - `octobit-core`: `LinearRgb` and `Oklab`, with conversions from and to `Rgba8` and `Oklab::distance_squared`. They use lookup tables and basic arithmetic only, so every target gives the same bits.
 - `octobit-pixel`, a new crate for turning images into pixel art: `downscale` averages the covered area in linear light, and `map_to_palette` picks the nearest palette color in OKLab, with optional Bayer or Floyd-Steinberg dithering.
-- `@octobit-dev/lib`, the npm package, built from the new `octobit-wasm` bindings: `Canvas` with batches of pixel changes that return the changed rectangle, RGBA of a rectangle for drawing, indexed PNG read and write, and photo to template in the canvas palette; `decodePng` for any PNG. 99 KB gzipped, with TypeScript types.
+- `@octobit-dev/lib`, the npm package, built from the new `octobit-wasm` bindings: `Canvas` with batches of pixel changes that return the changed rectangle, RGBA of a rectangle for drawing, indexed PNG read and write, and photo to template in the canvas palette; `decodePng` for any PNG. 109 KB gzipped, with TypeScript types.
 - `octobit-core`: `line` returns the pixels of a straight line between two points (Bresenham) in drawing order, the same pixels in both directions.
 - `octobit-core`: `Template` compares an image placed on a canvas with the canvas: `progress` lists the pixels still missing and `damage` the ones lost between two snapshots. `IndexedBuffer::diff_rect` lists the changes inside one rectangle, for example to bring it back to a snapshot.
 - `octobit-core`: `Mask` and `Shape` mark the usable pixels of a square, circle or triangle canvas, or of an image's alpha channel, as one byte per pixel.
@@ -16,6 +16,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `Regions::find` finds connected areas of one palette index, with 4 or 8 neighbours, and returns each area's index, size and bounding rectangle plus a label per pixel.
 - `octobit-pixel`: `upscale` turns every pixel into an n x n block and `scale2x` doubles an indexed image with Scale2x (EPX), both without new palette indices, for print export.
 - `octobit-lint`, a new crate with the first lint rules: orphan pixels and off-palette colors, as findings with positions and stable rule ids.
+- `@octobit-dev/lib`: `mask` and `maskFromAlpha` for canvas shapes, `readPalette`, `writeHex`, `writeGpl` and `writePal` for palette files, `canvas.progress` and `canvas.damage` for templates, and `line` for the pixels of a line. Palette file errors have the code `invalid-palette-file` and the engine's message.
 
 ## [0.3.0] - 2026-12-16
 
