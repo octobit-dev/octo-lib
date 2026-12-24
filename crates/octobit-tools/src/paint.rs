@@ -68,21 +68,6 @@ impl Target {
         }
     }
 
-    /// Writes `bytes` into `rect` without a mask, for example a pixel restored to what it
-    /// held before the stroke.
-    pub(crate) fn write(
-        &self,
-        doc: &mut Document,
-        rect: Rect,
-        bytes: &[u8],
-    ) -> Result<Vec<Change>, ToolError> {
-        let changes = match self.format {
-            PixelFormat::Indexed => doc.write_indexed(self.layer, self.frame, rect, bytes, None),
-            _ => doc.write_rgba(self.layer, self.frame, rect, bytes, None),
-        }?;
-        Ok(changes)
-    }
-
     /// Returns the bytes of the layer at `point`, which lies on the canvas.
     pub(crate) fn read(&self, doc: &Document, point: Point) -> Result<Vec<u8>, ToolError> {
         let rect = pixel_rect(point).ok_or(BufferError::OutOfBounds { x: 0, y: 0 })?;
@@ -187,6 +172,50 @@ impl Target {
             right: x,
         });
         self.paint_spans(doc, selection, spans)
+    }
+
+    /// Paints `points` on the canvas, inside the selection, and gives the pixel `restored`
+    /// back the bytes next to it, in one write. If it is also in `points`, it is painted. The
+    /// points do not repeat.
+    pub(crate) fn paint_and_restore(
+        &self,
+        doc: &mut Document,
+        selection: Option<&Selection>,
+        points: &[Point],
+        restored: (Point, &[u8]),
+    ) -> Result<Vec<Change>, ToolError> {
+        let (width, height) = (doc.width(), doc.height());
+        let too_large = |_| BufferError::TooLarge { width, height };
+        let most = points.len().saturating_add(1);
+        let mut pixels: Vec<(Point, &[u8])> = Vec::new();
+        pixels.try_reserve_exact(most).map_err(too_large)?;
+        pixels.extend(
+            points
+                .iter()
+                .filter(|&&(x, y)| {
+                    on_canvas((x, y), width, height) && selection.is_none_or(|s| s.contains(x, y))
+                })
+                .map(|&point| (point, self.pixel())),
+        );
+        if !points.contains(&restored.0) {
+            pixels.push(restored);
+        }
+        pixels.sort_unstable_by_key(|&((x, y), _)| (y, x));
+        let mut spans = Vec::new();
+        spans.try_reserve_exact(most).map_err(too_large)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(most.saturating_mul(self.pixel().len()))
+            .map_err(too_large)?;
+        for ((x, y), pixel) in pixels {
+            spans.push(Span {
+                y,
+                left: x,
+                right: x,
+            });
+            bytes.extend_from_slice(pixel);
+        }
+        Ok(doc.write_spans(self.layer, self.frame, &spans, &bytes)?)
     }
 
     /// Paints `spans` on the canvas, inside the selection. Pixels off the canvas are left

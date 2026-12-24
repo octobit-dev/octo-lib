@@ -28,8 +28,9 @@ pub struct PixelChange {
     pub index: u8,
 }
 
-/// Errors from creating or changing an [`IndexedBuffer`], an [`RgbaBuffer`](crate::RgbaBuffer)
-/// or a [`Mask`](crate::Mask).
+/// Errors from creating or changing an [`IndexedBuffer`], an [`RgbaBuffer`](crate::RgbaBuffer),
+/// a [`Mask`](crate::Mask) or a [`Selection`](crate::Selection), or reading the outline of a
+/// selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BufferError {
@@ -67,6 +68,12 @@ pub enum BufferError {
     },
     /// A pixel of a [`Selection`](crate::Selection) would lie outside the `i32` range.
     PositionOutOfRange,
+    /// The outline of a [`Selection`](crate::Selection) has more points than the caller
+    /// allows.
+    TooManyPoints {
+        /// The most points the caller allows.
+        limit: usize,
+    },
 }
 
 impl fmt::Display for BufferError {
@@ -85,6 +92,9 @@ impl fmt::Display for BufferError {
                 write!(f, "mask byte {offset} is {value}, expected 0 or 1")
             }
             Self::PositionOutOfRange => write!(f, "a selected pixel would lie outside i32"),
+            Self::TooManyPoints { limit } => {
+                write!(f, "the outline has more than {limit} points")
+            }
         }
     }
 }

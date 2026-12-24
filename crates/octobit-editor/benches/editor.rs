@@ -60,7 +60,7 @@ fn stroke(c: &mut Criterion) {
         b.iter_batched(
             || {
                 let mut editor = Editor::new(doc.clone());
-                editor.set_color(Color::Index(1));
+                editor.set_color(Color::Index(1)).unwrap();
                 editor
             },
             |mut editor| {

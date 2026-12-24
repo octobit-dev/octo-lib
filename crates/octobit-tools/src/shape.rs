@@ -73,8 +73,9 @@ struct Drag {
     kind: ShapeKind,
     style: Style,
     from: Point,
-    /// The two corners of the shape in the document.
-    corners: (Point, Point),
+    /// The two corners of the shape in the document, or `None` after an event that failed,
+    /// so the next one draws whatever its corners are.
+    corners: Option<(Point, Point)>,
     /// The step of the drag. A preview that redraws begins a new one.
     step: Option<StepToken>,
     preview: Preview,
@@ -137,21 +138,28 @@ impl Drag {
         }
     }
 
-    /// Shows the shape with `corners`, keeping the last corners if that fails.
+    /// Shows the shape with `corners`, unless it is shown already.
     fn show(&mut self, doc: &mut Document, corners: (Point, Point)) -> Result<(), ToolError> {
+        if self.corners.replace(corners) == Some(corners) {
+            return Ok(());
+        }
         let spans = self.spans(doc, corners);
         let shown = self.preview.show(doc, spans);
         // The innermost open step is the drag's, a new one if the preview redrew.
         self.step = doc.step_token();
-        shown?;
-        self.corners = corners;
-        Ok(())
+        if shown.is_err() {
+            self.corners = None;
+        }
+        shown
     }
 
     /// Makes the step end as drawing the shown shape once.
     fn finish(&mut self, doc: &mut Document) -> Result<(), ToolError> {
         let finished = self.preview.finish(doc);
         self.step = doc.step_token();
+        if finished.is_err() {
+            self.corners = None;
+        }
         finished
     }
 }
@@ -180,7 +188,7 @@ impl Tool for ShapeTool {
             kind: self.kind,
             style: self.style,
             from: point,
-            corners: (point, point),
+            corners: None,
             step: ctx.document.step_token(),
             preview,
         };
@@ -209,9 +217,7 @@ impl Tool for ShapeTool {
         };
         let square = drag.kind != ShapeKind::Line;
         let corners = corners(drag.from, point, modifiers, square);
-        if corners != drag.corners {
-            drag.show(ctx.document, corners)?;
-        }
+        drag.show(ctx.document, corners)?;
         Ok(Update::from_changes(drag.preview.take_changes()))
     }
 
@@ -226,9 +232,7 @@ impl Tool for ShapeTool {
         };
         let square = drag.kind != ShapeKind::Line;
         let corners = corners(drag.from, point, modifiers, square);
-        if corners != drag.corners {
-            drag.show(ctx.document, corners)?;
-        }
+        drag.show(ctx.document, corners)?;
         drag.finish(ctx.document)?;
         let changes = drag.preview.take_changes();
         self.drag = None;

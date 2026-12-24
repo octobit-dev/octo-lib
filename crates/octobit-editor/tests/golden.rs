@@ -40,7 +40,9 @@ fn session() {
         .add_layer("background", Place::Top, PixelFormat::Rgba)
         .unwrap();
     editor.set_tool(FloodFill::new()).unwrap();
-    editor.set_color(Color::Rgba(Rgba8::opaque(29, 43, 83)));
+    editor
+        .set_color(Color::Rgba(Rgba8::opaque(29, 43, 83)))
+        .unwrap();
     drag(&mut editor, &[(0, 0)]);
     let (ink, _) = editor
         .add_layer("ink", Place::Top, PixelFormat::Indexed)
@@ -48,7 +50,7 @@ fn session() {
 
     // A frame of white pencil strokes.
     editor.set_tool(Pencil::new()).unwrap();
-    editor.set_color(Color::Index(1));
+    editor.set_color(Color::Index(1)).unwrap();
     drag(&mut editor, &[(1, 1), (46, 1), (46, 30), (1, 30), (1, 1)]);
 
     // Select a rectangle, add an ellipse to it, and fill the selection red.
@@ -64,13 +66,13 @@ fn session() {
         .unwrap();
     drag(&mut editor, &[(14, 10), (30, 26)]);
     editor.set_tool(FloodFill::new()).unwrap();
-    editor.set_color(Color::Index(2));
+    editor.set_color(Color::Index(2)).unwrap();
     drag(&mut editor, &[(10, 10)]);
 
     // Invert, scribble green outside the red area, then undo the scribble and the invert.
     editor.invert_selection().unwrap();
     editor.set_tool(Pencil::new()).unwrap();
-    editor.set_color(Color::Index(3));
+    editor.set_color(Color::Index(3)).unwrap();
     drag(&mut editor, &[(3, 20), (40, 3)]);
     editor.undo().unwrap();
     editor.undo().unwrap();
@@ -79,7 +81,7 @@ fn session() {
     editor
         .set_tool(ShapeTool::new(ShapeKind::Line, Style::Outline))
         .unwrap();
-    editor.set_color(Color::Index(4));
+    editor.set_color(Color::Index(4)).unwrap();
     editor.pointer_down((2, 28), NONE).unwrap();
     editor.pointer_move((30, 2), NONE).unwrap();
     let dot = Rect {
@@ -99,7 +101,7 @@ fn session() {
     editor
         .set_tool(ShapeTool::new(ShapeKind::Rectangle, Style::Outline))
         .unwrap();
-    editor.set_color(Color::Index(5));
+    editor.set_color(Color::Index(5)).unwrap();
     drag(&mut editor, &[(34, 4), (44, 12)]);
     editor.undo().unwrap();
     editor.redo().unwrap();

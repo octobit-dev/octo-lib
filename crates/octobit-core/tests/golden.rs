@@ -5,8 +5,8 @@
 use octobit_core::gif::AnimationEncoder;
 use octobit_core::{
     BlendMode, Connectivity, Document, IndexedBuffer, LayerId, Mask, Palette, PixelFormat, Place,
-    Rect, Regions, Rgba8, RgbaBuffer, Shape, Span, Style, Template, ellipse, line, polygon,
-    rectangle,
+    Rect, Regions, Rgba8, RgbaBuffer, Selection, Shape, Span, Style, Template, ellipse, line,
+    polygon, rectangle,
 };
 
 #[cfg(feature = "gif")]
@@ -888,4 +888,78 @@ fn magic_wand() {
         }
     }
     octobit_golden::check_indexed("core/magic-wand.png", &sheet, &palette);
+}
+
+/// Outlines of an ellipse with a hole, a lasso, two holes and
+/// two pixels that touch at a corner, and a selection past the top left edge, 8 image pixels
+/// per canvas pixel. Selected pixels are gray. Lines that run right or down are white, lines
+/// that run left or up are red, and the first point of each loop is blue.
+#[test]
+fn selection_outline() {
+    const SCALE: i32 = 8;
+    const W: i32 = 14;
+    const H: i32 = 12;
+    let fill = |spans: &mut dyn Iterator<Item = Span>| Selection::from_spans(spans).unwrap();
+    let mut ring = fill(&mut ellipse((1, 1), (12, 10), Style::Fill));
+    ring.subtract(&fill(&mut ellipse((4, 4), (8, 7), Style::Fill)))
+        .unwrap();
+    let lasso =
+        fill(&mut polygon(&[(1, 1), (12, 3), (6, 6), (12, 10), (2, 9)], Style::Fill).unwrap());
+    #[rustfmt::skip]
+    let bytes = vec![
+        1, 1, 1, 1, 1, 0, 0,
+        1, 0, 1, 1, 1, 0, 0,
+        1, 1, 0, 0, 1, 0, 0,
+        1, 1, 1, 1, 1, 0, 0,
+        0, 0, 0, 0, 0, 1, 0,
+        0, 0, 0, 0, 0, 0, 1,
+    ];
+    let corners = Selection::from_mask(Mask::from_bytes(7, 6, bytes).unwrap(), 3, 3).unwrap();
+    let past = fill(&mut ellipse((-6, -4), (5, 6), Style::Fill));
+
+    let palette = Palette::new(vec![
+        Rgba8::opaque(29, 43, 83),
+        Rgba8::opaque(95, 87, 79),
+        Rgba8::opaque(255, 241, 232),
+        Rgba8::opaque(255, 0, 77),
+        Rgba8::opaque(41, 173, 255),
+    ])
+    .unwrap();
+    let (width, height) = (W * SCALE + 1, H * SCALE + 1);
+    let mut sheet = IndexedBuffer::new((width * 4) as u32, height as u32, 0).unwrap();
+    for (panel, selection) in (0..).zip([ring, lasso, corners, past]) {
+        // Pixels off the panel are left out.
+        let mut set = |x: i32, y: i32, index: u8| {
+            if (0..width).contains(&x) && (0..height).contains(&y) {
+                sheet
+                    .set((panel * width + x) as u32, y as u32, index)
+                    .unwrap();
+            }
+        };
+        for y in 0..H * SCALE {
+            for x in 0..W * SCALE {
+                if selection.contains(x / SCALE, y / SCALE) {
+                    set(x, y, 1);
+                }
+            }
+        }
+        let scaled = |(x, y): (i64, i64)| (x as i32 * SCALE, y as i32 * SCALE);
+        let loops = selection.outline(1000).unwrap();
+        for points in &loops {
+            for (i, &from) in points.iter().enumerate() {
+                let to = points[(i + 1) % points.len()];
+                let index = if to > from { 2 } else { 3 };
+                for (x, y) in line(scaled(from), scaled(to)) {
+                    set(x, y, index);
+                }
+            }
+        }
+        for points in &loops {
+            let (x, y) = scaled(points[0]);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                set(x + dx, y + dy, 4);
+            }
+        }
+    }
+    octobit_golden::check_indexed("core/selection-outline.png", &sheet, &palette);
 }

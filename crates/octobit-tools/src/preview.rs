@@ -113,8 +113,8 @@ impl Preview {
     }
 
     /// Shows the shape `spans`, which lie on the canvas, inside the selection, in place of
-    /// the last one. On an error the document shows the last shape, or none if it had been
-    /// taken back, and the changes stay pending.
+    /// the last one. On an error the document shows the last shape, or none if memory runs
+    /// out for putting it back, and the changes stay pending.
     pub(crate) fn show(&mut self, doc: &mut Document, spans: Vec<Span>) -> Result<(), ToolError> {
         let mut new = normalize(spans);
         if let Some(selected) = &self.selected {
@@ -182,14 +182,25 @@ impl Preview {
         }
     }
 
-    /// Takes back the step and draws `new` once in a new step.
+    /// Takes back the step and draws `new` once in a new step. If that fails, it draws the
+    /// last shape again.
     fn redraw(&mut self, doc: &mut Document, new: Vec<Span>) -> Result<(), ToolError> {
         let changes = doc.cancel_step()?;
         doc.begin_step();
         merge(&mut self.pending, changes);
-        self.shown = Vec::new();
+        let last = std::mem::take(&mut self.shown);
         self.painted = None;
         self.recorded = 0;
+        let drawn = self.draw(doc, new);
+        if drawn.is_err() {
+            // It was drawn before, so only running out of memory stops it.
+            let _ = self.draw(doc, last);
+        }
+        drawn
+    }
+
+    /// Draws `new` in a step that holds nothing yet.
+    fn draw(&mut self, doc: &mut Document, new: Vec<Span>) -> Result<(), ToolError> {
         let (spans, bytes) = self.bytes(doc, &[], &new)?;
         let changes = doc.write_spans(self.target.layer, self.target.frame, &spans, &bytes)?;
         merge(&mut self.pending, changes);

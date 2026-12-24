@@ -26,11 +26,12 @@
 //! cancel the tool first. The tool keeps the layer, frame and color of pointer down until
 //! pointer up, and a shape also its selection. A tool that returns an error during a stroke
 //! stays active; call [`cancel`](Tool::cancel) to take the stroke back or
-//! [`pointer_up`](Tool::pointer_up) to keep what was drawn. A shape that fails after it took
-//! back its last preview, for example when memory runs out or an indexed layer without a
-//! transparent index cannot grow, reports those changes with the next update of the
-//! stroke. A tool whose step was ended by something else, for example [`Document::undo`],
-//! drops its stroke and returns [`ToolError::Interrupted`].
+//! [`pointer_up`](Tool::pointer_up) to keep what was drawn. An event that fails, for example
+//! on an indexed layer without a transparent index that cannot grow, leaves the stroke or
+//! the shape as the event before it did. Only when memory runs out while a shape is drawn
+//! again can its preview be gone until the next event. The next update of the stroke reports
+//! what a failed event changed. A tool whose step was ended by something else, for example
+//! [`Document::undo`], drops its stroke and returns [`ToolError::Interrupted`].
 //!
 //! # Selection
 //!
@@ -102,7 +103,8 @@ pub type Point = (i32, i32);
 pub struct Context<'a> {
     /// The document to draw on.
     pub document: &'a mut Document,
-    /// The layer to draw on, or to pick colors from for [`MagicWand`].
+    /// The layer to draw on, or to pick colors from for [`MagicWand`]. [`SelectTool`] does not
+    /// look at it, so any id will do for a document without layers.
     pub layer: LayerId,
     /// The frame to draw on.
     pub frame: usize,

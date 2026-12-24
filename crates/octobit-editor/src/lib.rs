@@ -4,9 +4,9 @@
 //! The editor owns the [`Document`], the active layer and frame, the tool, the colors and
 //! the selection. A shell forwards pointer events in canvas pixel coordinates, calls
 //! commands such as [`undo`](Editor::undo) or [`select_all`](Editor::select_all), and
-//! redraws what the returned [`Events`] name: changed rectangles per layer and frame, and
-//! flags for the selection, history, tool, layer, frame and color. Nothing returns pixels;
-//! the shell reads them from [`Editor::document`] for the rectangles that changed.
+//! updates its screen from the returned [`Events`]: the rectangle to draw again, and flags
+//! for the selection, history, tool, layer, frame and color. Nothing returns pixels; the
+//! shell reads them from [`Editor::document`] with [`Document::composite`].
 //!
 //! The crate re-exports [`octobit_core`] and [`octobit_tools`], so a shell needs only this
 //! one dependency.
@@ -26,12 +26,15 @@
 //! # Strokes
 //!
 //! During a stroke only the tool writes to the document. [`edit`](Editor::edit) queues
-//! edits that arrive then, for example from a collaborator, and applies them in order
-//! after the stroke ends, each as its own step. Commands that would end the stroke's step
-//! or change the tool or the selection under it, such as undo, redo or
+//! edits that the program makes then, for example a script that runs on a timer, and applies
+//! them in order after the stroke ends, each as its own step. Commands that would end the
+//! stroke's step or change the tool or the selection under it, such as undo, redo or
 //! [`set_tool`](Editor::set_tool), fail with [`EditorError::StrokeInProgress`]; call
 //! [`cancel`](Editor::cancel) first. A new color, layer or frame applies from the next
 //! stroke.
+//!
+//! A pointer event that fails returns an error and no events, but the document may have
+//! changed. The next pointer event that succeeds, or cancel, reports those changes too.
 //!
 //! ```
 //! use octobit_editor::octobit_core::{Document, PixelFormat, Place, Rgba8};
@@ -43,13 +46,14 @@
 //! let mut editor = Editor::new(doc);
 //! assert_eq!(editor.layer(), Some(ink));
 //!
-//! // A pencil stroke: one step, and the rectangle to redraw.
-//! editor.set_color(Color::Rgba(Rgba8::opaque(255, 0, 0)));
+//! // A pencil stroke: one step, and the rectangle to draw again.
+//! editor.set_color(Color::Rgba(Rgba8::opaque(255, 0, 0)))?;
 //! let none = Modifiers::new();
 //! editor.pointer_down((2, 2), none)?;
 //! editor.pointer_move((6, 2), none)?;
 //! let events = editor.pointer_up((6, 4), none)?;
-//! assert!(!events.changes.is_empty());
+//! let rect = events.redraw(editor.document(), editor.frame()).expect("a rectangle");
+//! let _pixels = editor.document().composite(editor.frame(), rect)?;
 //! assert!(events.history && editor.can_undo());
 //!
 //! // A rectangle selection is a step of its own.
@@ -70,6 +74,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod clear;
 mod events;
 mod saved;
 mod tool;
@@ -86,6 +91,7 @@ pub use octobit_tools;
 pub use octobit_tools::{Color, Modifiers, Point};
 use octobit_tools::{Context, Tool, ToolError, Update};
 
+use clear::Clear;
 pub use events::Events;
 use saved::Saved;
 pub use tool::AnyTool;
@@ -101,12 +107,22 @@ type Queued = (
 struct Entry {
     /// Whether undo and redo of this entry undo and redo one document step.
     document: bool,
+    restore: Restore,
+}
+
+/// What undo of a step puts back besides the document.
+#[derive(Debug, Clone, Default)]
+struct Restore {
     /// The selection to put back. Undo and redo swap it with the current one.
     selection: Option<Option<Saved>>,
     /// The active layer and frame to put back, kept when the step changed them: it removed
     /// the active layer or frame, or made a new layer active. Undo and redo swap them with
     /// the current ones, so undo returns to the layer and frame from before the step.
     active: Option<Active>,
+    /// The indexed color to put back, kept when the palette of the step lost it, and
+    /// [`Editor::color_sets`] of that time. Undo and redo swap it with the current one,
+    /// unless a color was set since.
+    index: Option<(u8, u64)>,
 }
 
 /// The active layer and the key of the active frame.
@@ -148,6 +164,8 @@ pub struct Editor {
     /// [`Document::frame_key`] of the active frame, to follow it through edits.
     frame_key: Option<u64>,
     index: u8,
+    /// Counts the calls of [`set_color`](Self::set_color) with an index.
+    color_sets: u64,
     rgba: Rgba8,
     tool: AnyTool,
     selection: Option<Selection>,
@@ -193,7 +211,7 @@ pub enum EditorError {
     /// The command cannot run during a stroke. Finish the stroke with pointer up or take it
     /// back with [`Editor::cancel`] first.
     StrokeInProgress,
-    /// Pointer down came while the document has no pixel layer to draw on.
+    /// Pointer down or [`Editor::clear`] came while there is no active layer.
     NoLayer,
 }
 
@@ -263,6 +281,7 @@ impl Editor {
             frame: 0,
             frame_key,
             index,
+            color_sets: 0,
             rgba: Rgba8::opaque(0, 0, 0),
             tool: AnyTool::default(),
             selection: None,
@@ -291,7 +310,7 @@ impl Editor {
         self.document
     }
 
-    /// Returns the active layer, or `None` when the document has no pixel layer.
+    /// Returns the active layer, which may be a group, or `None` without one.
     #[must_use]
     pub fn layer(&self) -> Option<LayerId> {
         self.layer
@@ -314,6 +333,20 @@ impl Editor {
         }
     }
 
+    /// Returns the color for indexed layers, also while an RGBA layer is active. It is a
+    /// color of the palette or the transparent index, so it can change when the palette
+    /// does, see [`set_color`](Self::set_color).
+    #[must_use]
+    pub fn indexed_color(&self) -> u8 {
+        self.index
+    }
+
+    /// Returns the color for RGBA layers, also while an indexed layer is active.
+    #[must_use]
+    pub fn rgba_color(&self) -> Rgba8 {
+        self.rgba
+    }
+
     /// Returns the tool, with its options.
     #[must_use]
     pub fn tool(&self) -> &AnyTool {
@@ -321,7 +354,8 @@ impl Editor {
     }
 
     /// Returns the selection, or `None` when nothing is selected and tools paint
-    /// everywhere. An empty selection is always `None`.
+    /// everywhere. An empty selection is always `None`. [`Selection::outline`] gives the
+    /// border to draw around it.
     #[must_use]
     pub fn selection(&self) -> Option<&Selection> {
         self.selection.as_ref()
@@ -386,21 +420,27 @@ impl Editor {
     }
 
     /// Starts a stroke of the tool at `point`, on the active layer and frame, with the
-    /// color and inside the selection.
+    /// color and inside the selection. A [`SelectTool`](octobit_tools::SelectTool) needs no
+    /// layer, so it also selects in a document without any.
     ///
     /// # Errors
     ///
     /// Returns [`EditorError::StrokeInProgress`] during a stroke, [`EditorError::NoLayer`]
-    /// without an active layer, [`EditorError::Tool`] when the tool refuses, for example
-    /// a locked layer, and [`EditorError::Buffer`] when a selection tool cannot keep the
-    /// selection from before. Then no stroke started.
+    /// without an active layer for every other tool, [`EditorError::Tool`] when the tool
+    /// refuses, for example a locked layer, and [`EditorError::Buffer`] when a selection
+    /// tool cannot keep the selection from before. Then no stroke started.
     pub fn pointer_down(
         &mut self,
         point: Point,
         modifiers: Modifiers,
     ) -> Result<Events, EditorError> {
         self.idle()?;
-        let layer = self.layer.ok_or(EditorError::NoLayer)?;
+        let layer = match (self.layer, &self.tool) {
+            (Some(layer), _) => layer,
+            // The tool does not look at the layer, and no layer ever has id 0.
+            (None, AnyTool::Select(_)) => LayerId::new(0),
+            (None, _) => return Err(EditorError::NoLayer),
+        };
         let before = if self.tool.selects() {
             Some(saved::save(self.selection.as_ref())?)
         } else {
@@ -472,8 +512,8 @@ impl Editor {
         self.track(|ed, events| ed.forward(events, |tool, ctx| tool.cancel(ctx)))
     }
 
-    /// Takes back the last step: a stroke, an edit, a selection change, or both of a
-    /// stroke that drew and selected.
+    /// Takes back the last step of this editor's user: a stroke, an edit, a selection
+    /// change, or both of a stroke that drew and selected.
     ///
     /// # Errors
     ///
@@ -523,17 +563,35 @@ impl Editor {
     /// active layer, see [`color`](Self::color). A stroke in progress keeps the color it
     /// started with.
     ///
+    /// An index is a color of the palette or the transparent index, which erases. When an
+    /// edit, undo or redo leaves the palette without the current index, as a shorter palette
+    /// does, the last color of the palette that is not the transparent index takes its
+    /// place. Going back over that step, with undo after an edit or redo after an undo,
+    /// brings the old index back, unless one was set since, even the same one.
+    ///
     /// [`Events::color`] is set when the color of either format changed.
-    pub fn set_color(&mut self, color: Color) -> Events {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditorError::Document`] with [`DocumentError::IndexOutOfPalette`] for an
+    /// index outside the palette. The color stays as it was.
+    pub fn set_color(&mut self, color: Color) -> Result<Events, EditorError> {
         let before = (self.index, self.rgba);
         match color {
-            Color::Index(index) => self.index = index,
+            Color::Index(index) if !has_index(&self.document, index) => {
+                let colors = self.document.palette().colors().len();
+                return Err(DocumentError::IndexOutOfPalette { index, colors }.into());
+            }
+            Color::Index(index) => {
+                self.index = index;
+                self.color_sets = self.color_sets.wrapping_add(1);
+            }
             Color::Rgba(rgba) => self.rgba = rgba,
         }
-        Events {
+        Ok(Events {
             color: before != (self.index, self.rgba),
             ..Events::default()
-        }
+        })
     }
 
     /// Makes `layer` the active layer. It may be a group, though tools draw only on pixel
@@ -617,6 +675,60 @@ impl Editor {
         self.replace_selection(inverted)
     }
 
+    /// Erases the selected pixels of the active layer in the active frame, or every pixel on
+    /// the canvas without a selection, as one undo step: to the transparent index on an
+    /// indexed layer and to `[0, 0, 0, 0]` on an RGBA layer, as the
+    /// [`Eraser`](octobit_tools::Eraser) does. The selection stays.
+    ///
+    /// Pixels off the canvas are kept, and so is the cel when none of its pixels are left. A
+    /// linked cel shares its pixels, so they go in every frame it is linked to, and the
+    /// changes name each of them. Where the layer has no cel or the pixels are empty
+    /// already, nothing changes and no step is recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditorError::StrokeInProgress`] during a stroke, [`EditorError::NoLayer`]
+    /// without an active layer, and [`EditorError::Document`] with
+    /// [`DocumentError::NotPixelLayer`] for a group, [`DocumentError::Locked`],
+    /// [`DocumentError::NoTransparentIndex`] for an indexed layer in a document without a
+    /// transparent index, whether or not there is a pixel to erase, or
+    /// [`DocumentError::Buffer`] if the pixels do not fit in memory. Then nothing changed.
+    ///
+    /// ```
+    /// use octobit_editor::octobit_core::{Document, PixelFormat, Place, Rect};
+    /// use octobit_editor::octobit_tools::{SelectShape, SelectTool, SelectionMode};
+    /// use octobit_editor::{Editor, Modifiers};
+    ///
+    /// let mut doc = Document::new(8, 8)?;
+    /// let ink = doc.add_layer("ink", Place::Top, PixelFormat::Rgba)?;
+    /// let row = Rect { x: 0, y: 0, width: 2, height: 1 };
+    /// doc.write_rgba(ink, 0, row, &[255; 8], None)?;
+    /// let mut editor = Editor::new(doc);
+    ///
+    /// // Only the selected pixel at (0, 0) goes.
+    /// editor.set_tool(SelectTool::new(SelectShape::Rectangle, SelectionMode::Replace))?;
+    /// editor.pointer_down((0, 1), Modifiers::new())?;
+    /// editor.pointer_up((0, 0), Modifiers::new())?;
+    /// editor.clear()?;
+    /// let pixels = editor.document().read_rgba(ink, 0, row)?;
+    /// assert_eq!(pixels.as_bytes(), &[0, 0, 0, 0, 255, 255, 255, 255]);
+    ///
+    /// // Without a selection the whole canvas is cleared.
+    /// editor.deselect()?;
+    /// editor.clear()?;
+    /// assert_eq!(editor.document().read_rgba(ink, 0, row)?.as_bytes(), &[0; 8]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn clear(&mut self) -> Result<Events, EditorError> {
+        self.idle()?;
+        let layer = self.layer.ok_or(EditorError::NoLayer)?;
+        let selection = self.selection.as_ref();
+        match Clear::new(&self.document, selection, layer, self.frame)? {
+            Some(clear) => self.run(|doc| clear.write(doc)),
+            None => Ok(Events::default()),
+        }
+    }
+
     /// Adds a pixel layer at `place` as one undo step and makes it the active layer. Undo
     /// makes the layer from before active again.
     ///
@@ -630,14 +742,43 @@ impl Editor {
         place: Place,
         format: PixelFormat,
     ) -> Result<(LayerId, Events), EditorError> {
+        self.add(|doc| doc.add_layer(name, place, format))
+    }
+
+    /// Adds an empty group at `place` as one undo step and makes it the active layer, as
+    /// [`add_layer`](Self::add_layer) does. Tools that draw need a pixel layer, so make one
+    /// active with [`set_layer`](Self::set_layer) or add one with [`Place::Inside`] the
+    /// group before the next stroke.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditorError::StrokeInProgress`] during a stroke and the errors of
+    /// [`Document::add_group`].
+    pub fn add_group(
+        &mut self,
+        name: &str,
+        place: Place,
+    ) -> Result<(LayerId, Events), EditorError> {
+        self.add(|doc| doc.add_group(name, place))
+    }
+
+    /// Runs `add` as one undo step and makes the layer it returns the active one.
+    fn add(
+        &mut self,
+        add: impl FnOnce(&mut Document) -> Result<LayerId, DocumentError>,
+    ) -> Result<(LayerId, Events), EditorError> {
         self.idle()?;
         let mut added = None;
         let events = self.track(|ed, events| {
             let (before, active) = (ed.document.recorded_steps(), ed.active());
-            let id = ed.document.add_layer(name, place, format)?;
+            let id = add(&mut ed.document)?;
             ed.layer = Some(id);
             let steps = ed.document.recorded_steps().checked_sub(before);
-            ed.record(steps, None, ed.moved(active));
+            let restore = Restore {
+                active: ed.moved(active),
+                ..Restore::default()
+            };
+            ed.record(steps, restore);
             events.changes.push(Change::Layers);
             added = Some(id);
             Ok(())
@@ -651,19 +792,24 @@ impl Editor {
     /// the stroke. Returns an id for the edit, which counts up from 0 with every call, and
     /// what changed.
     ///
-    /// `edit` is any document edit, such as removing a layer or a remote edit from a
-    /// collaborator, and returns the changes the document reported. It runs inside
-    /// [`Document::step`]: if it fails, what it did is taken back. It must not undo, redo,
-    /// end or cancel the step it runs in, clear history, change the history limit, or
-    /// replace the document, which would put the editor's history out of step with it;
-    /// use the editor's commands for that. If the document's step count goes down all
-    /// the same, the editor clears both histories.
+    /// `edit` is an edit by this user or this program, such as removing a layer or a filter
+    /// over the pixels, and [`undo`](Self::undo) takes it back like any other step. So it is
+    /// not the way to apply the edits of another person who works on the same document:
+    /// undo would take those back too.
+    ///
+    /// The closure returns every change the document reported, joined in order, or the
+    /// shell will not redraw what is missing. [`Document::add_layer`],
+    /// [`Document::add_group`] and [`Document::group_layers`] return an id; add a
+    /// [`Change::Layers`] for them. It runs inside [`Document::step`]: if it fails, what it
+    /// did is taken back. It must not undo, redo, end or cancel the step it runs in, clear
+    /// history, change the history limit, or replace the document, which would put the
+    /// editor's history out of step with it; use the editor's commands for that. If the
+    /// document's step count goes down all the same, the editor clears both histories.
     ///
     /// During a stroke the edit waits in a queue, and the call returns no events. The call
     /// that ends the stroke applies the queue in order, each edit as its own step after the
     /// stroke's, and reports what the edits changed, and in [`Events::failed`] the ids and
-    /// errors of those that failed. Changes for a layer that a queued edit removed are
-    /// left out.
+    /// errors of those that failed.
     ///
     /// When the edit adds, removes or moves frames, the active frame follows its frame. If
     /// that frame is removed, the frame that takes its index becomes active, or the last
@@ -714,8 +860,19 @@ impl Editor {
             self.queue.push_back((id, Box::new(edit)));
             return Ok((id, Events::default()));
         }
-        let events = self.track(|ed, events| ed.apply(edit, events).map_err(EditorError::from))?;
-        Ok((id, events))
+        Ok((id, self.run(edit)?))
+    }
+
+    /// Applies `edit` at once as one undo step and returns what changed.
+    fn run(
+        &mut self,
+        edit: impl FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError>,
+    ) -> Result<Events, EditorError> {
+        self.track(|ed, events| {
+            let changes = ed.apply(edit)?;
+            events.changes = events::valid(&ed.document, changes);
+            Ok(())
+        })
     }
 
     /// Fails with [`EditorError::StrokeInProgress`] during a stroke.
@@ -727,8 +884,8 @@ impl Editor {
     }
 
     /// Runs `f` and fills in the flags of what it changed. `f` reports changes that are
-    /// already merged: those of one tool event or one undo or redo, or merged by
-    /// [`apply`](Self::apply) and [`end_stroke`](Self::end_stroke).
+    /// already merged and fit the document: those of one tool event, or what
+    /// [`events::valid`] and [`events::resolve`] return.
     fn track(
         &mut self,
         f: impl FnOnce(&mut Self, &mut Events) -> Result<(), EditorError>,
@@ -745,6 +902,7 @@ impl Editor {
         events.history = before.version != after.version;
         events.layer = before.layer != after.layer;
         events.frame = before.frame != after.frame;
+        events.active = events.frame.then_some(self.frame);
         events.color = before.color != after.color;
         Ok(events)
     }
@@ -774,14 +932,8 @@ impl Editor {
             return Ok(());
         };
         let mut ctx = Context::new(&mut self.document, layer, frame, color, &mut self.selection);
-        let mut update = f(self.tool.as_tool(), &mut ctx)?;
-        // Moved rather than copied, so an event of a long stroke allocates nothing here.
-        if events.changes.is_empty() {
-            events.changes = std::mem::take(&mut update.changes);
-        } else {
-            events.changes.append(&mut update.changes);
-            events.changes = events::merge(std::mem::take(&mut events.changes));
-        }
+        let update = f(self.tool.as_tool(), &mut ctx)?;
+        events.changes = update.changes;
         if update.selection {
             self.show_selection(events);
         }
@@ -830,60 +982,62 @@ impl Editor {
                 }
             }
         });
-        self.record(steps, selection, None);
+        let restore = Restore {
+            selection,
+            ..Restore::default()
+        };
+        self.record(steps, restore);
         if self.queue.is_empty() {
             return;
         }
+        // Each edit reports frames by their index right after it, and the edits behind it
+        // may move them, so the changes wait with the keys of their frames.
+        let mut keyed = Vec::new();
+        events::add_keyed(
+            &mut keyed,
+            &self.document,
+            std::mem::take(&mut events.changes),
+        );
         while let Some((id, edit)) = self.queue.pop_front() {
-            if let Err(error) = self.apply(edit, events) {
-                events.failed.push((id, error));
+            match self.apply(edit) {
+                Ok(changes) => events::add_keyed(&mut keyed, &self.document, changes),
+                Err(error) => events.failed.push((id, error)),
             }
         }
-        events.changes = events::merge(std::mem::take(&mut events.changes));
-        // The stroke reported its layer before a queued edit could remove it.
-        let doc = &self.document;
-        events.changes.retain(|change| match change {
-            Change::Pixels { layer, .. } | Change::Cel { layer, .. } | Change::Layer(layer) => {
-                doc.layer(*layer).is_some()
-            }
-            _ => true,
-        });
+        events.changes = events::resolve(&self.document, keyed);
     }
 
     /// Applies one edit as a document step and records it, with the active layer and frame
-    /// from before if the edit changed them.
+    /// and the indexed color from before if the edit changed them. Returns the changes the
+    /// edit reported, as they are.
     fn apply(
         &mut self,
         edit: impl FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError>,
-        events: &mut Events,
-    ) -> Result<(), DocumentError> {
-        let (before, active) = (self.document.recorded_steps(), self.active());
+    ) -> Result<Vec<Change>, DocumentError> {
+        let (before, active, index) = (self.document.recorded_steps(), self.active(), self.index);
         let result = self.document.step(edit);
         self.fix_active();
         let steps = self.document.recorded_steps().checked_sub(before);
-        self.record(steps, None, self.moved(active));
-        // An edit may join the changes of several document calls.
-        events.changes.extend(events::merge(result?));
-        Ok(())
+        let restore = Restore {
+            selection: None,
+            active: self.moved(active),
+            index: self.replaced(index),
+        };
+        self.record(steps, restore);
+        result
     }
 
-    /// Records `steps` new document steps, the last one together with the selection and
-    /// the active layer and frame from before, if they changed. `None` means the document's
-    /// count went down, which only a replaced document does; then both histories are
-    /// cleared.
-    fn record(
-        &mut self,
-        steps: Option<u64>,
-        selection: Option<Option<Saved>>,
-        active: Option<Active>,
-    ) {
+    /// Records `steps` new document steps, the last one together with what else it changed.
+    /// `None` means the document's count went down, which only a replaced document does;
+    /// then both histories are cleared.
+    fn record(&mut self, steps: Option<u64>, restore: Restore) {
         let Some(steps) = steps else {
             self.reset_history();
             return;
         };
         // A step that changed nothing in the document cannot have moved the active layer
-        // or frame.
-        if steps == 0 && selection.is_none() {
+        // or frame or changed the palette.
+        if steps == 0 && restore.selection.is_none() {
             return;
         }
         // Steps beyond the limit would be trimmed right away.
@@ -891,14 +1045,12 @@ impl Editor {
         for _ in 0..steps.saturating_sub(1).min(limit) {
             self.push(Entry {
                 document: true,
-                selection: None,
-                active: None,
+                restore: Restore::default(),
             });
         }
         self.push(Entry {
             document: steps > 0,
-            selection,
-            active,
+            restore,
         });
     }
 
@@ -942,21 +1094,21 @@ impl Editor {
         let Some(entry) = entry else {
             return Ok(());
         };
-        let swap = match &entry.selection {
+        let swap = match &entry.restore.selection {
             Some(saved) => Some((
                 saved::restore(saved.as_ref())?,
                 saved::save(self.selection.as_ref())?,
             )),
             None => None,
         };
-        let (target, current) = (entry.active, self.active());
+        let (target, current) = (entry.restore.active, self.active());
         if entry.document {
             let changes = if forward {
                 self.document.redo()?
             } else {
                 self.document.undo()?
             };
-            events.changes.extend(changes);
+            events.changes = events::valid(&self.document, changes);
         }
         let entry = if forward {
             self.redo.pop()
@@ -968,7 +1120,7 @@ impl Editor {
         };
         if let Some((selection, now)) = swap {
             self.selection = selection;
-            entry.selection = Some(now);
+            entry.restore.selection = Some(now);
             events.selection = true;
         }
         if let Some(target) = target {
@@ -983,8 +1135,16 @@ impl Editor {
                 self.frame = frame;
                 self.frame_key = target.frame;
             }
-            entry.active = Some(current);
+            entry.restore.active = Some(current);
         }
+        let index = self.index;
+        if let Some((target, sets)) = entry.restore.index
+            && sets == self.color_sets
+        {
+            self.index = target;
+        }
+        self.fix_active();
+        entry.restore.index = self.replaced(index);
         self.version = self.version.wrapping_add(1);
         if forward {
             self.undo.push_back(entry);
@@ -1003,14 +1163,19 @@ impl Editor {
         let before = saved::save(self.selection.as_ref())?;
         self.track(|ed, events| {
             ed.selection = selection;
-            ed.record(Some(0), Some(before), None);
+            let restore = Restore {
+                selection: Some(before),
+                ..Restore::default()
+            };
+            ed.record(Some(0), restore);
             events.selection = true;
             Ok(())
         })
     }
 
-    /// Makes another layer active if the active one is gone, and follows the active frame
-    /// to its new index, or to a neighbor if it is gone.
+    /// Makes another layer active if the active one is gone, follows the active frame to its
+    /// new index, or to a neighbor if it is gone, and picks another indexed color if the
+    /// palette lost the current one.
     fn fix_active(&mut self) {
         if self
             .layer
@@ -1024,6 +1189,9 @@ impl Editor {
             let found = self.find_frame(self.frame_key);
             self.frame = found.unwrap_or(self.frame.min(count.saturating_sub(1)));
             self.frame_key = self.document.frame_key(self.frame);
+        }
+        if !has_index(&self.document, self.index) {
+            self.index = last_index(&self.document);
         }
     }
 
@@ -1043,6 +1211,11 @@ impl Editor {
     /// Returns `before` if the active layer or frame is no longer the one in it.
     fn moved(&self, before: Active) -> Option<Active> {
         (self.active() != before).then_some(before)
+    }
+
+    /// Returns what puts the indexed color `before` back if it is no longer the current one.
+    fn replaced(&self, before: u8) -> Option<(u8, u64)> {
+        (self.index != before).then_some((before, self.color_sets))
     }
 
     fn canvas(&self) -> Rect {
@@ -1092,6 +1265,23 @@ fn topmost_pixel_layer(doc: &Document) -> Option<LayerId> {
         stack.extend_from_slice(layer.children());
     }
     None
+}
+
+/// Returns whether `index` can be drawn with: a color of the palette or the transparent
+/// index.
+fn has_index(doc: &Document, index: u8) -> bool {
+    usize::from(index) < doc.palette().colors().len() || Some(index) == doc.transparent_index()
+}
+
+/// Returns the last color of the palette that is not the transparent index, or 0.
+fn last_index(doc: &Document) -> u8 {
+    let colors = doc.palette().colors().len();
+    let transparent = doc.transparent_index();
+    (0..=u8::MAX)
+        .take(colors)
+        .rev()
+        .find(|&i| Some(i) != transparent)
+        .unwrap_or(0)
 }
 
 /// Returns the indexed color a new editor starts with, see [`Editor::new`].

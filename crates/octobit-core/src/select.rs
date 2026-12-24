@@ -1,5 +1,7 @@
 //! A selection that can sit anywhere on the `i32` plane: a [`Mask`] with an offset.
 
+use std::collections::TryReserveError;
+
 use crate::{BufferError, Mask, Rect, Span};
 
 /// A set of selected pixels at any `i32` position, also past the canvas edges.
@@ -17,7 +19,7 @@ use crate::{BufferError, Mask, Rect, Span};
 /// [`union`](Self::union), [`intersect`](Self::intersect), [`subtract`](Self::subtract) and
 /// [`invert`](Self::invert), also when they have different positions and sizes. A tool
 /// that paints through a selection takes the part inside the rectangle it writes with
-/// [`to_mask`](Self::to_mask).
+/// [`to_mask`](Self::to_mask), and a UI draws the border from [`outline`](Self::outline).
 ///
 /// ```
 /// use octobit_core::{Rect, Selection, Style, rectangle};
@@ -413,6 +415,158 @@ impl Selection {
         Ok(mask)
     }
 
+    /// Returns the outline of the selection as closed loops along the pixel corners, for a
+    /// UI to draw as an animated border.
+    ///
+    /// The pixel at (x, y) has its corners at (x, y) and (x + 1, y + 1), so the outline of
+    /// that one pixel is (x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1). Points are `i64`,
+    /// because the right edge of a pixel at `i32::MAX` does not fit in `i32`. A loop holds
+    /// only the points where it turns, and its last point connects back to its first.
+    ///
+    /// - The selected pixels are always on the right hand side: with y down, a loop around
+    ///   selected pixels runs clockwise and a loop around a hole counterclockwise.
+    /// - Two selected pixels that touch only at a corner are not connected there: each has
+    ///   its own loop, or the loop passes the corner twice without crossing itself. So
+    ///   every group of pixels connected by their edges has one loop around it, and holes
+    ///   that touch at a corner share one.
+    /// - A loop starts at the left end of the first top edge of a selected pixel on it, row
+    ///   by row and left to right, and runs right from there. The loops come in the order of
+    ///   their first points.
+    ///
+    /// Filling the loops with the even-odd or the nonzero rule gives the selected pixels
+    /// back. An empty selection has no loops.
+    ///
+    /// The time is proportional to the pixels of the [`mask`](Self::mask) plus the length of
+    /// the outline. A dithered selection has millions of points, more than a UI can draw, so
+    /// `max_points` limits the points of all loops together. The points are counted first,
+    /// row by row, so an outline past the limit fails at the row that passes it, before
+    /// anything is allocated. A UI can then draw [`bounds`](Self::bounds) or the pixels
+    /// themselves.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BufferError::TooManyPoints`] if the outline has more than `max_points`
+    /// points, and [`BufferError::TooLarge`] if it does not fit in memory.
+    ///
+    /// ```
+    /// use octobit_core::{Selection, Style, rectangle};
+    ///
+    /// let mut frame = Selection::from_spans(rectangle((-1, 0), (3, 4), Style::Fill))?;
+    /// let hole = Selection::from_spans(rectangle((1, 2), (1, 2), Style::Fill))?;
+    /// frame.subtract(&hole)?;
+    ///
+    /// let loops = frame.outline(1000)?;
+    /// assert_eq!(loops[0], [(-1, 0), (4, 0), (4, 5), (-1, 5)]);
+    /// // The hole starts at the top edge of the pixel below it.
+    /// assert_eq!(loops[1], [(1, 3), (2, 3), (2, 2), (1, 2)]);
+    /// assert!(frame.outline(7).is_err());
+    /// # Ok::<(), octobit_core::BufferError>(())
+    /// ```
+    pub fn outline(&self, max_points: usize) -> Result<Vec<Vec<(i64, i64)>>, BufferError> {
+        let mut loops = Vec::new();
+        if self.is_empty() {
+            return Ok(loops);
+        }
+        if turns_exceed(&self.mask, max_points) {
+            return Err(BufferError::TooManyPoints { limit: max_points });
+        }
+        let too_large = || BufferError::TooLarge {
+            width: self.mask.width,
+            height: self.mask.height,
+        };
+        let width = self.mask.width as usize;
+        let mut edges = top_edges(&self.mask).map_err(|_| too_large())?;
+        for word in 0..edges.len() {
+            // Tracing a loop clears the bits of its top edges, this one first.
+            while let Some(bits) = edges.get(word).copied().filter(|&bits| bits != 0) {
+                let pixel = word * 64 + bits.trailing_zeros() as usize;
+                let start = (pixel % width, pixel / width);
+                let mut points = Vec::new();
+                self.trace(start, &mut edges, |(x, y)| {
+                    points.try_reserve(1).map_err(|_| too_large())?;
+                    // At most 2^26 from the top left pixel, so nothing is lost.
+                    points.push((i64::from(self.x) + x as i64, i64::from(self.y) + y as i64));
+                    Ok(())
+                })?;
+                loops.try_reserve(1).map_err(|_| too_large())?;
+                loops.push(points);
+            }
+        }
+        Ok(loops)
+    }
+
+    /// Walks the loop that runs right from the corner `start`, relative to the top left
+    /// pixel, calls `turn` for `start` and every later corner where it turns, and clears the
+    /// bit of every top edge it passes.
+    fn trace(
+        &self,
+        start: (usize, usize),
+        edges: &mut [u64],
+        mut turn: impl FnMut((usize, usize)) -> Result<(), BufferError>,
+    ) -> Result<(), BufferError> {
+        let width = self.mask.width as usize;
+        // Column -1 and row -1 wrap to `usize::MAX`, which is outside too.
+        let selected = |x: usize, y: usize| {
+            x < width
+                && y.checked_mul(width)
+                    .and_then(|row| self.mask.bytes.get(row + x))
+                    == Some(&1)
+        };
+        let (mut x, mut y) = start;
+        let mut heading = Heading::Right;
+        turn(start)?;
+        loop {
+            // The two pixels ahead of the corner the loop moves to: the one on the right hand
+            // side, where the selected pixels are, and the one on the left.
+            let (right, left) = match heading {
+                Heading::Right => {
+                    let pixel = y * width + x;
+                    if let Some(bits) = edges.get_mut(pixel / 64) {
+                        *bits &= !(1 << (pixel % 64));
+                    }
+                    x += 1;
+                    ((x, y), (x, y.wrapping_sub(1)))
+                }
+                Heading::Down => {
+                    y += 1;
+                    ((x.wrapping_sub(1), y), (x, y))
+                }
+                Heading::Left => {
+                    x -= 1;
+                    (
+                        (x.wrapping_sub(1), y.wrapping_sub(1)),
+                        (x.wrapping_sub(1), y),
+                    )
+                }
+                Heading::Up => {
+                    y -= 1;
+                    (
+                        (x, y.wrapping_sub(1)),
+                        (x.wrapping_sub(1), y.wrapping_sub(1)),
+                    )
+                }
+            };
+            // Without a pixel ahead on the right the loop turns right, also when the one on
+            // the left is selected: pixels that touch at a corner are not connected.
+            let next = if !selected(right.0, right.1) {
+                heading.turned_right()
+            } else if selected(left.0, left.1) {
+                heading.turned_left()
+            } else {
+                heading
+            };
+            // The loop came to `start` from another direction, or an earlier top edge would
+            // have started it, so `start` is a turn as well.
+            if (x, y) == start && next == Heading::Right {
+                return Ok(());
+            }
+            if next != heading {
+                turn((x, y))?;
+            }
+            heading = next;
+        }
+    }
+
     fn bounds_i64(&self) -> Bounds {
         if self.is_empty() {
             return Bounds {
@@ -515,6 +669,122 @@ impl Selection {
     }
 }
 
+/// The direction an outline runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heading {
+    Right,
+    Down,
+    Left,
+    Up,
+}
+
+impl Heading {
+    fn turned_right(self) -> Self {
+        match self {
+            Self::Right => Self::Down,
+            Self::Down => Self::Left,
+            Self::Left => Self::Up,
+            Self::Up => Self::Right,
+        }
+    }
+
+    fn turned_left(self) -> Self {
+        match self {
+            Self::Right => Self::Up,
+            Self::Up => Self::Left,
+            Self::Left => Self::Down,
+            Self::Down => Self::Right,
+        }
+    }
+}
+
+/// Returns whether the outline of `mask` has more than `limit` points.
+///
+/// The outline turns once at a corner where one or three of the four pixels around it are
+/// selected, and twice where only two that touch at the corner are.
+fn turns_exceed(mask: &Mask, limit: usize) -> bool {
+    let width = mask.width as usize;
+    // Two turns at every corner is more than there can be.
+    let most = (width as u64 + 1)
+        .saturating_mul(u64::from(mask.height) + 1)
+        .saturating_mul(2);
+    if limit as u64 >= most {
+        return false;
+    }
+    let row = |y: usize| {
+        let start = y.checked_mul(width)?;
+        mask.bytes.get(start..start.checked_add(width)?)
+    };
+    let mut left = limit;
+    for y in 0..=mask.height as usize {
+        let turns = match (y.checked_sub(1).and_then(row), row(y)) {
+            (Some(above), Some(below)) => turns_between(above, below),
+            // The edge of the mask: a turn at both ends of every run.
+            (Some(only), None) | (None, Some(only)) => only
+                .chunk_by(|a, b| a == b)
+                .filter(|run| run.first() == Some(&1))
+                .count()
+                .saturating_mul(2),
+            (None, None) => 0,
+        };
+        match left.checked_sub(turns) {
+            Some(rest) => left = rest,
+            None => return true,
+        }
+    }
+    false
+}
+
+/// Returns how often the outline turns at the corners between two rows of a mask.
+fn turns_between(above: &[u8], below: &[u8]) -> usize {
+    // The first and last corner have pixels on one side only.
+    let ends = [
+        above.first().zip(below.first()),
+        above.last().zip(below.last()),
+    ];
+    let mut turns = ends.into_iter().flatten().filter(|(a, b)| a != b).count();
+    // At most 2 turns per corner, so 64 corners fit in a byte, which adds up faster.
+    let columns = |from: usize| {
+        let rows = (above.get(from..), below.get(from..));
+        let (a, b) = (rows.0.unwrap_or_default(), rows.1.unwrap_or_default());
+        a.chunks(64).zip(b.chunks(64))
+    };
+    for ((a, b), (c, d)) in columns(0).zip(columns(1)) {
+        let left = a.iter().zip(b);
+        let right = c.iter().zip(d);
+        let sum = left.zip(right).fold(0u8, |sum, ((a, b), (c, d))| {
+            let odd = a ^ b ^ c ^ d;
+            let crossing = (a ^ b) & (a ^ c) & !odd & 1;
+            sum.wrapping_add(odd + 2 * crossing)
+        });
+        turns += usize::from(sum);
+    }
+    turns
+}
+
+/// Returns one bit per pixel of `mask`, the first in the lowest bit of the first word, set
+/// for each pixel in the mask without a pixel above it.
+fn top_edges(mask: &Mask) -> Result<Vec<u64>, TryReserveError> {
+    let width = mask.width as usize;
+    let mut edges = Vec::new();
+    edges.try_reserve_exact(mask.bytes.len().div_ceil(64))?;
+    let mut word = 0;
+    let mut bit = 0;
+    let above = std::iter::repeat_n(&0, width).chain(&mask.bytes);
+    for (&pixel, &above) in mask.bytes.iter().zip(above) {
+        word |= u64::from(pixel & !above & 1) << bit;
+        bit += 1;
+        if bit == 64 {
+            edges.push(word);
+            (word, bit) = (0, 0);
+        }
+    }
+    if bit > 0 {
+        edges.push(word);
+    }
+    Ok(edges)
+}
+
 impl Default for Selection {
     fn default() -> Self {
         Self::empty()
@@ -547,7 +817,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{Style, rectangle};
+    use crate::{Connectivity, IndexedBuffer, Regions, Style, rectangle};
 
     type Pixels = BTreeSet<(i64, i64)>;
 
@@ -775,7 +1045,169 @@ mod tests {
         })
     }
 
+    #[test]
+    fn outline_of_nothing_and_of_one_pixel() {
+        assert_eq!(Selection::empty().outline(0), Ok(Vec::new()));
+        let dot = |x, y| Selection::from_spans(rectangle((x, y), (x, y), Style::Fill)).unwrap();
+        assert_eq!(
+            dot(-1, 2).outline(4),
+            Ok(vec![vec![(-1, 2), (0, 2), (0, 3), (-1, 3)]])
+        );
+        // The right and bottom edges of the last pixel lie past i32::MAX.
+        let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
+        assert_eq!(
+            dot(i32::MAX, i32::MIN).outline(4),
+            Ok(vec![vec![
+                (max, min),
+                (max + 1, min),
+                (max + 1, min + 1),
+                (max, min + 1)
+            ]])
+        );
+        assert_eq!(
+            dot(i32::MIN, i32::MAX).outline(4).unwrap()[0][2],
+            (min + 1, max + 1)
+        );
+    }
+
+    #[test]
+    fn outline_stops_at_the_limit() {
+        let mask = Mask::from_bytes(5, 1, vec![1, 0, 1, 0, 1]).unwrap();
+        let dots = Selection::from_mask(mask, 0, 0).unwrap();
+        assert_eq!(dots.outline(12).map(|loops| loops.len()), Ok(3));
+        for limit in [0, 1, 4, 11] {
+            assert_eq!(
+                dots.outline(limit),
+                Err(BufferError::TooManyPoints { limit })
+            );
+        }
+        // A pixel at a corner of another counts twice there: 8 points, not 7.
+        let two = Mask::from_bytes(2, 2, vec![0, 1, 1, 0]).unwrap();
+        let two = Selection::from_mask(two, 0, 0).unwrap();
+        assert!(two.outline(8).is_ok() && two.outline(7).is_err());
+        // Only turns count, however long the edges are.
+        let long = Selection::from_spans(rectangle((0, 0), (99_999, 99), Style::Fill)).unwrap();
+        assert_eq!(long.outline(4).map(|loops| loops.len()), Ok(1));
+    }
+
+    #[test]
+    fn outline_at_corners_that_touch() {
+        // Two pixels that touch at a corner are two loops.
+        let mask = Mask::from_bytes(2, 2, vec![1, 0, 0, 1]).unwrap();
+        let two = Selection::from_mask(mask, 0, 0).unwrap();
+        assert_eq!(
+            two.outline(8),
+            Ok(vec![
+                vec![(0, 0), (1, 0), (1, 1), (0, 1)],
+                vec![(1, 1), (2, 1), (2, 2), (1, 2)],
+            ])
+        );
+        // Two holes that touch at (2, 2) share a loop, which passes that corner twice.
+        #[rustfmt::skip]
+        let bytes = vec![
+            1, 1, 1, 1,
+            1, 0, 1, 1,
+            1, 1, 0, 1,
+            1, 1, 1, 1,
+        ];
+        let holes = Selection::from_mask(Mask::from_bytes(4, 4, bytes).unwrap(), 0, 0).unwrap();
+        let loops = holes.outline(100).unwrap();
+        assert_eq!(loops.len(), 2);
+        assert_eq!(
+            loops[1],
+            [
+                (1, 2),
+                (2, 2),
+                (2, 3),
+                (3, 3),
+                (3, 2),
+                (2, 2),
+                (2, 1),
+                (1, 1)
+            ]
+        );
+    }
+
+    /// Returns how often `loops` run around the pixel at (`x`, `y`) clockwise, and how many
+    /// of their edges lie to its left.
+    fn winding(loops: &[Vec<(i64, i64)>], x: i64, y: i64) -> (i32, u32) {
+        let (mut turns, mut edges) = (0, 0);
+        for points in loops {
+            for (i, &(x0, y0)) in points.iter().enumerate() {
+                let (_, y1) = points[(i + 1) % points.len()];
+                if x0 <= x && (y0.min(y1)..y0.max(y1)).contains(&y) {
+                    // Up on the left side is clockwise with y down.
+                    turns += if y1 < y0 { 1 } else { -1 };
+                    edges += 1;
+                }
+            }
+        }
+        (turns, edges)
+    }
+
     proptest! {
+        #[test]
+        fn outline_filled_gives_the_pixels_back(s in selection()) {
+            let loops = s.outline(usize::MAX).unwrap();
+            let (left, top) = (i64::from(s.x()), i64::from(s.y()));
+            for y in top - 1..=top + 13 {
+                for x in left - 1..=left + 13 {
+                    let selected = match (i32::try_from(x), i32::try_from(y)) {
+                        (Ok(x), Ok(y)) => s.contains(x, y),
+                        _ => false,
+                    };
+                    let (turns, edges) = winding(&loops, x, y);
+                    prop_assert_eq!(edges % 2 == 1, selected, "even-odd at ({}, {})", x, y);
+                    prop_assert_eq!(turns, i32::from(selected), "nonzero at ({}, {})", x, y);
+                }
+            }
+            let mut starts = Vec::new();
+            for points in &loops {
+                prop_assert!(points.len() >= 4 && points.len() % 2 == 0);
+                // Right first, then every point is a turn between a row and a column.
+                for (i, &(x0, y0)) in points.iter().enumerate() {
+                    let (x1, y1) = points[(i + 1) % points.len()];
+                    if i % 2 == 0 {
+                        prop_assert!(y0 == y1 && x0 != x1);
+                    } else {
+                        prop_assert!(x0 == x1 && y0 != y1);
+                    }
+                }
+                prop_assert!(points[1].0 > points[0].0);
+                starts.push((points[0].1, points[0].0));
+            }
+            prop_assert!(starts.is_sorted());
+            // The limit is exact.
+            let total: usize = loops.iter().map(Vec::len).sum();
+            if let Some(limit) = total.checked_sub(1) {
+                prop_assert_eq!(s.outline(total), Ok(loops));
+                prop_assert_eq!(s.outline(limit), Err(BufferError::TooManyPoints { limit }));
+            }
+        }
+
+        #[test]
+        fn outline_has_one_clockwise_loop_per_connected_area(s in selection()) {
+            let mask = s.mask();
+            let image =
+                IndexedBuffer::from_pixels(mask.width(), mask.height(), mask.as_bytes().to_vec())
+                    .unwrap();
+            let regions = Regions::find(&image, Connectivity::Four).unwrap();
+            let areas = regions.regions().iter().filter(|r| r.index == 1).count();
+            let loops = s.outline(usize::MAX).unwrap();
+            let clockwise = loops.iter().filter(|points| {
+                let twice: i64 = (0..points.len())
+                    .map(|i| {
+                        let ((x0, y0), (x1, y1)) = (points[i], points[(i + 1) % points.len()]);
+                        // Relative to the first point, so nothing overflows.
+                        let (x, y) = points[0];
+                        (x0 - x) * (y1 - y) - (x1 - x) * (y0 - y)
+                    })
+                    .sum();
+                twice > 0
+            });
+            prop_assert_eq!(clockwise.count(), areas);
+        }
+
         #[test]
         fn translate_there_and_back_keeps_every_pixel(
             s in selection(),

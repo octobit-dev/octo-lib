@@ -6,7 +6,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ### Added
 
-- `octobit-editor`: `Editor`, driven by pointer events and commands, with undo for pixels and selections, edits queued during a stroke, and the rectangles to redraw.
+- `octobit-editor`: `Editor`, driven by pointer events and commands such as `clear` and `add_group`, with undo for pixels and selections, edits queued during a stroke, and the rectangle to redraw.
+- `octobit-core`: `Selection::outline` returns the border of a selection as closed loops, up to a limit of points.
 - `octobit-core`: `Document::recorded_steps` counts the undo steps a document has recorded.
 - `octobit-core`: `Document::frame_key` follows a frame while frames are added, removed and moved.
 - `octobit-core`: `BlendMode` with the 11 blend modes of `.octo` 2.0, `Document::set_blend_mode` and `Layer::blend_mode`; `.octo` files keep them.
@@ -21,6 +22,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `octo::write` and `write_v1` refuse documents past the limits of `octo::read`.
 - All packages: PNG decoding refuses palettes whose length is not a multiple of 3, which could panic, and `decode_rgba` refuses indices outside the palette, also in version 1 `.octo` files.
 - All packages: PNG encoding refuses images above 64 Mi pixels, which decoding does not accept, with `invalid-argument` in npm and Python.
+- `octobit-core`: `LayerId` and `ImageId` promise only that ids are unique and never reused, not their order.
 
 ### Fixed
 
@@ -29,6 +31,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - All packages: PNG decoding reads lines longer than 16 Mi pixels, up to 256 MiB in the file, and ignores a `tRNS` chunk longer than the palette.
 - All packages: when the pixel buffers of a PNG do not fit in memory, decoding returns an error, `out-of-memory` in npm and Python, instead of aborting.
 - All packages: palette files with lone `\r` line ends are read.
+- `octobit-tools`: a pointer move that fails keeps the last corner of a pixel-perfect stroke and the last preview of a shape.
 
 ## [0.6.0] - 2026-12-24
 

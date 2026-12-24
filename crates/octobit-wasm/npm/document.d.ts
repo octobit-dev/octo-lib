@@ -61,7 +61,7 @@ export interface IndexedImage {
  * Studio, so they show only where the layer is not transparent and take its alpha.
  */
 export interface Layer {
-  /** Opaque id from 1, never reused, valid while the layer exists, also across undo and redo. */
+  /** Opaque id, never reused, valid while the layer exists, also across undo and redo. */
   readonly id: number;
   readonly name: string;
   readonly kind: LayerKind;
@@ -90,9 +90,10 @@ export interface Cel {
 /**
  * What a call changed, once per kind, layer and frame. `pixels`: redraw `rect` of the frame.
  * `cel`: the cel appeared, disappeared, moved or changed size or opacity, so read `cel()`
- * again. `layer`: a name, visibility, lock, opacity or blend mode changed. `layers`,
- * `canvas` and `palette`: redraw everything. `frames`: frames were added, removed or moved, or
- * a duration changed. `color-mode`: no pixel looks different.
+ * again. `color-mode`: no pixel looks different. Every other kind: redraw the whole canvas of
+ * every frame. `layer`: a name, visibility, lock, opacity or blend mode changed. `layers`: the
+ * layer tree changed. `frames`: frames were added, removed or moved, or a duration changed.
+ * `canvas`: the size changed. `palette`: the palette or the transparent index changed.
  */
 export type Change =
   | { kind: 'pixels'; layer: number; frame: number; rect: Rect }
