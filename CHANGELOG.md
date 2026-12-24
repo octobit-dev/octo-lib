@@ -22,6 +22,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `octo::write` and `write_v1` refuse documents past the limits of `octo::read`.
 - All packages: PNG decoding refuses palettes whose length is not a multiple of 3, which could panic, and `decode_rgba` refuses indices outside the palette, also in version 1 `.octo` files.
 - All packages: PNG encoding refuses images above 64 Mi pixels, which decoding does not accept, with `invalid-argument` in npm and Python.
+- `octobit-core`: some narrow, tall ellipses, such as 5x7, lose 4 corner pixels, so swapping width and height gives the same shape on its side.
 - `octobit-core`: `LayerId` and `ImageId` promise only that ids are unique and never reused, not their order.
 
 ### Fixed

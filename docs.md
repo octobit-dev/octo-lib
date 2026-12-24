@@ -375,6 +375,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-24 | `Events::redraw` returns the rectangle to draw again for a frame: the whole canvas for every kind of change except `Pixels`, `Cel` and `ColorMode` | the rule is easy to get wrong in each shell, and a kind of change added later must not leave old pixels on the screen |
 | 2026-12-24 | When the palette loses the indexed color, its last color that is not transparent takes the place; undo and redo bring the old one back unless a color was set since | the next stroke must not fail with `IndexOutOfPalette` because of an earlier palette edit |
 | 2026-12-24 | `Editor::clear` without a selection clears the canvas area of the active cel | GIMP and Aseprite do the same, and without a selection tools paint everywhere too |
+| 2026-12-24 | An ellipse also drops doubled corners at its top and bottom, not only at its sides | 5x7 had 27 pixels and 7x5 had 23; now swapping width and height turns the shape, and circles stay as they are |
 
 ## Links
 
