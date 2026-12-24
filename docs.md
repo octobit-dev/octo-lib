@@ -217,7 +217,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 - **Changelog.** Every pull request that changes behavior adds a line to `CHANGELOG.md` under Unreleased. The release pull request turns Unreleased into the new version, and the release workflow publishes that section as the GitHub release.
 - **1.0** comes no earlier than M3, when Studio runs on the engine and the API has met a real UI.
 - **A release per milestone part.** Unreleased stays under about 20 lines. Fixes and features Tessera needs in between go out as patch releases.
-- **Planned versions:** 0.5.0 closes M1 with the document model and `.octo` version 2. 0.6.0 adds `octobit-tools` and the `octo` CLI. 0.7.0 adds the `octobit-editor` facade, undoable selections, and documents in npm and Python. 0.8.0 adds history in `.octo` with the hash chain and signatures. 0.9.x holds fixes from moving Studio onto the engine. 1.0.0 comes with M3 and freezes `.octo` 2.0.
+- **Planned versions:** 0.5.0 closes M1 with the document model and `.octo` version 2. 0.6.0 adds `octobit-tools`, the `octo` CLI, and documents in npm and Python. 0.7.0 adds the `octobit-editor` facade and undoable selections. 0.8.0 adds history in `.octo` with the hash chain and signatures. 0.9.x holds fixes from moving Studio onto the engine. 1.0.0 comes with M3 and freezes `.octo` 2.0.
 
 ## Non-goals
 
