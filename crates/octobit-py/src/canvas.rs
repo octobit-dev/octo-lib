@@ -4,7 +4,8 @@ use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-use octobit_core::{Connectivity, IndexedBuffer, Palette, Rect, Regions, png};
+use octobit_core::png::{self, PngError};
+use octobit_core::{Connectivity, IndexedBuffer, Palette, Rect, Regions};
 use octobit_pixel::{Dither, OutlineSide, downscale, map_to_palette, outline, scale2x, upscale};
 
 use crate::arrays;
@@ -290,9 +291,14 @@ impl PyCanvas {
         self.clone()
     }
 
-    /// Encodes the canvas and its palette as an indexed PNG.
+    /// Encodes the canvas and its palette as an indexed PNG. A canvas of more than 64 Mi pixels
+    /// raises `OctoError` `invalid-argument`.
     fn to_png<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = png::encode_indexed(&self.pixels, &self.palette).map_err(octo_error)?;
+        let bytes =
+            png::encode_indexed(&self.pixels, &self.palette).map_err(|cause| match cause {
+                PngError::TooLarge { .. } => error(Code::InvalidArgument, cause.to_string()),
+                _ => octo_error(cause),
+            })?;
         Ok(PyBytes::new(py, &bytes))
     }
 

@@ -5,6 +5,7 @@
 //! the word output, seven words each (see [`put_changes`]).
 
 use octobit_core::octo::{self, Info, OctoError, OctoFile, ReadOptions};
+use octobit_core::png::PngError;
 use octobit_core::{
     BlendMode, Change, Document, DocumentError, Layer, LayerId, Palette, PixelFormat, Place, Rect,
 };
@@ -622,6 +623,7 @@ fn document_code(error: &DocumentError) -> Code {
 fn octo_code(error: &OctoError) -> Code {
     match error {
         OctoError::Document(error) => document_code(error),
+        OctoError::Png(PngError::Buffer(error)) => error.clone().into(),
         OctoError::TooDeep => Code::TooDeep,
         OctoError::Draft => Code::Draft,
         OctoError::Limit(_) => Code::Limit,
@@ -644,7 +646,6 @@ fn octo_code(error: &OctoError) -> Code {
 mod tests {
     use octobit_core::BufferError;
     use octobit_core::octo::Limit;
-    use octobit_core::png::PngError;
 
     use super::*;
 
@@ -810,12 +811,17 @@ mod tests {
             OctoError::BlendMode(LayerId::new(2)),
             OctoError::OffCanvas(LayerId::new(2)),
         ];
+        let memory = BufferError::TooLarge {
+            width: 9,
+            height: 9,
+        };
         let cases = invalid
             .into_iter()
             .map(|e| (e, Code::InvalidOcto))
             .chain(unsupported.into_iter().map(|e| (e, Code::UnsupportedOcto)))
             .chain(v1_writes.into_iter().map(|e| (e, Code::InvalidArgument)))
             .chain([
+                (OctoError::Png(PngError::Buffer(memory)), Code::OutOfMemory),
                 (OctoError::TooDeep, Code::TooDeep),
                 (OctoError::Draft, Code::Draft),
                 (OctoError::Limit(Limit::Layers), Code::Limit),

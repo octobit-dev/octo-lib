@@ -95,7 +95,8 @@ class Canvas:
         """Creates a canvas from a 2D integer array of palette indices, shape (height, width)."""
     @staticmethod
     def from_png(data: bytes) -> Canvas:
-        """Reads an indexed PNG: its pixels and its palette, indices exactly as stored."""
+        """Reads an indexed PNG: its pixels and its palette, indices exactly as stored. At most
+        64 Mi pixels."""
     @property
     def width(self) -> int:
         """Width in pixels."""
@@ -160,7 +161,9 @@ class Canvas:
     def copy(self) -> Canvas:
         """Returns an independent copy of the canvas."""
     def to_png(self) -> bytes:
-        """Encodes the canvas and its palette as an indexed PNG."""
+        """Encodes the canvas and its palette as an indexed PNG. Raises OctoError with the code
+        invalid-argument for a canvas of more than 64 Mi pixels, such as 8193x8192, which no
+        function here would read back."""
     def template(
         self, image: NDArray[np.uint8], width: int, height: int, dither: str = "none"
     ) -> Canvas:
@@ -179,7 +182,8 @@ def replay(canvas: Canvas, changes: ArrayLike, every: int) -> Replay:
     number of rows applied so far and a copy of the pixels after each chunk."""
 
 def decode_png(data: bytes) -> NDArray[np.uint8]:
-    """Decodes a PNG of any color type into a uint8 RGBA array of shape (h, w, 4)."""
+    """Decodes a PNG of any color type into a uint8 RGBA array of shape (h, w, 4). At most
+    64 Mi pixels."""
 
 def generate_palette(image: NDArray[np.uint8], colors: int) -> Palette:
     """Picks a palette of at most colors colors, 1 to 256, for an RGBA image of shape

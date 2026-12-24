@@ -202,6 +202,14 @@ def test_png_round_trip(palette):
         octobit.decode_png(b"nope")
 
 
+def test_to_png_refuses_more_than_64_mi_pixels():
+    canvas = Canvas(8193, 8192, Palette([(0, 0, 0)]))
+    with pytest.raises(OctoError) as excinfo:
+        canvas.to_png()
+    assert excinfo.value.code == "invalid-argument"
+    assert str(excinfo.value) == "a 8193x8192 image has more than 67108864 pixels"
+
+
 # Template, checked against the golden files of octobit-pixel.
 
 

@@ -41,8 +41,10 @@
 //! [`read`] checks the whole file before it builds the document: header, CRC of every
 //! chunk, chunk order, ids and references, image sizes and palette indices. It never
 //! allocates past the limits of the specification (section 8), whatever the file claims:
-//! 64 Mi pixels per image, 256 Mi pixels for all images together, 256 MiB per chunk, and
-//! no more than the declared length of a compressed chunk.
+//! 64 Mi pixels per image, 256 Mi pixels for all images together, 64 MiB for all names, keys
+//! and texts together, 256 MiB for the unknown chunks it keeps, 256 MiB per chunk, and no
+//! more than the declared length of a compressed chunk. [`write`](fn@write) keeps to the
+//! same limits, so what it writes reads back.
 //!
 //! ## What this version reads
 //!
@@ -125,10 +127,12 @@
 //!
 //! ## Limits
 //!
-//! The canvas may have at most 64 Mi pixels, all pixel layers of a file together at most
-//! 256 Mi pixels, and the metadata at most 16 MiB once decompressed. Layers nest at most 32
-//! levels deep. Studio sets no upper bound on the canvas size, so [`read`] rejects larger
-//! canvases that Studio saved.
+//! The canvas may have at most 64 Mi pixels, all blobs of a file together at most 256 Mi
+//! pixels, each counted at the canvas size, and the metadata at most 16 MiB and 1 Mi values
+//! once decompressed. The values are counted as 1 plus each `[`, `{` and `,` outside
+//! strings. Layers nest at most 32 levels deep. [`write_v1`] keeps to the same limits.
+//! Studio sets no upper bound on the canvas size, so [`read`] rejects larger canvases that
+//! Studio saved.
 //!
 //! [`write_v1`] needs a document with at least one layer, because Studio cannot open
 //! a file without one, and with exactly one frame.
@@ -263,11 +267,12 @@ pub fn read(bytes: &[u8], options: &ReadOptions) -> Result<OctoFile, OctoError> 
 /// # Errors
 ///
 /// Returns [`OctoError::Limit`] for a document or info beyond the limits of the format,
-/// such as more than 65535 layers or frames, a name longer than 64 KiB or cropped images of
-/// more than 256 Mi pixels together, [`OctoError::InvalidChunkType`] for an entry of
-/// [`Info::unknown_chunks`] that is not an unknown safe-to-copy ancillary chunk, and
-/// [`OctoError::Document`] with [`DocumentError::Buffer`](crate::DocumentError::Buffer)
-/// if a cropped image does not fit in memory.
+/// such as more than 65535 layers or frames, a name longer than 64 KiB, names and texts that
+/// together hold more than 64 MiB or cropped images of more than 256 Mi pixels together,
+/// [`OctoError::InvalidChunkType`] for an entry of [`Info::unknown_chunks`] that is not an
+/// unknown safe-to-copy ancillary chunk, and [`OctoError::Document`] with
+/// [`DocumentError::Buffer`](crate::DocumentError::Buffer) if a cropped image does not fit
+/// in memory.
 pub fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
     v2::write(doc, info)
 }

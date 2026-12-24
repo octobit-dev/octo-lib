@@ -131,6 +131,12 @@ test('views stay correct after the memory grows', () => {
   canvas.free();
 });
 
+test('encodePng refuses more than 64 Mi pixels', () => {
+  const canvas = Canvas.create(8193, 8192, BLACK);
+  assert.throws(() => canvas.encodePng(), { code: 'invalid-argument' });
+  canvas.free();
+});
+
 test('PNG round trip keeps indices and palette', () => {
   const canvas = Canvas.decodePng(golden('core/timelapse-frames.png'));
   const copy = Canvas.decodePng(canvas.encodePng());

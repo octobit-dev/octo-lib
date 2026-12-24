@@ -15,7 +15,7 @@ flate2 = { version = "1.1.5", optional = true }
 gif = { version = "0.14.2", optional = true, default-features = false, features = ["std", "raii_no_panic"] }
 png = { version = "0.18.1", optional = true }
 serde = { version = "1.0.228", optional = true, features = ["derive"] }
-serde_json = { version = "1.0.145", optional = true }
+serde_json = { version = "1.0.145", optional = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
 octobit-golden = { path = "../octobit-golden" }
@@ -60,3 +60,8 @@ harness = false
 name = "octo"
 harness = false
 required-features = ["octo"]
+
+[[bench]]
+name = "png"
+harness = false
+required-features = ["png"]

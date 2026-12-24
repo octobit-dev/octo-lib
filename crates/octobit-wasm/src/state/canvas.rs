@@ -2,6 +2,7 @@
 //! lines and lint.
 
 use octobit_core::palette_file::{self, PaletteFileError};
+use octobit_core::png::PngError;
 use octobit_core::{
     Connectivity, IndexedBuffer, Mask, Palette, PixelChange, Rgba8, RgbaBuffer, Shape, Template,
     line, png,
@@ -130,18 +131,21 @@ impl State {
         put_palette(&mut self.output, palette)
     }
 
-    /// Puts the canvas as an indexed PNG into the output and returns its length.
+    /// Puts the canvas as an indexed PNG into the output and returns its length. A canvas of
+    /// more than 64 Mi pixels is [`Code::InvalidArgument`].
     pub(crate) fn canvas_encode_png(&mut self, canvas: i32) -> Result<i32, Code> {
         let source = self.canvases.get(canvas)?;
         self.output =
-            png::encode_indexed(&source.pixels, &source.palette).map_err(|_| Code::InvalidPng)?;
+            png::encode_indexed(&source.pixels, &source.palette).map_err(|error| match error {
+                PngError::TooLarge { .. } => Code::InvalidArgument,
+                error => error.into(),
+            })?;
         output_len(&self.output)
     }
 
     /// Creates a canvas from an indexed PNG, the first `len` bytes of the byte input.
     pub(crate) fn canvas_decode_png(&mut self, len: u32) -> Result<i32, Code> {
-        let (pixels, palette) =
-            png::decode_indexed(self.input_prefix(len)?).map_err(|_| Code::InvalidPng)?;
+        let (pixels, palette) = png::decode_indexed(self.input_prefix(len)?)?;
         self.canvases.insert(Canvas { pixels, palette })
     }
 
@@ -323,7 +327,7 @@ impl State {
     /// Decodes any PNG from the first `len` bytes of the byte input. Puts its width and height
     /// as little-endian `u32`, then its RGBA bytes, into the output and returns the length.
     pub(crate) fn decode_png(&mut self, len: u32) -> Result<i32, Code> {
-        let image = png::decode_rgba(self.input_prefix(len)?).map_err(|_| Code::InvalidPng)?;
+        let image = png::decode_rgba(self.input_prefix(len)?)?;
         let bytes = image.as_bytes();
         self.output.clear();
         self.output
@@ -840,6 +844,27 @@ mod tests {
         assert_eq!(state.canvas_decode_png(4), Err(Code::InvalidPng));
         assert_eq!(state.decode_png(4), Err(Code::InvalidPng));
         assert_eq!(state.canvas_decode_png(5), Err(Code::InvalidArgument));
+    }
+
+    #[test]
+    fn png_errors_have_codes() {
+        use octobit_core::BufferError;
+
+        let size = (8193, 8192);
+        let memory = BufferError::TooLarge {
+            width: size.0,
+            height: size.1,
+        };
+        assert_eq!(Code::from(PngError::Buffer(memory)), Code::OutOfMemory);
+        let large = PngError::TooLarge {
+            width: size.0,
+            height: size.1,
+        };
+        assert_eq!(Code::from(large), Code::InvalidPng);
+        assert_eq!(Code::from(PngError::NotIndexed), Code::InvalidPng);
+
+        let (mut state, canvas) = state_with_canvas(size.0, size.1);
+        assert_eq!(state.canvas_encode_png(canvas), Err(Code::InvalidArgument));
     }
 
     #[test]

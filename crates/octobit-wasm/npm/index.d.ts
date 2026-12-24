@@ -118,7 +118,7 @@ export interface PaletteFix {
   remap: Uint8Array;
 }
 
-/** Decodes any PNG to RGBA. Returns a copy. */
+/** Decodes any PNG of at most 64 Mi pixels to RGBA. Returns a copy. */
 export function decodePng(png: Uint8Array): { width: number; height: number; data: Uint8ClampedArray };
 
 /**
@@ -206,7 +206,7 @@ export class Canvas {
    */
   static create(width: number, height: number, palette: ArrayLike<number>): Canvas;
 
-  /** Creates a canvas from an indexed PNG, with the PNG's palette. */
+  /** Creates a canvas from an indexed PNG, with the PNG's palette. At most 64 Mi pixels. */
   static decodePng(png: Uint8Array): Canvas;
 
   readonly width: number;
@@ -234,7 +234,11 @@ export class Canvas {
   /** Returns a copy of the palette, 4 bytes (RGBA) per color. */
   palette(): Uint8Array;
 
-  /** Encodes the canvas as an indexed PNG. Returns a copy. */
+  /**
+   * Encodes the canvas as an indexed PNG. Returns a copy. Throws `invalid-argument` for a
+   * canvas of more than 64 Mi pixels, such as 8193x8192, which no function here would read
+   * back.
+   */
   encodePng(): Uint8Array;
 
   /**
