@@ -213,9 +213,9 @@ impl FusedIterator for Rectangle {}
 /// Both corners are part of the rectangle and may be given in any order, the way a drag
 /// gives them, so an ellipse is never empty: equal corners give a single pixel. The ellipse
 /// touches all four sides of the rectangle and is symmetric about its middle row and middle
-/// column. Each row of the filled ellipse is one span, so a tool can fill it without a flood
-/// fill. The outline is the border of the filled ellipse: 8-connected, 1 pixel thin, with at
-/// most two spans per row.
+/// column, and swapping width and height gives the same shape on its side. Each row of the
+/// filled ellipse is one span, so a tool can fill it without a flood fill. The outline is the
+/// border of the filled ellipse: 8-connected, 1 pixel thin, with at most two spans per row.
 ///
 /// Which pixels belong to the ellipse, for a rectangle of `width` x `height` pixels:
 ///
@@ -227,9 +227,10 @@ impl FusedIterator for Rectangle {}
 ///   row and each column ends at the pixel nearest to the ideal ellipse, and the pixels in
 ///   the middle row and column are always inside.
 /// - A pixel at the end of a row is left out when the row towards the middle has the same
-///   ends and the row towards the edge is at least 2 pixels shorter on each side. Without
-///   this, the outline would turn a corner with a doubled pixel there. The two middle rows of
-///   an even height keep their pixels, so the ellipse still touches the left and right side.
+///   ends and the row towards the edge is at least 2 pixels shorter on each side, or there is
+///   no row towards the edge. Without this, the outline would turn a corner with a doubled
+///   pixel there. The one or two middle rows and middle columns keep their pixels, so the
+///   ellipse still touches all four sides.
 ///
 /// Circle outlines from 1 to 64 pixels across are the same as those of `plotEllipseRect`
 /// from A. Zingl, "A Rasterizing Algorithm for Drawing Curves" (2012): a plus for 3x3 and a
@@ -344,13 +345,18 @@ impl Ellipse {
     /// Returns the inset of row `t` of the top half after trimming a doubled corner.
     fn inset(&self, t: u64) -> u64 {
         let inset = self.raw_inset(t);
-        let height = self.rows.height;
-        // Row t has a row towards the edge (t - 1) and a row towards the middle (t + 1) that
-        // is not its own mirror image.
-        if t == 0 || 2 * t + 1 >= height || 2 * t + 2 == height {
+        // The one or two middle rows keep their ends. Every other row has a row towards the
+        // middle, t + 1, that is not its own mirror image.
+        if 2 * t + 2 >= self.rows.height {
             return inset;
         }
-        if self.raw_inset(t + 1) == inset && self.raw_inset(t - 1) >= inset + 2 {
+        let doubled = match t.checked_sub(1) {
+            Some(edge) => self.raw_inset(edge) >= inset + 2,
+            // The ends of the top row are the top pixels of their columns. The first column
+            // and the one or two middle ones keep theirs.
+            None => inset > 0 && 2 * inset + 2 < self.rows.width,
+        };
+        if doubled && self.raw_inset(t + 1) == inset {
             inset + 1
         } else {
             inset
@@ -1133,6 +1139,19 @@ mod tests {
     }
 
     #[test]
+    fn tall_ellipses_lose_doubled_corners_like_wide_ones() {
+        let wide = ["..###..", ".#####.", "#######", ".#####.", "..###.."];
+        assert_eq!(ellipse_picture(7, 5, Style::Fill), wide);
+        let tall = [
+            "..#..", ".###.", "#####", "#####", "#####", ".###.", "..#..",
+        ];
+        assert_eq!(ellipse_picture(5, 7, Style::Fill), tall);
+        // The two middle columns of an even width keep their pixels.
+        let even = ["..##..", ".####.", "######", "######", ".####.", "..##.."];
+        assert_eq!(ellipse_picture(6, 6, Style::Fill), even);
+    }
+
+    #[test]
     fn thin_and_flat_ellipses_reach_every_side() {
         assert_eq!(ellipse_picture(1, 4, Style::Outline), ["#", "#", "#", "#"]);
         assert_eq!(ellipse_picture(5, 1, Style::Outline), ["#####"]);
@@ -1327,6 +1346,15 @@ mod tests {
             for style in [Style::Outline, Style::Fill] {
                 let set = pixels(ellipse_at(0, 0, w, h, style));
                 prop_assert!(mirrored(&set, w, h));
+            }
+        }
+
+        #[test]
+        fn swapping_width_and_height_turns_an_ellipse(w in 1i32..200, h in 1i32..200) {
+            for style in [Style::Outline, Style::Fill] {
+                let turned: HashSet<Point> =
+                    pixels(ellipse_at(0, 0, h, w, style)).iter().map(|&(x, y)| (y, x)).collect();
+                prop_assert_eq!(pixels(ellipse_at(0, 0, w, h, style)), turned);
             }
         }
 
