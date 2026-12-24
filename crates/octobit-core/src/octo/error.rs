@@ -2,10 +2,10 @@
 
 use std::fmt;
 
-use super::v1::{MAX_CANVAS_PIXELS, MAX_FILE_PIXELS, MAX_METADATA};
+use super::v1::{MAX_CANVAS_PIXELS, MAX_FILE_PIXELS, MAX_METADATA, MAX_VALUES};
 use crate::document::MAX_DEPTH;
 use crate::png::PngError;
-use crate::{DocumentError, LayerId};
+use crate::{BufferError, DocumentError, LayerId};
 
 /// Errors from reading or writing `.octo` files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +43,8 @@ pub enum OctoError {
         /// Height of the image.
         height: u32,
     },
-    /// A blob is not a valid PNG.
+    /// A blob is not a valid PNG, or with [`PngError::Buffer`] its pixels do not fit in
+    /// memory.
     Png(PngError),
     /// The document could not be built, for example for a zero canvas size or an indexed
     /// pixel outside the palette.
@@ -130,7 +131,8 @@ pub enum Limit {
     },
     /// An image has more than 64 Mi pixels.
     ImagePixels,
-    /// All images together, or in version 1 all pixel layers, have more than 256 Mi pixels.
+    /// All images together, in version 1 each of the canvas size, have more than 256 Mi
+    /// pixels.
     TotalPixels,
     /// A chunk's raw payload is longer than 256 MiB.
     ChunkLength,
@@ -150,17 +152,22 @@ pub enum Limit {
     Name,
     /// A `mETa` value or other text is longer than 1 MiB.
     Text,
+    /// The names, keys and texts of a version 2 file hold more than 64 MiB together.
+    Strings,
     /// Metadata maps hold more than 1 Mi entries together.
     MapEntries,
     /// Metadata lists and maps nest deeper than 16 levels.
     Nesting,
     /// The editor state has more than 65535 recent colors.
     RecentColors,
-    /// Unknown chunks that are safe to copy, which reading keeps, hold more than 256 MiB
-    /// together.
+    /// Unknown chunks that are safe to copy, which reading keeps and writing puts back, hold
+    /// more than 256 MiB together.
     UnknownChunks,
     /// The metadata of a version 1 file is larger than 16 MiB once decompressed.
     Metadata,
+    /// The metadata of a version 1 file has more than 1 Mi values, counted as 1 plus each
+    /// `[`, `{` and `,` outside strings.
+    MetadataValues,
     /// A length or count does not fit the field that stores it, or the file does not fit
     /// in memory.
     Length,
@@ -190,11 +197,15 @@ impl fmt::Display for Limit {
             Self::Ramps => write!(f, "a palette has more than 256 ramps"),
             Self::Name => write!(f, "a name is longer than 64 KiB"),
             Self::Text => write!(f, "a text is longer than 1 MiB"),
+            Self::Strings => write!(f, "the names and texts together hold more than 64 MiB"),
             Self::MapEntries => write!(f, "the metadata has more than 1 Mi entries"),
             Self::Nesting => write!(f, "the metadata nests deeper than 16 levels"),
             Self::RecentColors => write!(f, "there are more than 65535 recent colors"),
             Self::UnknownChunks => write!(f, "the unknown chunks hold more than 256 MiB"),
             Self::Metadata => write!(f, "the metadata is larger than {MAX_METADATA} bytes"),
+            Self::MetadataValues => {
+                write!(f, "the metadata has more than {MAX_VALUES} values")
+            }
             Self::Length => write!(f, "a length does not fit the format or memory"),
         }
     }
@@ -227,6 +238,10 @@ impl fmt::Display for OctoError {
             Self::UnknownBlob(id) => write!(f, "blob {id:?} belongs to no pixel layer"),
             Self::BlobSize { id, width, height } => {
                 write!(f, "blob {id:?} is {width}x{height}, not the canvas size")
+            }
+            // The blob can be fine, so the message does not blame it.
+            Self::Png(PngError::Buffer(error @ BufferError::TooLarge { .. })) => {
+                write!(f, "{error}")
             }
             Self::Png(error) => write!(f, "invalid blob: {error}"),
             Self::Document(error) => write!(f, "invalid document: {error}"),

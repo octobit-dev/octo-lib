@@ -29,12 +29,35 @@ const VERSION: u16 = 1;
 pub(super) const MAX_CANVAS_PIXELS: usize = 64 * 1024 * 1024;
 pub(super) const MAX_FILE_PIXELS: usize = 256 * 1024 * 1024;
 pub(super) const MAX_METADATA: u64 = 16 * 1024 * 1024;
+/// Most values in the metadata, 1 Mi, as [`count_values`] counts them. The worst, an object
+/// with one entry, takes about 900 bytes while it is parsed, so all of them stay below
+/// 1 GiB. A layer as Studio writes it counts 10, so 65535 layers fit.
+pub(super) const MAX_VALUES: usize = 1024 * 1024;
+
+/// The limits that reader and writer share, so a file that is written reads back; tests pass
+/// lower ones.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// Pixels of all blobs together, each of the canvas size.
+    pixels: usize,
+    /// Bytes of the metadata before compression.
+    metadata: u64,
+    /// Values of the metadata, as [`count_values`] counts them.
+    values: usize,
+}
+
+const LIMITS: Limits = Limits {
+    pixels: MAX_FILE_PIXELS,
+    metadata: MAX_METADATA,
+    values: MAX_VALUES,
+};
 
 /// What Studio keeps in an `.octo` file next to the document: the project and editor state.
 ///
 /// The engine does not use these values; [`write_v1`](super::write_v1) stores them so Studio gets them
 /// back. Fields of the top-level metadata that this library does not know are kept too and
-/// written back unchanged. Unknown fields inside layers and the palette are dropped.
+/// written back with the same values. Unknown fields inside layers and the palette are
+/// dropped.
 ///
 /// Set [`id`](Self::id) before writing a new project. Studio keys open projects by it, so
 /// two files with the same id, for example the empty id of [`V1Info::default`], collide
@@ -53,7 +76,8 @@ pub struct V1Info {
     pub secondary_color: String,
     /// Recently used colors, newest first, as Studio writes them.
     pub color_history: Vec<String>,
-    /// Studio's zoom: screen pixels per canvas pixel.
+    /// Studio's zoom: screen pixels per canvas pixel. A value that is not finite is written as
+    /// `null`, which reads back as 20, Studio's default.
     pub scale: f64,
     /// The layer selected in Studio's layer panel.
     pub active_layer: Option<LayerId>,
@@ -273,6 +297,10 @@ fn opacity_to_float(opacity: u8) -> f64 {
 /// Reads a version 1 `.octo` file: the document, with one frame of 100 ms and empty
 /// history, and the Studio state stored next to it.
 pub(super) fn read(bytes: &[u8]) -> Result<(Document, V1Info), OctoError> {
+    read_within(bytes, &LIMITS)
+}
+
+fn read_within(bytes: &[u8], limits: &Limits) -> Result<(Document, V1Info), OctoError> {
     let mut input = Input { bytes };
     if input.take(MAGIC.len())? != MAGIC {
         return Err(OctoError::NotOcto);
@@ -283,7 +311,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<(Document, V1Info), OctoError> {
     }
     let meta_len = input.u32()?;
     let blob_count = input.u32()?;
-    let meta = gunzip(input.take(meta_len as usize)?)?;
+    let meta = gunzip(input.take(meta_len as usize)?, limits.metadata)?;
+    check_values(&meta, limits)?;
     let meta: Meta = serde_json::from_slice(&meta).map_err(|e| OctoError::Json(e.to_string()))?;
 
     let mut blobs = BTreeMap::new();
@@ -306,10 +335,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<(Document, V1Info), OctoError> {
     }
 
     let mut scan = Scan::default();
-    scan.visit(&meta.layers, 1)?;
+    scan.visit(&meta.layers, 1, &blobs)?;
     if (width as usize * height as usize)
-        .checked_mul(scan.pixel_layers)
-        .is_none_or(|pixels| pixels > MAX_FILE_PIXELS)
+        .checked_mul(scan.images)
+        .is_none_or(|pixels| pixels > limits.pixels)
     {
         return Err(OctoError::Limit(Limit::TotalPixels));
     }
@@ -403,9 +432,16 @@ pub(super) fn read(bytes: &[u8]) -> Result<(Document, V1Info), OctoError> {
 /// [`OctoError::CelOpacity`] for a cel opacity below 255, [`OctoError::BlendMode`] for a
 /// blend mode other than normal, [`OctoError::OffCanvas`] for a pixel that is not empty
 /// outside the canvas, [`OctoError::Png`] if a layer cannot be encoded and
-/// [`OctoError::Limit`] with [`Limit::Length`] if a part does not fit the lengths of the
-/// format.
+/// [`OctoError::Limit`] with [`Limit::TotalPixels`] if the layers with pixels, each stored
+/// at the canvas size, have more than 256 Mi pixels together, [`Limit::Metadata`] if the
+/// names and the rest of the metadata take more than 16 MiB of JSON,
+/// [`Limit::MetadataValues`] if that JSON has more than 1 Mi values, or [`Limit::Length`]
+/// if a part does not fit the lengths of the format.
 pub fn write_v1(doc: &Document, info: &V1Info) -> Result<Vec<u8>, OctoError> {
+    write_within(doc, info, &LIMITS)
+}
+
+fn write_within(doc: &Document, info: &V1Info, limits: &Limits) -> Result<Vec<u8>, OctoError> {
     let model = doc.model();
     if model.roots.is_empty() {
         return Err(OctoError::NoLayers);
@@ -444,6 +480,10 @@ pub fn write_v1(doc: &Document, info: &V1Info) -> Result<Vec<u8>, OctoError> {
         unknown: info.unknown.clone(),
     };
     let json = serde_json::to_vec(&meta).map_err(|e| OctoError::Json(e.to_string()))?;
+    if json.len() as u64 > limits.metadata {
+        return Err(OctoError::Limit(Limit::Metadata));
+    }
+    check_values(&json, limits)?;
     let mut gz = GzBuilder::new()
         .operating_system(255)
         .write(Vec::new(), Compression::default());
@@ -452,8 +492,13 @@ pub fn write_v1(doc: &Document, info: &V1Info) -> Result<Vec<u8>, OctoError> {
     let meta = gz.finish().map_err(|e| OctoError::Gzip(e.to_string()))?;
 
     let mut blobs = Vec::new();
+    let mut pixels = 0usize;
     for &id in &order {
         if let Some(canvas) = blob(model, id)? {
+            pixels = pixels.saturating_add(canvas.as_bytes().len() / 4);
+            if pixels > limits.pixels {
+                return Err(OctoError::Limit(Limit::TotalPixels));
+            }
             blobs.push((id.to_string(), encode_rgba(&canvas)?));
         }
     }
@@ -637,16 +682,44 @@ fn layers_json(model: &Model, list: &[LayerId]) -> Vec<LayerJson> {
         .collect()
 }
 
-fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, OctoError> {
+fn gunzip(bytes: &[u8], max: u64) -> Result<Vec<u8>, OctoError> {
     let mut out = Vec::new();
     GzDecoder::new(bytes)
-        .take(MAX_METADATA + 1)
+        .take(max + 1)
         .read_to_end(&mut out)
         .map_err(|e| OctoError::Gzip(e.to_string()))?;
-    if out.len() as u64 > MAX_METADATA {
+    if out.len() as u64 > max {
         return Err(OctoError::Limit(Limit::Metadata));
     }
     Ok(out)
+}
+
+/// Checks the number of values in a JSON text before it is parsed.
+fn check_values(json: &[u8], limits: &Limits) -> Result<(), OctoError> {
+    if count_values(json) > limits.values {
+        return Err(OctoError::Limit(Limit::MetadataValues));
+    }
+    Ok(())
+}
+
+/// Counts the values of a JSON text without parsing it: 1, and 1 for each `[`, `{` and `,`
+/// outside strings. That is every value, plus 1 for each empty list and object.
+fn count_values(json: &[u8]) -> usize {
+    let mut count = 1;
+    let mut in_string = false;
+    let mut bytes = json.iter();
+    while let Some(&byte) = bytes.next() {
+        match byte {
+            b'"' => in_string = !in_string,
+            // The next byte is escaped, so it does not end the string.
+            b'\\' if in_string => {
+                bytes.next();
+            }
+            b'[' | b'{' | b',' if !in_string => count += 1,
+            _ => {}
+        }
+    }
+    count
 }
 
 /// A cursor over the file that never reads past its end.
@@ -681,7 +754,8 @@ impl<'a> Input<'a> {
 #[derive(Default)]
 struct Scan {
     layers: usize,
-    pixel_layers: usize,
+    /// Pixel layers that have a blob.
+    images: usize,
     ids: BTreeSet<String>,
     /// Whether every id is a number as `write` writes it, from 1 to `u32::MAX`.
     numeric: bool,
@@ -689,8 +763,13 @@ struct Scan {
 }
 
 impl Scan {
-    /// Counts pixel layers, checks the depth and that ids are unique.
-    fn visit(&mut self, list: &[LayerJson], depth: usize) -> Result<(), OctoError> {
+    /// Counts layers and images, checks the depth and that ids are unique.
+    fn visit(
+        &mut self,
+        list: &[LayerJson],
+        depth: usize,
+        blobs: &BTreeMap<&str, &[u8]>,
+    ) -> Result<(), OctoError> {
         if depth > MAX_DEPTH && !list.is_empty() {
             return Err(OctoError::TooDeep);
         }
@@ -706,8 +785,9 @@ impl Scan {
                 _ => self.numeric = false,
             }
             self.layers += 1;
-            self.pixel_layers += usize::from(layer.kind == KindJson::Pixel);
-            self.visit(&layer.children, depth + 1)?;
+            let has_image = layer.kind == KindJson::Pixel && blobs.contains_key(layer.id.as_str());
+            self.images += usize::from(has_image);
+            self.visit(&layer.children, depth + 1, blobs)?;
         }
         Ok(())
     }
@@ -887,7 +967,97 @@ impl From<&DocumentPalette> for PaletteJson {
 
 #[cfg(test)]
 mod tests {
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
     use super::*;
+    use crate::{Place, Rect};
+
+    proptest! {
+        /// Under the same limits, a file is written exactly when it reads back, with an equal
+        /// result, and both sides name the same limit.
+        #[test]
+        fn a_file_is_written_only_if_it_reads_back(
+            layers in vec(("[a-z\"\u{e9}]{0,20}", any::<bool>()), 1..6),
+            name in "[a-z]{0,30}",
+            pixels in 0..80usize,
+            metadata in 300..1400u64,
+            values in 20..90usize,
+        ) {
+            let mut doc = Document::new(4, 4).unwrap();
+            doc.set_color_mode(PixelFormat::Rgba);
+            for (name, painted) in &layers {
+                let layer = doc.add_layer(name, Place::Top, PixelFormat::Rgba).unwrap();
+                if *painted {
+                    let dot = Rect { x: 1, y: 2, width: 1, height: 1 };
+                    doc.write_rgba(layer, 0, dot, &[9, 8, 7, 255], None).unwrap();
+                }
+            }
+            let info = V1Info { name, ..V1Info::default() };
+            let full = write_within(&doc, &info, &LIMITS).unwrap();
+            let expected = read_within(&full, &LIMITS).unwrap();
+            prop_assert_eq!(&expected.1.name, &info.name);
+            prop_assert_eq!(write_within(&expected.0, &expected.1, &LIMITS), Ok(full.clone()));
+
+            for limits in [
+                Limits { pixels, ..LIMITS },
+                Limits { metadata, ..LIMITS },
+                Limits { values, ..LIMITS },
+            ] {
+                match write_within(&doc, &info, &limits) {
+                    Ok(bytes) => {
+                        prop_assert_eq!(&bytes, &full);
+                        prop_assert_eq!(read_within(&bytes, &limits), Ok(expected.clone()));
+                    }
+                    Err(error) => {
+                        prop_assert!(matches!(error, OctoError::Limit(_)), "{:?}", error);
+                        prop_assert_eq!(read_within(&full, &limits).err(), Some(error));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A JSON value with strings that hold brackets, commas, quotes and backslashes.
+    fn json() -> impl Strategy<Value = Value> {
+        let text = "[a\\[\\]{},:\"\\\\\u{e9}]{0,6}";
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<f64>().prop_map(Value::from),
+            text.prop_map(Value::from),
+        ];
+        leaf.prop_recursive(4, 40, 5, move |inner| {
+            prop_oneof![
+                vec(inner.clone(), 0..5).prop_map(Value::from),
+                vec((text, inner), 0..5)
+                    .prop_map(|entries| Value::Object(entries.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// The number of values in `value`, itself included, with 1 more for an empty list or
+    /// object.
+    fn size(value: &Value) -> usize {
+        1 + match value {
+            Value::Array(list) => list.iter().map(size).sum::<usize>().max(1),
+            Value::Object(map) => map.values().map(size).sum::<usize>().max(1),
+            _ => 0,
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn counts_every_value(value in json()) {
+            for text in [value.to_string(), format!("{value:#}")] {
+                prop_assert_eq!(count_values(text.as_bytes()), size(&value), "{}", text);
+            }
+        }
+
+        #[test]
+        fn counting_takes_any_bytes(bytes in vec(any::<u8>(), 0..200)) {
+            prop_assert!(count_values(&bytes) <= bytes.len() + 1);
+        }
+    }
 
     #[test]
     fn maps_float_opacity_to_bytes() {

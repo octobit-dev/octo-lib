@@ -16,6 +16,19 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 ### Changed
 
 - `octobit-core`: clipped layers blend with their parent's pixels, and a normal group mixes its children with the layers below it at every opacity.
+- All packages: `.octo` version 2 files hold at most 64 MiB of names, keys and texts together (`Limit::Strings`).
+- All packages: the metadata of version 1 `.octo` files holds at most 1 Mi JSON values (`Limit::MetadataValues`), since a small file could use up memory.
+- `octobit-core`: `octo::write` and `write_v1` refuse documents past the limits of `octo::read`.
+- All packages: PNG decoding refuses palettes whose length is not a multiple of 3, which could panic, and `decode_rgba` refuses indices outside the palette, also in version 1 `.octo` files.
+- All packages: PNG encoding refuses images above 64 Mi pixels, which decoding does not accept, with `invalid-argument` in npm and Python.
+
+### Fixed
+
+- All packages: version 1 `.octo` layers without pixels no longer count towards the pixel limit.
+- `octobit-core`: numbers in version 1 `.octo` files, such as `V1Info::scale`, survive a round trip exactly; the last digit could change.
+- All packages: PNG decoding reads lines longer than 16 Mi pixels, up to 256 MiB in the file, and ignores a `tRNS` chunk longer than the palette.
+- All packages: when the pixel buffers of a PNG do not fit in memory, decoding returns an error, `out-of-memory` in npm and Python, instead of aborting.
+- All packages: palette files with lone `\r` line ends are read.
 
 ## [0.6.0] - 2026-12-24
 

@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::container::{Chunk, Chunks, Fields, MAX_RAW, is_critical};
+use super::container::{Chunk, Chunks, Fields, is_critical};
 use super::tag::{self, CELL, FRAM, HEAD, IMAG, INDX, ITIL, LAYR, META, OEND, PALT, TSET, VIEW};
 use super::{
-    COLOR_NAMED, Grid, Info, LAYER_COLLAPSED, LAYER_LOCKED, LAYER_VISIBLE, MAX_CELS, MAX_FRAMES,
-    MAX_IMAGE_PIXELS, MAX_LAYERS, MAX_MAP_ENTRIES, MAX_NESTING, MAX_RAMPS, MAX_TOTAL_PIXELS,
-    NO_TRANSPARENT, TILE, VALUE_TEXT, View, is_safe_to_copy, is_tiled, tiles,
+    COLOR_NAMED, Grid, Info, LAYER_COLLAPSED, LAYER_LOCKED, LAYER_VISIBLE, LIMITS, Limits,
+    MAX_MAP_ENTRIES, MAX_NESTING, MAX_RAMPS, NO_TRANSPARENT, TILE, VALUE_TEXT, View,
+    is_safe_to_copy, is_tiled, tiles,
 };
 use crate::document::{
     CelData, Content, FrameKeys, Layer, MAX_DEPTH, MAX_DURATION, Model, Pixels, Props,
@@ -18,7 +18,16 @@ use crate::{BlendMode, Document, DocumentError, Image, ImageId, LayerId, Palette
 
 /// Reads a version 2 file.
 pub(crate) fn read(bytes: &[u8], options: &ReadOptions) -> Result<(Document, Info), OctoError> {
-    let mut chunks = Chunks::open(bytes)?;
+    read_within(bytes, options, &LIMITS)
+}
+
+/// Reads a version 2 file that stays within `limits`.
+pub(super) fn read_within(
+    bytes: &[u8],
+    options: &ReadOptions,
+    limits: &Limits,
+) -> Result<(Document, Info), OctoError> {
+    let mut chunks = Chunks::open(bytes, limits.chunks)?;
     if chunks.draft && !options.allow_draft {
         return Err(OctoError::Draft);
     }
@@ -26,7 +35,7 @@ pub(crate) fn read(bytes: &[u8], options: &ReadOptions) -> Result<(Document, Inf
     if first.tag != HEAD {
         return Err(OctoError::ChunkOrder(HEAD));
     }
-    let mut state = State::new(&first)?;
+    let mut state = State::new(&first, limits)?;
     loop {
         let chunk = chunks.next_chunk()?;
         if chunk.tag != ITIL {
@@ -110,13 +119,16 @@ struct State {
     has_meta: bool,
     /// Raw bytes of the unknown chunks kept so far.
     kept: usize,
+    /// Bytes that the names, keys and texts to come may hold.
+    strings: usize,
+    limits: Limits,
 }
 
 impl State {
     /// Reads `HEAD`.
-    fn new(chunk: &Chunk<'_>) -> Result<Self, OctoError> {
+    fn new(chunk: &Chunk<'_>, limits: &Limits) -> Result<Self, OctoError> {
         let payload = chunk.payload()?;
-        let mut f = chunk.fields(&payload);
+        let mut f = chunk.fields(&payload).with_strings(limits.strings);
         let width = f.u32()?;
         let height = f.u32()?;
         if width == 0 || height == 0 {
@@ -168,6 +180,8 @@ impl State {
             tiling: None,
             has_meta: false,
             kept: 0,
+            strings: f.strings(),
+            limits: *limits,
         })
     }
 
@@ -185,7 +199,7 @@ impl State {
         self.kept = self
             .kept
             .checked_add(chunk.raw_len())
-            .filter(|&kept| kept <= MAX_RAW)
+            .filter(|&kept| kept <= self.limits.unknown)
             .ok_or(OctoError::Limit(Limit::UnknownChunks))?;
         let payload = chunk.payload()?.into_owned();
         self.info.unknown_chunks.push((chunk.tag, payload));
@@ -198,7 +212,7 @@ impl State {
             return Err(OctoError::Unsupported("alternate palettes"));
         }
         let payload = chunk.payload()?;
-        let mut f = chunk.fields(&payload);
+        let mut f = chunk.fields(&payload).with_strings(self.strings);
         let id = f.u32()?;
         self.add_id(id)?;
         let name = f.name()?;
@@ -232,6 +246,7 @@ impl State {
                 return Err(f.error("a ramp index is outside the palette"));
             }
         }
+        self.strings = f.strings();
         while names.last().is_some_and(Option::is_none) {
             names.pop();
         }
@@ -256,7 +271,7 @@ impl State {
         }
         let payload = chunk.payload()?;
         let mut f = chunk.fields(&payload);
-        let count = f.count(4, MAX_FRAMES, Limit::Frames)?;
+        let count = f.count(4, self.limits.frames, Limit::Frames)?;
         if count == 0 {
             return Err(f.error("a document has no frames"));
         }
@@ -274,11 +289,11 @@ impl State {
 
     /// Reads `LAYR`. Parents come before their children.
     fn layer(&mut self, chunk: &Chunk<'_>) -> Result<(), OctoError> {
-        if self.layers.len() >= MAX_LAYERS {
+        if self.layers.len() >= self.limits.layers {
             return Err(OctoError::Limit(Limit::Layers));
         }
         let payload = chunk.payload()?;
-        let mut f = chunk.fields(&payload);
+        let mut f = chunk.fields(&payload).with_strings(self.strings);
         let id = f.u32()?;
         let parent = f.u32()?;
         let kind = f.u8()?;
@@ -294,6 +309,7 @@ impl State {
         let _mask_default = f.u8()?;
         let _mask_flags = f.u8()?;
         let name = f.name()?;
+        self.strings = f.strings();
         let format = match kind {
             0 if format == 2 => return Err(f.error("a pixel layer has the tilemap format")),
             0 => Some(self::format(&f, format, "layer format")?),
@@ -360,7 +376,7 @@ impl State {
 
     /// Reads `CELL`. References are resolved once every chunk is read.
     fn cel(&mut self, chunk: &Chunk<'_>) -> Result<(), OctoError> {
-        if self.cels.len() >= MAX_CELS {
+        if self.cels.len() >= self.limits.cels {
             return Err(OctoError::Limit(Limit::Cels));
         }
         let payload = chunk.payload()?;
@@ -421,11 +437,11 @@ impl State {
             }
         };
         let count = u64::from(width) * u64::from(height);
-        if count > MAX_IMAGE_PIXELS {
+        if count > self.limits.image_pixels {
             return Err(OctoError::Limit(Limit::ImagePixels));
         }
         self.pixels += count;
-        if self.pixels > MAX_TOTAL_PIXELS {
+        if self.pixels > self.limits.total_pixels {
             return Err(OctoError::Limit(Limit::TotalPixels));
         }
         let len = count as usize * format.bytes_per_pixel();
@@ -529,9 +545,9 @@ impl State {
         }
         self.has_meta = true;
         let payload = chunk.payload()?;
-        let mut f = chunk.fields(&payload);
-        let mut budget = MAX_MAP_ENTRIES;
-        let count = f.count(6, MAX_MAP_ENTRIES, Limit::MapEntries)?;
+        let mut f = chunk.fields(&payload).with_strings(self.strings);
+        let mut budget = self.limits.map_entries;
+        let count = f.count(6, budget, Limit::MapEntries)?;
         let mut last: Option<String> = None;
         for _ in 0..count {
             budget = spend(budget)?;
@@ -551,6 +567,7 @@ impl State {
             }
             last = Some(key);
         }
+        self.strings = f.strings();
         Ok(())
     }
 
@@ -596,7 +613,7 @@ impl State {
         model.durations = durations;
         model.frame_keys = FrameKeys::new(frames);
 
-        for record in &self.layers {
+        for record in std::mem::take(&mut self.layers) {
             let content = match record.format {
                 Some(format) => Content::Pixel(Pixels::new(format)),
                 None => Content::Group,
@@ -605,7 +622,7 @@ impl State {
                 record.id,
                 Layer {
                     id: record.id,
-                    props: record.props.clone(),
+                    props: record.props,
                     content,
                     parent: record.parent,
                     children: Vec::new(),

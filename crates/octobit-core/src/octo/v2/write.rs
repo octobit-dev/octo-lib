@@ -3,14 +3,11 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::container::{
-    CHUNK_OVERHEAD, Deflater, HEADER_LEN, MAX_CHUNKS, Out, OutChunk, Tag, header,
-};
+use super::container::{CHUNK_OVERHEAD, Deflater, HEADER_LEN, Out, OutChunk, Tag, header};
 use super::tag::{self, CELL, FRAM, HEAD, IMAG, INDX, ITIL, LAYR, META, OEND, PALT, VIEW};
 use super::{
-    COLOR_NAMED, Info, LAYER_COLLAPSED, LAYER_LOCKED, LAYER_VISIBLE, MAX_CELS, MAX_FRAMES,
-    MAX_LAYERS, MAX_TOTAL_PIXELS, NO_TRANSPARENT, NONE, TILE, VALUE_TEXT, View, is_safe_to_copy,
-    is_tiled, tiles,
+    COLOR_NAMED, Info, LAYER_COLLAPSED, LAYER_LOCKED, LAYER_VISIBLE, LIMITS, Limits,
+    NO_TRANSPARENT, NONE, TILE, VALUE_TEXT, View, is_safe_to_copy, is_tiled, tiles,
 };
 use crate::document::{CelData, Content, Model};
 use crate::octo::{Limit, OctoError};
@@ -53,12 +50,21 @@ struct Cropped<'a> {
 
 /// Writes a document and its info as a version 2 file.
 pub(crate) fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
+    write_within(doc, info, &LIMITS)
+}
+
+/// Writes a document and its info as a version 2 file that stays within `limits`.
+pub(super) fn write_within(
+    doc: &Document,
+    info: &Info,
+    limits: &Limits,
+) -> Result<Vec<u8>, OctoError> {
     let model = doc.model();
-    if model.durations.len() > MAX_FRAMES {
+    if model.durations.len() > limits.frames {
         return Err(OctoError::Limit(Limit::Frames));
     }
     let order = tree_order(model);
-    if order.len() > MAX_LAYERS {
+    if order.len() > limits.layers {
         return Err(OctoError::Limit(Limit::Layers));
     }
     // The document never hands out u32::MAX, so its next id fits.
@@ -69,6 +75,7 @@ pub(crate) fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
             return Err(OctoError::InvalidChunkType(tag));
         }
     }
+    check_info(model, info, limits)?;
 
     // Cels in tree order of their layers, then by frame; images by first frame, tree order
     // and id. Images and cels without visible pixels are left out.
@@ -90,7 +97,11 @@ pub(crate) fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
                     let cropped = crop(cel.image, image, model.transparent)?;
                     let offset = cropped.as_ref().map(|c| (c.dx, c.dy));
                     if let Some(cropped) = cropped {
-                        pixels += u64::from(cropped.width) * u64::from(cropped.height);
+                        let count = u64::from(cropped.width) * u64::from(cropped.height);
+                        if count > limits.image_pixels {
+                            return Err(OctoError::Limit(Limit::ImagePixels));
+                        }
+                        pixels += count;
                         images.push((frame, position, cropped));
                     }
                     done.insert(cel.image, offset);
@@ -107,10 +118,10 @@ pub(crate) fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
             cels.push((layer, frame, CelData { x, y, ..cel }));
         }
     }
-    if cels.len() > MAX_CELS {
+    if cels.len() > limits.cels {
         return Err(OctoError::Limit(Limit::Cels));
     }
-    if pixels > MAX_TOTAL_PIXELS {
+    if pixels > limits.total_pixels {
         return Err(OctoError::Limit(Limit::TotalPixels));
     }
     images.sort_by_key(|(frame, position, image)| (*frame, *position, image.id));
@@ -162,7 +173,8 @@ pub(crate) fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
     for (tag, payload) in &info.unknown_chunks {
         chunks.push((OutChunk::stored(*tag, payload.clone())?, Entry::NONE));
     }
-    if chunks.len() + 3 > MAX_CHUNKS {
+    // HEAD, iNDX and OEND.
+    if chunks.len() + 3 > limits.chunks {
         return Err(OctoError::Limit(Limit::Chunks));
     }
 
@@ -185,6 +197,33 @@ pub(crate) fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
     }
     oend.append_to(&mut out)?;
     Ok(out)
+}
+
+/// Checks what the names, metadata and unknown chunks of a file hold together.
+fn check_info(model: &Model, info: &Info, limits: &Limits) -> Result<(), OctoError> {
+    if info.meta.len() > limits.map_entries {
+        return Err(OctoError::Limit(Limit::MapEntries));
+    }
+    let unknown = info.unknown_chunks.iter().map(|(_, payload)| payload.len());
+    if total(unknown) > limits.unknown as u64 {
+        return Err(OctoError::Limit(Limit::UnknownChunks));
+    }
+    // Names past the last color are not written.
+    let colors = info.color_names.iter().take(model.palette.colors().len());
+    let strings = [info.name.len(), info.palette_name.len()]
+        .into_iter()
+        .chain(colors.flatten().map(String::len))
+        .chain(model.layers.values().map(|layer| layer.props.name.len()))
+        .chain(info.meta.iter().map(|(key, value)| key.len() + value.len()));
+    if total(strings) > limits.strings as u64 {
+        return Err(OctoError::Limit(Limit::Strings));
+    }
+    Ok(())
+}
+
+/// Adds up lengths of data in memory, which fits in 64 bits.
+fn total(lengths: impl Iterator<Item = usize>) -> u64 {
+    lengths.map(|len| len as u64).sum()
 }
 
 /// Returns every layer in tree order: each list bottom to top, a layer before its children.

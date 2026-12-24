@@ -86,11 +86,14 @@ impl<'a> Chunk<'a> {
         }
     }
 
-    /// Returns the payload as fields to read.
+    /// Returns the payload as fields to read. Strings have no room until
+    /// [`Fields::with_strings`] gives them some, so a caller that forgets it fails on the
+    /// first string that is not empty instead of reading strings that count nowhere.
     pub(super) fn fields<'b>(&self, payload: &'b [u8]) -> Fields<'b> {
         Fields {
             tag: self.tag,
             bytes: payload,
+            strings: 0,
         }
     }
 }
@@ -101,13 +104,15 @@ pub(super) struct Chunks<'a> {
     /// Offset of the next chunk.
     at: usize,
     count: usize,
+    /// Most chunks in the file.
+    max: usize,
     /// Whether the header has the draft flag.
     pub(super) draft: bool,
 }
 
 impl<'a> Chunks<'a> {
     /// Checks the header and returns the chunks after it.
-    pub(super) fn open(bytes: &'a [u8]) -> Result<Self, OctoError> {
+    pub(super) fn open(bytes: &'a [u8], max: usize) -> Result<Self, OctoError> {
         let signature = bytes.get(..SIGNATURE.len()).unwrap_or(bytes);
         if !SIGNATURE.starts_with(signature) {
             return Err(OctoError::NotOcto);
@@ -118,6 +123,7 @@ impl<'a> Chunks<'a> {
         let mut fields = Fields {
             tag: *b"    ",
             bytes: header.get(SIGNATURE.len()..).unwrap_or_default(),
+            strings: 0,
         };
         let major = fields.u8()?;
         if major != MAJOR {
@@ -130,6 +136,7 @@ impl<'a> Chunks<'a> {
             bytes,
             at: HEADER_LEN,
             count: 0,
+            max,
             draft: flags & FLAG_DRAFT != 0,
         })
     }
@@ -141,6 +148,7 @@ impl<'a> Chunks<'a> {
         let mut fields = Fields {
             tag: *b"    ",
             bytes: rest,
+            strings: 0,
         };
         let (Ok(length), Ok(tag)) = (fields.u32(), fields.array::<4>()) else {
             return Err(OctoError::Truncated);
@@ -160,13 +168,14 @@ impl<'a> Chunks<'a> {
             return Err(OctoError::Crc(tag));
         }
         self.count += 1;
-        if self.count > MAX_CHUNKS {
+        if self.count > self.max {
             return Err(OctoError::Limit(Limit::Chunks));
         }
         self.at += size;
         let mut fields = Fields {
             tag,
             bytes: checked.get(8..).unwrap_or_default(),
+            strings: 0,
         };
         let codec = fields.u8()?;
         let _reserved = fields.take(3)?;
@@ -242,9 +251,22 @@ fn crc32(bytes: &[u8]) -> u32 {
 pub(super) struct Fields<'a> {
     tag: Tag,
     bytes: &'a [u8],
+    /// Bytes that strings may still hold.
+    strings: usize,
 }
 
 impl<'a> Fields<'a> {
+    /// Limits the strings read from here on to `left` bytes together.
+    pub(super) fn with_strings(mut self, left: usize) -> Self {
+        self.strings = left;
+        self
+    }
+
+    /// Returns how many bytes strings may still hold.
+    pub(super) fn strings(&self) -> usize {
+        self.strings
+    }
+
     pub(super) fn error(&self, reason: &'static str) -> OctoError {
         OctoError::Malformed {
             chunk: self.tag,
@@ -317,13 +339,17 @@ impl<'a> Fields<'a> {
         self.str(MAX_TEXT, Limit::Text)
     }
 
-    /// Reads a `str` of at most `max` bytes.
+    /// Reads a `str` of at most `max` bytes, and counts it before it is copied.
     fn str(&mut self, max: usize, limit: Limit) -> Result<String, OctoError> {
         let len = self.u32()? as usize;
         if len > max {
             return Err(OctoError::Limit(limit));
         }
         let bytes = self.take(len)?;
+        self.strings = self
+            .strings
+            .checked_sub(len)
+            .ok_or(OctoError::Limit(Limit::Strings))?;
         let text =
             std::str::from_utf8(bytes).map_err(|_| self.error("a string is not valid UTF-8"))?;
         Ok(text.to_owned())
@@ -651,13 +677,16 @@ mod tests {
         let mut bytes = header().to_vec();
         bytes[9] = 3;
         assert_eq!(
-            Chunks::open(&bytes).err(),
+            Chunks::open(&bytes, MAX_CHUNKS).err(),
             Some(OctoError::UnsupportedVersion(3))
         );
         assert_eq!(
-            Chunks::open(&header()[..10]).err(),
+            Chunks::open(&header()[..10], MAX_CHUNKS).err(),
             Some(OctoError::Truncated)
         );
-        assert_eq!(Chunks::open(b"\x89PNG").err(), Some(OctoError::NotOcto));
+        assert_eq!(
+            Chunks::open(b"\x89PNG", MAX_CHUNKS).err(),
+            Some(OctoError::NotOcto)
+        );
     }
 }

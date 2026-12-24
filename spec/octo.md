@@ -814,7 +814,7 @@ Hashes and checks over document content, the SHA-256 chain and state hashes incl
 
 ## 8. Limits and hostile input
 
-A reader enforces these caps before allocating and returns a typed error, never a panic. Sizes use checked arithmetic, and every count is checked against the bytes left in the payload (count x smallest entry size) before a list is allocated.
+A reader enforces these caps before allocating and returns a typed error, never a panic. Sizes use checked arithmetic, and every count is checked against the bytes left in the payload (count x smallest entry size) before a list is allocated. A writer refuses a document past the same caps, so every file it writes reads back.
 
 | What | Cap | Why |
 | --- | --- | --- |
@@ -830,12 +830,15 @@ A reader enforces these caps before allocating and returns a typed error, never 
 | Palettes | 256, each 1 to 256 colors, ramps 256 per palette | |
 | Tilesets | 256; tiles 1 to 1024 pixels per side; 1 Mi tiles per tileset | |
 | Tags, slices | 65535 each; slice keys at most the frame count | |
-| Strings | names 64 KiB, text and `mETa` values 1 MiB | |
+| Strings | names 64 KiB, text and `mETa` values 1 MiB; all strings together 64 MiB, as counted below | many small compressed chunks could otherwise hold 4 GiB of layer names; 64 MiB is one history segment, and room for 65535 layers with names of 1 KiB |
+| Unknown chunks safe to copy (3.5) | 256 MiB together, by the raw length they claim; a file past the cap is refused | the cap of one chunk |
 | User data | 1 Mi entries in all maps together, nesting 16 levels | Aseprite allows 128 levels; 16 bounds recursion |
 | ICC profile | 4 MiB | |
 | Preview | 256 x 256 | |
 | History | 64 MiB raw per segment, 1 GiB raw for the whole log; keyframes do not nest | a reader that does not replay never decompresses it |
 | Signatures | one `hSIG` per session; public key and signature at most 64 KiB each | room for post-quantum algorithms; Ed25519 needs 32 and 64 bytes |
+
+The string total is the sum of the UTF-8 byte lengths, without the length prefixes, of every `str` in the document chunks: names, ramp and color names, map keys and texts at any depth. Strings that a reader parses and drops count. Payloads of unknown chunks and `bytes` values do not. A file over the total is invalid even if a reader that skips some of these chunks cannot notice. `hIST` strings do not count, and the document in each `hKEY` has its own total of 64 MiB.
 
 Decompression always has an output limit of raw length, which stops decompression bombs.
 
@@ -858,7 +861,7 @@ As written by the TypeScript Studio (`OctoFormat.ts`), big-endian:
 | 14 | | gzip-compressed UTF-8 JSON metadata |
 | | per blob: `u16` id length, id (UTF-8), `u32` PNG length, PNG of the canvas size | |
 
-The metadata holds `id`, `name`, `width`, `height`, `primaryColor`, `secondaryColor`, `colorHistory`, `scale`, `activeLayerIndex`, `documentPalette` and `layers`, a tree of `{id, name, visible, locked, collapsed, opacity, type, children}` listed top to bottom. A pixel layer has at most one blob, keyed by the layer id.
+The metadata holds `id`, `name`, `width`, `height`, `primaryColor`, `secondaryColor`, `colorHistory`, `scale`, `activeLayerIndex`, `documentPalette` and `layers`, a tree of `{id, name, visible, locked, collapsed, opacity, type, children}` listed top to bottom. A pixel layer has at most one blob, keyed by the layer id. The metadata takes at most 16 MiB before compression and holds at most 1 Mi (1,048,576) values, counted as 1 plus each `[`, `{` and `,` outside strings, so the count needs no parser. The blobs hold at most 256 Mi pixels together, each counted at the canvas size.
 
 ### 9.2 Detection
 

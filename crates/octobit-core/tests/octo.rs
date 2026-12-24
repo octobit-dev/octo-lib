@@ -7,7 +7,7 @@ use std::io::Write;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use octobit_core::octo::{self, Limit, OctoError, OctoFile, ReadOptions, V1Info};
-use octobit_core::png::encode_rgba;
+use octobit_core::png::{PngError, encode_rgba};
 use octobit_core::{
     BlendMode, Document, DocumentError, LayerId, LayerKind, Palette, PixelFormat, Place, Rect,
     Rgba8, RgbaBuffer,
@@ -322,6 +322,10 @@ fn writing_needs_exactly_one_frame() {
 }
 
 fn written_meta(bytes: &[u8]) -> Value {
+    serde_json::from_slice(&written_json(bytes)).unwrap()
+}
+
+fn written_json(bytes: &[u8]) -> Vec<u8> {
     let meta_len = u32::from_be_bytes(bytes[6..10].try_into().unwrap()) as usize;
     let mut json = Vec::new();
     std::io::Read::read_to_end(
@@ -329,7 +333,7 @@ fn written_meta(bytes: &[u8]) -> Value {
         &mut json,
     )
     .unwrap();
-    serde_json::from_slice(&json).unwrap()
+    json
 }
 
 #[test]
@@ -466,15 +470,19 @@ fn rejects_deep_nesting_and_too_many_pixels() {
     meta["layers"] = tree;
     assert_eq!(read_err(&file(1, &meta, &[])), OctoError::TooDeep);
 
-    // 4096x4096 is allowed, but 17 such pixel layers are more than 256 Mi pixels.
+    // 4096x4096 is allowed, but 17 blobs of that size are more than 256 Mi pixels. They are
+    // counted before any is decoded.
     let mut meta = studio_meta();
     meta["width"] = json!(4096);
     meta["height"] = json!(4096);
-    meta["layers"] = (0..17)
-        .map(|i| layer(&i.to_string(), "a", "pixel", json!([])))
+    let ids: Vec<String> = (0..17).map(|i| i.to_string()).collect();
+    meta["layers"] = ids
+        .iter()
+        .map(|id| layer(id, "a", "pixel", json!([])))
         .collect();
+    let blobs: Vec<_> = ids.iter().map(|id| (id.as_str(), Vec::new())).collect();
     assert_eq!(
-        read_err(&file(1, &meta, &[])),
+        read_err(&file(1, &meta, &blobs)),
         OctoError::Limit(Limit::TotalPixels)
     );
 }
@@ -515,6 +523,16 @@ fn rejects_bad_blobs() {
     assert!(matches!(
         read_err(&file(1, &meta, &[("l1ne00000", b"not a png".to_vec())])),
         OctoError::Png(_)
+    ));
+
+    // An indexed blob whose palette has 7 bytes.
+    let mut palette_meta = studio_meta();
+    palette_meta["width"] = json!(4);
+    palette_meta["height"] = json!(1);
+    let blob = include_bytes!("../../../tests/png/plte-7-bytes.png").to_vec();
+    assert!(matches!(
+        read_err(&file(1, &palette_meta, &[("l1ne00000", blob)])),
+        OctoError::Png(PngError::Codec(_))
     ));
 
     let mut bad_id = file(1, &meta, &[("l1ne00000", good)]);
@@ -797,4 +815,133 @@ fn writes_the_document_palette_and_keeps_swatch_names_that_still_match() {
     );
     let (again, _) = read(&octo::write_v1(&doc, &info).unwrap()).unwrap();
     assert_eq!(again.palette(), doc.palette());
+}
+
+#[test]
+fn layers_without_pixels_do_not_count_towards_the_pixel_limit() {
+    for (side, layers) in [(8192, 5), (1024, 257), (512, 1025)] {
+        let mut doc = Document::new(side, side).unwrap();
+        doc.set_color_mode(PixelFormat::Rgba);
+        for _ in 0..layers {
+            doc.add_layer("empty", Place::Top, PixelFormat::Rgba)
+                .unwrap();
+        }
+        let bytes = octo::write_v1(&doc, &V1Info::default()).unwrap();
+        assert_eq!(read(&bytes).unwrap().0, doc, "{layers} layers of {side}");
+    }
+}
+
+#[test]
+fn writing_checks_the_metadata_limit() {
+    let mut doc = Document::new(1, 1).unwrap();
+    doc.add_layer(&"a".repeat(17 << 20), Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    assert_eq!(
+        octo::write_v1(&doc, &V1Info::default()),
+        Err(OctoError::Limit(Limit::Metadata))
+    );
+}
+
+/// Metadata of a 1x1 canvas with one unknown field of this JSON text.
+fn with_unknown(text: &str) -> Vec<u8> {
+    let json = format!(r#"{{"width":1,"height":1,"layers":[],"x":{text}}}"#);
+    let meta = gzip(json.as_bytes());
+    let mut out = b"OCTO\x00\x01".to_vec();
+    out.extend_from_slice(&(meta.len() as u32).to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&meta);
+    out
+}
+
+#[test]
+fn rejects_metadata_with_too_many_values() {
+    // Around `x` there are the object, three commas and the empty list of layers.
+    let zeros = |count: usize| format!("[{}0]", "0,".repeat(count - 1));
+    let most = 1024 * 1024 - 6;
+    let (_, info) = read(&with_unknown(&zeros(most))).unwrap();
+    assert_ne!(info, V1Info::default());
+    let error = OctoError::Limit(Limit::MetadataValues);
+    assert_eq!(read_err(&with_unknown(&zeros(most + 1))), error);
+
+    // Small values that would take gigabytes.
+    let nested = format!("{}0{}", r#"{"":"#.repeat(100), "}".repeat(100));
+    for value in [r#"{"":0}"#, "[0]", "{}", &nested] {
+        let count = (15 << 20) / (value.len() + 1);
+        let text = format!("[{}0]", format!("{value},").repeat(count));
+        assert_eq!(read_err(&with_unknown(&text)), error, "{count} values");
+    }
+    // Commas and brackets in a string are one value.
+    let text = r#"[{,\""#.repeat(1 << 20);
+    read(&with_unknown(&format!("\"{text}\""))).unwrap();
+}
+
+#[test]
+fn writing_checks_the_number_of_values() {
+    let mut doc = Document::new(1, 1).unwrap();
+    doc.set_color_mode(PixelFormat::Rgba);
+    doc.add_layer("a", Place::Top, PixelFormat::Rgba).unwrap();
+    let mut info = V1Info::default();
+    info.color_history = vec![String::new(); 1024 * 1024];
+    assert_eq!(
+        octo::write_v1(&doc, &info),
+        Err(OctoError::Limit(Limit::MetadataValues))
+    );
+}
+
+#[test]
+fn a_file_with_65535_layers_reads_back() {
+    let mut doc = Document::new(1, 1).unwrap();
+    doc.set_color_mode(PixelFormat::Rgba);
+    for i in 0..65535 {
+        doc.add_layer(&format!("Layer {i}"), Place::Top, PixelFormat::Rgba)
+            .unwrap();
+    }
+    let bytes = octo::write_v1(&doc, &V1Info::default()).unwrap();
+    assert_eq!(read(&bytes).unwrap().0, doc);
+}
+
+#[test]
+fn a_scale_that_is_not_finite_reads_back_as_20() {
+    let (doc, mut info) = read(&studio_file()).unwrap();
+    for scale in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        info.scale = scale;
+        let bytes = octo::write_v1(&doc, &info).unwrap();
+        assert_eq!(written_meta(&bytes)["scale"], Value::Null);
+        assert_eq!(read(&bytes).unwrap().1.scale, 20.0);
+    }
+}
+
+/// A file with one layer and the unknown field `x`.
+fn with_layer_and_unknown(x: f64) -> Vec<u8> {
+    let mut meta = studio_meta();
+    meta["x"] = json!(x);
+    file(1, &meta, &[])
+}
+
+proptest! {
+    /// Floats come back with the same bits, in known and unknown fields.
+    #[test]
+    fn floats_survive_a_round_trip(
+        scale in proptest::num::f64::NORMAL | proptest::num::f64::SUBNORMAL | proptest::num::f64::ZERO,
+        time in 0.0..1e13f64,
+    ) {
+        let (doc, mut info) = read(&with_layer_and_unknown(scale)).unwrap();
+        info.scale = scale;
+        info.document_palette.created_at = time;
+        let bytes = octo::write_v1(&doc, &info).unwrap();
+        let (_, again) = read(&bytes).unwrap();
+        prop_assert_eq!(again.scale.to_bits(), scale.to_bits());
+        prop_assert_eq!(again.document_palette.created_at.to_bits(), time.to_bits());
+        prop_assert_eq!(&again, &info);
+        let text = String::from_utf8(written_json(&bytes)).unwrap();
+        prop_assert!(text.contains(&format!("\"x\":{}", json!(scale))), "{}", text);
+    }
+}
+
+#[test]
+fn a_scale_that_used_to_change_survives() {
+    let (doc, mut info) = read(&studio_file()).unwrap();
+    info.scale = 1.7908399015830119;
+    let (_, again) = read(&octo::write_v1(&doc, &info).unwrap()).unwrap();
+    assert_eq!(again.scale, 1.7908399015830119);
 }

@@ -2,6 +2,8 @@
 
 mod container;
 mod read;
+#[cfg(test)]
+mod tests;
 mod write;
 
 use std::collections::BTreeMap;
@@ -14,6 +16,9 @@ use crate::{LayerId, Rgba8};
 /// What a version 2 file keeps next to the [`Document`](crate::Document): the document name,
 /// pixel shape, grid, palette and color names, metadata, editor state and the unknown
 /// chunks that are safe to copy.
+///
+/// All names, keys and texts of a file, layer names included, together hold at most
+/// 64 MiB, and the metadata at most 1 Mi entries.
 ///
 /// [`read`](super::read) returns it with a version 2 document, and [`write`](fn@super::write)
 /// stores it. Build it from [`Info::default`] and set the fields you need:
@@ -52,7 +57,7 @@ pub struct Info {
     /// Ancillary chunks of a later version or of another program that this library does
     /// not know and that are safe to copy (lowercase first and fourth letter of the type,
     /// spec/octo.md, section 3.5): the type and the raw payload, in file order, at most
-    /// 256 MiB together when read. Writing puts them back unchanged before `OEND`, stored
+    /// 256 MiB together. Writing puts them back unchanged before `OEND`, stored
     /// without compression. Unknown chunks that are unsafe to copy are dropped on reading,
     /// because this library cannot tell whether an edit broke what they refer to.
     pub unknown_chunks: Vec<([u8; 4], Vec<u8>)>,
@@ -184,12 +189,43 @@ const MAX_CELS: usize = 1 << 24;
 const MAX_NAME: usize = 64 << 10;
 /// Longest `mETa` value in bytes, 1 MiB.
 const MAX_TEXT: usize = 1 << 20;
+/// Most bytes of all names, keys and texts of a file together, 64 MiB.
+const MAX_STRINGS: usize = 64 << 20;
+/// Most bytes of all kept unknown chunks of a file together, 256 MiB.
+const MAX_UNKNOWN: usize = 256 << 20;
 /// Most entries in all user data and metadata maps of a file, 1 Mi.
 const MAX_MAP_ENTRIES: usize = 1 << 20;
 /// Deepest nesting of lists and maps in user data and metadata.
 const MAX_NESTING: usize = 16;
 /// Most ramps of a palette.
 const MAX_RAMPS: usize = 256;
+/// The limits on a whole file. Reader and writer take the same ones, so a file that is
+/// written reads back; tests pass lower ones.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    chunks: usize,
+    image_pixels: u64,
+    total_pixels: u64,
+    layers: usize,
+    frames: usize,
+    cels: usize,
+    strings: usize,
+    map_entries: usize,
+    unknown: usize,
+}
+
+const LIMITS: Limits = Limits {
+    chunks: container::MAX_CHUNKS,
+    image_pixels: MAX_IMAGE_PIXELS,
+    total_pixels: MAX_TOTAL_PIXELS,
+    layers: MAX_LAYERS,
+    frames: MAX_FRAMES,
+    cels: MAX_CELS,
+    strings: MAX_STRINGS,
+    map_entries: MAX_MAP_ENTRIES,
+    unknown: MAX_UNKNOWN,
+};
+
 /// `HEAD.transparent index` without a transparent index.
 const NO_TRANSPARENT: u16 = 0xFFFF;
 /// `iNDX` value for no frame and no tile.

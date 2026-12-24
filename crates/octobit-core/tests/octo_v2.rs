@@ -1203,6 +1203,68 @@ fn writing_checks_names_and_drops_a_missing_active_layer() {
     );
 }
 
+/// A file whose layers have names of 64 KiB, each in its own compressed chunk, so the file
+/// is small and every single limit is kept.
+fn long_names(layers: u32) -> Vec<u8> {
+    let (header, mut chunks) =
+        split(&octo::write(&Document::new(4, 4).unwrap(), &Info::default()).unwrap());
+    let next_id = layers + 2;
+    chunks[0].edit(|head| head[26..30].copy_from_slice(&next_id.to_le_bytes()));
+    chunks.retain(|c| &c.tag != b"iNDX");
+    let end = chunks.pop().unwrap();
+    for id in 2..next_id {
+        let mut payload = layer_payload(id);
+        payload.truncate(payload.len() - 4);
+        payload.extend_from_slice(&(64u32 << 10).to_le_bytes());
+        payload.resize(payload.len() + (64 << 10), b'a');
+        let mut chunk = RawChunk::new(b"LAYR", &[]);
+        chunk.codec = 1;
+        chunk.set_payload(&payload);
+        chunks.push(chunk);
+    }
+    chunks.push(end);
+    join(&header, &chunks)
+}
+
+#[test]
+fn names_hold_at_most_64_mib_together() {
+    let (doc, _) = read(&long_names(1024)).unwrap();
+    assert_eq!(doc.roots().len(), 1024);
+
+    let bytes = long_names(1025);
+    assert!(bytes.len() < 200_000, "{}", bytes.len());
+    assert_eq!(read(&bytes).err(), Some(OctoError::Limit(Limit::Strings)));
+
+    // The writer has the same limit, whatever kind of string crosses it.
+    assert!(octo::write(&doc, &Info::default()).is_ok());
+    let mut info = Info::default();
+    info.name = "a".to_owned();
+    assert_eq!(
+        octo::write(&doc, &info),
+        Err(OctoError::Limit(Limit::Strings))
+    );
+}
+
+#[test]
+fn writing_checks_the_limits_of_the_info() {
+    let doc = Document::new(4, 4).unwrap();
+    let mut info = Info::default();
+    info.meta = (0..1_048_577u32)
+        .map(|i| (i.to_string(), String::new()))
+        .collect();
+    assert_eq!(
+        octo::write(&doc, &info),
+        Err(OctoError::Limit(Limit::MapEntries))
+    );
+
+    let mut info = Info::default();
+    info.unknown_chunks = vec![(*b"zZZz", vec![0; 100 << 20]); 3];
+    assert_eq!(
+        octo::write(&doc, &info),
+        Err(OctoError::Limit(Limit::UnknownChunks))
+    );
+}
+
 #[test]
 fn errors_have_messages() {
     let errors = [

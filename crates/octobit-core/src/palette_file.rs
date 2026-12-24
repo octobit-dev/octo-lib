@@ -2,7 +2,8 @@
 //!
 //! The functions read from and write to text. Callers do the file I/O. [`read`] detects the
 //! format from the first non-empty line: `GIMP Palette` means GPL, `JASC-PAL` means PAL,
-//! anything else is read as HEX.
+//! anything else is read as HEX. Lines end in `\n` or `\r\n`, or in `\r` in a
+//! file without any `\n`.
 //!
 //! ```
 //! use octobit_core::{Rgba8, palette_file};
@@ -98,10 +99,12 @@ fn syntax(format: &'static str, line: usize, expected: &'static str) -> PaletteF
     }
 }
 
-/// Numbered, trimmed lines of `text`, without a leading UTF-8 byte order mark.
+/// Numbered, trimmed lines of `text`, without a leading UTF-8 byte order mark. Lines end in
+/// `\n` or `\r\n`, or in `\r` in a text without any `\n`, as classic Mac programs wrote.
 fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    text.lines()
+    let end = if text.contains('\n') { '\n' } else { '\r' };
+    text.split_terminator(end)
         .enumerate()
         .map(|(index, line)| (index + 1, line.trim()))
 }
@@ -227,7 +230,7 @@ fn parse_gpl_color(text: &str, has_alpha: bool) -> Option<Rgba8> {
 /// Reads a JASC `.pal` file, as written by Paint Shop Pro.
 ///
 /// Line 1 is `JASC-PAL`, line 2 is `0100`, line 3 is the color count, and that many
-/// `R G B` lines follow. Lines may end in `\r\n` or `\n`. Blank lines are skipped.
+/// `R G B` lines follow. Blank lines are skipped.
 ///
 /// # Errors
 ///
@@ -601,6 +604,19 @@ mod tests {
             read_pal("JASC-PAL\n0100\n1\n0 0 0 0\n"),
             Err(syntax(PAL, 4, "a color line `R G B`"))
         );
+    }
+
+    #[test]
+    fn lone_carriage_returns_end_lines() {
+        assert_eq!(read_hex("ff0000\r00ff00\r"), read_hex("ff0000\n00ff00\n"));
+        assert_eq!(
+            read_hex("ff0000\r\rnope\r"),
+            Err(syntax(HEX, 3, "a color `RRGGBB` or `RRGGBBAA`"))
+        );
+        let palette = read(PICO8_PAL).unwrap();
+        assert_eq!(read(&PICO8_PAL.replace('\n', "")), Ok(palette.clone()));
+        let gpl = write_gpl(&palette, "PICO-8").replace('\n', "\r");
+        assert_eq!(read(&gpl), Ok(palette));
     }
 
     #[test]

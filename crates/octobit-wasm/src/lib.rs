@@ -23,6 +23,8 @@ mod exports;
 mod state;
 mod table;
 
+#[cfg(any(feature = "canvas", feature = "document"))]
+use octobit_core::png::PngError;
 use octobit_core::{BufferError, PaletteError};
 #[cfg(feature = "canvas")]
 use octobit_pixel::PixelError;
@@ -89,6 +91,17 @@ impl From<BufferError> for Code {
 impl From<PaletteError> for Code {
     fn from(_: PaletteError) -> Self {
         Self::InvalidPalette
+    }
+}
+
+/// The codes for reading a PNG. Encoding has its own for an image that is too large.
+#[cfg(any(feature = "canvas", feature = "document"))]
+impl From<PngError> for Code {
+    fn from(error: PngError) -> Self {
+        match error {
+            PngError::Buffer(error) => error.into(),
+            _ => Self::InvalidPng,
+        }
     }
 }
 
