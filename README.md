@@ -2,7 +2,7 @@
 
 A deterministic pixel art engine in Rust. One codebase for the browser (WebAssembly), Python, native apps and the `octo` command-line tool.
 
-Status: early development, milestone M0. The design document, roadmap and decision log are in [docs.md](docs.md), and changes in [CHANGELOG.md](CHANGELOG.md).
+Status: early development, milestone M2. The design document, roadmap and decision log are in [docs.md](docs.md), and changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Crates
 

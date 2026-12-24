@@ -4,6 +4,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
 ### Added
 
 - `octobit-cli`: the `octo` binary. `octo lint` checks PNG files, writes text, JSON, SARIF or GitHub workflow commands, and fixes with `--fix`.
@@ -125,7 +127,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 - `octobit-core`: `Rgba8`, `Palette` with 1 to 256 colors, and `IndexedBuffer` with snapshots, `diff` and `apply`.
 
-[Unreleased]: https://github.com/octobit-dev/octo-lib/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/octobit-dev/octo-lib/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/octobit-dev/octo-lib/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/octobit-dev/octo-lib/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/octobit-dev/octo-lib/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/octobit-dev/octo-lib/compare/octobit-core-v0.2.0...v0.3.0
