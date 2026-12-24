@@ -147,6 +147,15 @@ fn reference_frame(m: &Model, frame: usize) -> Vec<u8> {
 fn invariants(doc: &Document, ctx: &str) -> Vec<String> {
     let m = doc.model();
     let mut errors = Vec::new();
+    if m.frame_keys.len() != m.durations.len() {
+        errors.push(format!("{ctx}: frame keys and frames differ in number"));
+    }
+    let keys: BTreeSet<u64> = (0..m.durations.len())
+        .filter_map(|f| doc.frame_key(f))
+        .collect();
+    if keys.len() != m.durations.len() {
+        errors.push(format!("{ctx}: a frame key repeats"));
+    }
     let mut ids = BTreeSet::from([m.palette_id]);
     let mut add_id = |id: u32, what: &str, errors: &mut Vec<String>| {
         if !ids.insert(id) || u64::from(id) >= doc.next_id {

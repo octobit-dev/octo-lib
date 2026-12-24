@@ -21,6 +21,7 @@ impl Document {
             index,
             duration: DEFAULT_DURATION,
             cels: Vec::new(),
+            key: None,
         }))
     }
 

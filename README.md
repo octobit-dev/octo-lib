@@ -10,6 +10,7 @@ Status: early development, milestone M2. The design document, roadmap and decisi
 | --- | --- |
 | `octobit-core` | document, pixel buffers, palettes, color, history, files |
 | `octobit-tools` | drawing tools as state machines over a document: pencil, eraser, shapes, flood fill, selections |
+| `octobit-editor` | the facade a UI shell drives: pointer events, commands, undo for pixels and selections, rectangles to redraw |
 | `octobit-pixel` | image to pixel art: downscaling, palette generation and mapping, dithering, outline, upscaling for print |
 | `octobit-lint` | lint rules for pixel art: orphan pixels, off-palette colors |
 | `octobit-cli` | the `octo` command line tool: lint, convert and export |
@@ -31,6 +32,8 @@ It holds colors with sRGB, linear RGB, OKLab and OKLCH conversions, palettes, in
 `octobit-pixel` turns a photo or any image into pixel art in a given or generated palette: downscaling, palette mapping in OKLab, outlines, and Bayer or Floyd-Steinberg dithering. `octobit-lint` finds orphan pixels, doubles, off-palette, unused and near-duplicate colors and semi-transparent pixels, and can fix them. Both are on crates.io too: `cargo add octobit-pixel octobit-lint`.
 
 `octobit-tools` holds the drawing tools an editor drives with pointer events: pencil and eraser with a pixel-perfect mode, line, rectangle and ellipse with a preview in the document, flood fill, and rectangle, ellipse, lasso and magic wand selections. Each stroke is one undo step: `cargo add octobit-tools`.
+
+`octobit-editor` puts the document, the tools, the color, the active layer and frame and the selection behind one `Editor`. A shell forwards pointer events and commands such as undo or select all, and redraws the rectangles each call returns. Selection changes are undo steps too: `cargo add octobit-editor`.
 
 The `octo` command line tool lints PNG files with text, JSON, SARIF or GitHub Actions output, converts PNG, palette and `.octo` files, and exports upscaled images, sprite sheets and GIFs: `cargo install octobit-cli`. See [its README](crates/octobit-cli/README.md).
 

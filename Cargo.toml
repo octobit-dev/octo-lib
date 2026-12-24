@@ -13,6 +13,7 @@ repository = "https://github.com/octobit-dev/octo-lib"
 octobit-core = { path = "crates/octobit-core", version = "0.6.0", default-features = false }
 octobit-pixel = { path = "crates/octobit-pixel", version = "0.6.0" }
 octobit-lint = { path = "crates/octobit-lint", version = "0.6.0" }
+octobit-tools = { path = "crates/octobit-tools", version = "0.6.0" }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # The WebAssembly module of the npm package: small rather than fast to build.

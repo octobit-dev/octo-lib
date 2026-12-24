@@ -237,6 +237,32 @@ impl Document {
         self.history.can_redo()
     }
 
+    /// Returns how many undo steps the document has recorded since it was created or read.
+    /// Undo and redo do not count, and a step the history limit drops counts all the same.
+    ///
+    /// The count goes up by one for each new step, so a caller that keeps its own history
+    /// next to the document's, as the editor facade does for selections, can tell whether
+    /// an edit or a stroke made one. A step left open does not count until it ends.
+    ///
+    /// ```
+    /// use octobit_core::{Document, PixelFormat, Place};
+    ///
+    /// let mut doc = Document::new(8, 8)?;
+    /// let before = doc.recorded_steps();
+    /// let ink = doc.add_layer("ink", Place::Top, PixelFormat::Rgba)?;
+    /// assert_eq!(doc.recorded_steps(), before + 1);
+    ///
+    /// // Renaming to the same name changes nothing and records nothing.
+    /// doc.rename_layer(ink, "ink")?;
+    /// doc.undo()?;
+    /// assert_eq!(doc.recorded_steps(), before + 1);
+    /// # Ok::<(), octobit_core::DocumentError>(())
+    /// ```
+    #[must_use]
+    pub fn recorded_steps(&self) -> u64 {
+        self.history.recorded()
+    }
+
     /// Returns how many steps history keeps. The default is 50.
     pub fn history_limit(&self) -> usize {
         self.history.limit()

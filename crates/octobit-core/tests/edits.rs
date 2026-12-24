@@ -674,3 +674,106 @@ proptest! {
         prop_assert_eq!(&doc, &start);
     }
 }
+
+#[test]
+fn recorded_steps_count_new_steps_only() {
+    let mut doc = Document::new(8, 8).unwrap();
+    doc.set_history_limit(1);
+    let ink = doc.add_layer("ink", Place::Top, PixelFormat::Rgba).unwrap();
+    let dot = rect(1, 1, 1, 1);
+    assert_eq!(doc.recorded_steps(), 1);
+    // A step at the limit drops the oldest and still counts.
+    doc.write_rgba(ink, 0, dot, &[1, 2, 3, 255], None).unwrap();
+    assert_eq!(doc.recorded_steps(), 2);
+    // Undo, redo, a cancelled step and an empty step do not count.
+    doc.undo().unwrap();
+    doc.redo().unwrap();
+    doc.begin_step();
+    doc.write_rgba(ink, 0, dot, &[0, 0, 0, 0], None).unwrap();
+    assert_eq!(doc.recorded_steps(), 2);
+    doc.cancel_step().unwrap();
+    doc.begin_step();
+    doc.end_step();
+    assert_eq!(doc.recorded_steps(), 2);
+    // A clone counts on from the same number.
+    let mut copy = doc.clone();
+    copy.set_opacity(ink, 7).unwrap();
+    assert_eq!((doc.recorded_steps(), copy.recorded_steps()), (2, 3));
+}
+
+#[test]
+fn frame_keys_follow_frames() {
+    let mut doc = Document::new(8, 8).unwrap();
+    doc.add_frame(1).unwrap();
+    doc.add_frame(2).unwrap();
+    let keys = |doc: &Document| -> Vec<Option<u64>> {
+        (0..=doc.frame_count()).map(|f| doc.frame_key(f)).collect()
+    };
+    let [a, b, c] = [doc.frame_key(0), doc.frame_key(1), doc.frame_key(2)];
+    assert_eq!(keys(&doc), [a, b, c, None]);
+    assert!(a != b && b != c && a != c);
+
+    // A new duration makes frame 0 differ, so moving it changes something.
+    doc.set_frame_duration(0, 50).unwrap();
+    doc.move_frame(0, 2).unwrap();
+    assert_eq!(keys(&doc), [b, c, a, None]);
+    doc.remove_frame(1).unwrap();
+    assert_eq!(keys(&doc), [b, a, None]);
+
+    // Undo brings the frame back with its key; redo removes it again.
+    doc.undo().unwrap();
+    assert_eq!(keys(&doc), [b, c, a, None]);
+    doc.redo().unwrap();
+    assert_eq!(keys(&doc), [b, a, None]);
+
+    // An added frame keeps its new key through undo and redo.
+    doc.add_frame(0).unwrap();
+    let d = doc.frame_key(0);
+    assert!(d.is_some() && ![a, b, c].contains(&d));
+    doc.undo().unwrap();
+    assert_eq!(keys(&doc), [b, a, None]);
+    doc.redo().unwrap();
+    assert_eq!(keys(&doc), [d, b, a, None]);
+
+    // A failed step puts a removed frame back with its key.
+    let failed: Result<(), DocumentError> = doc.step(|doc| {
+        doc.remove_frame(1)?;
+        doc.remove_frame(0)?;
+        Err(DocumentError::LastFrame)
+    });
+    assert!(failed.is_err());
+    assert_eq!(keys(&doc), [d, b, a, None]);
+    // It records no step, so undo takes back the added frame.
+    doc.undo().unwrap();
+    assert_eq!(keys(&doc), [b, a, None]);
+
+    // Keys are not compared, and a clone keeps them.
+    let copy = doc.clone();
+    assert_eq!(keys(&copy), keys(&doc));
+    let mut fresh = Document::new(8, 8).unwrap();
+    fresh.add_frame(1).unwrap();
+    fresh.set_frame_duration(1, 50).unwrap();
+    assert_ne!(keys(&fresh), keys(&doc));
+    assert!(fresh == doc);
+}
+
+#[cfg(feature = "octo")]
+#[test]
+fn a_read_document_numbers_its_frame_keys() {
+    use octobit_core::octo::{self, Info, OctoFile, ReadOptions};
+
+    let mut doc = Document::new(4, 4).unwrap();
+    for at in [0, 0, 1] {
+        doc.add_frame(at).unwrap();
+    }
+    let bytes = octo::write(&doc, &Info::default()).unwrap();
+    // Version 2 is still a draft.
+    let mut options = ReadOptions::default();
+    options.allow_draft = true;
+    let Ok(OctoFile::V2(read, _)) = octo::read(&bytes, &options) else {
+        panic!("the file does not read");
+    };
+    let keys: Vec<_> = (0..4).map(|f| read.frame_key(f)).collect();
+    assert_eq!(keys, [Some(0), Some(1), Some(2), Some(3)]);
+    assert_eq!(read, doc);
+}
