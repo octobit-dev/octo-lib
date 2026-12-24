@@ -87,11 +87,13 @@ pub(crate) enum Edit {
         parent: Option<LayerId>,
         index: usize,
     },
-    /// Inserts a frame with no cels, then puts `cels` into it.
+    /// Inserts a frame with no cels, then puts `cels` into it. The frame gets `key`, the
+    /// key it had before it was removed, or a new key for `None`.
     InsertFrame {
         index: usize,
         duration: u32,
         cels: Vec<CelWithImage>,
+        key: Option<u64>,
     },
     /// Removes a frame and its cels.
     RemoveFrame { index: usize },
@@ -335,9 +337,11 @@ impl Edit {
                 index,
                 duration,
                 cels,
+                key,
             } => {
                 let index = index.min(m.durations.len());
                 m.durations.insert(index, duration);
+                m.frame_keys.insert(index, key);
                 for node in m.layers.values_mut() {
                     if let Content::Pixel(pixels) = &mut node.content {
                         pixels.cels.insert_frame(index);
@@ -360,6 +364,7 @@ impl Edit {
                     return Edit::Nothing;
                 }
                 let duration = m.durations.remove(index);
+                let key = m.frame_keys.remove(index);
                 let mut cels = Vec::new();
                 for (&id, node) in &mut m.layers {
                     let Content::Pixel(pixels) = &mut node.content else {
@@ -375,12 +380,14 @@ impl Edit {
                     index,
                     duration,
                     cels,
+                    key,
                 }
             }
             Edit::MoveFrame { from, to } => {
                 let frames = m.durations.len();
                 if from < frames && to < frames {
                     move_item(&mut m.durations, from, to);
+                    m.frame_keys.move_frame(from, to);
                     for node in m.layers.values_mut() {
                         if let Content::Pixel(pixels) = &mut node.content {
                             pixels.cels.move_frame(from, to);
@@ -499,6 +506,8 @@ pub(crate) struct History {
     limit: usize,
     /// How often an open step was closed, so a [`Mark`] can tell that its step is gone.
     closed: u64,
+    /// How many steps were recorded, trimmed ones included.
+    recorded: u64,
 }
 
 /// A position in the open step, to roll back to.
@@ -520,6 +529,7 @@ impl Default for History {
             begun: 0,
             limit: DEFAULT_LIMIT,
             closed: 0,
+            recorded: 0,
         }
     }
 }
@@ -601,7 +611,14 @@ impl History {
         let step = std::mem::take(&mut self.open);
         self.undo.push_back(step);
         self.redo.clear();
+        // 2^64 steps are never recorded, so the count does not repeat.
+        self.recorded = self.recorded.wrapping_add(1);
         self.trim();
+    }
+
+    /// Returns how many steps were recorded so far, trimmed ones included.
+    pub(crate) fn recorded(&self) -> u64 {
+        self.recorded
     }
 
     /// Stores the inverse of an applied edit in the open step, or as its own step.

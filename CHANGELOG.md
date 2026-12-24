@@ -4,6 +4,12 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Added
+
+- `octobit-editor`: `Editor`, driven by pointer events and commands, with undo for pixels and selections, edits queued during a stroke, and the rectangles to redraw.
+- `octobit-core`: `Document::recorded_steps` counts the undo steps a document has recorded.
+- `octobit-core`: `Document::frame_key` follows a frame while frames are added, removed and moved.
+
 ## [0.6.0] - 2026-12-24
 
 ### Added

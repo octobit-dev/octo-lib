@@ -40,6 +40,7 @@ pub enum Change {
     /// frame may look different.
     Layers,
     /// Frames were added, removed or moved, or a duration changed.
+    /// [`Document::frame_key`](super::Document::frame_key) finds a frame again.
     Frames,
     /// The canvas size changed, and with it the position of every cel.
     Canvas,

@@ -428,6 +428,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "octobit-editor"
+version = "0.6.0"
+dependencies = [
+ "criterion",
+ "octobit-core",
+ "octobit-golden",
+ "octobit-tools",
+ "proptest",
+]
+
+[[package]]
 name = "octobit-golden"
 version = "0.6.0"
 dependencies = [

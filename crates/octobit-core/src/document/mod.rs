@@ -84,6 +84,8 @@ use std::fmt;
 
 pub use change::Change;
 pub use error::DocumentError;
+#[cfg(feature = "octo")]
+pub(crate) use model::FrameKeys;
 pub use model::{Cel, Layer};
 pub(crate) use model::{CelData, Content, Model, Pixels, Props};
 pub use steps::StepToken;
@@ -373,6 +375,32 @@ impl Document {
     /// Returns the number of frames, at least 1.
     pub fn frame_count(&self) -> usize {
         self.model.durations.len()
+    }
+
+    /// Returns a key that stays with `frame` while frames are added, removed and moved,
+    /// or `None` if the frame does not exist. An editor keeps the key of its active frame
+    /// to find that frame again after an edit, undo or redo.
+    ///
+    /// Keys are unique within one document. A frame that undo, redo or a failed
+    /// [`step`](Self::step) adds back gets its old key again. Keys are not saved in files
+    /// and not compared: documents with the same frames are equal whatever their keys.
+    ///
+    /// ```
+    /// use octobit_core::Document;
+    ///
+    /// let mut doc = Document::new(8, 8)?;
+    /// doc.add_frame(1)?;
+    /// let second = doc.frame_key(1);
+    ///
+    /// // A frame added in front moves the second frame to index 2.
+    /// doc.add_frame(0)?;
+    /// assert_eq!(doc.frame_key(2), second);
+    /// assert_ne!(doc.frame_key(0), second);
+    /// # Ok::<(), octobit_core::DocumentError>(())
+    /// ```
+    #[must_use]
+    pub fn frame_key(&self, frame: usize) -> Option<u64> {
+        self.model.frame_keys.get(frame)
     }
 
     /// Returns how long `frame` shows in milliseconds, or `None` if it does not exist.

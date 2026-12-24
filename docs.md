@@ -217,7 +217,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 - **Changelog.** Every pull request that changes behavior adds a line to `CHANGELOG.md` under Unreleased. The release pull request turns Unreleased into the new version, and the release workflow publishes that section as the GitHub release.
 - **1.0** comes no earlier than M3, when Studio runs on the engine and the API has met a real UI.
 - **A release per milestone part.** Unreleased stays under about 20 lines. Fixes and features Tessera needs in between go out as patch releases.
-- **Planned versions:** 0.5.0 closes M1 with the document model and `.octo` version 2. 0.6.0 adds `octobit-tools`, the `octo` CLI, and documents in npm and Python. 0.7.0 adds the `octobit-editor` facade and undoable selections. 0.8.0 adds history in `.octo` with the hash chain and signatures. 0.9.x holds fixes from moving Studio onto the engine. 1.0.0 comes with M3 and freezes `.octo` 2.0.
+- **Planned versions:** 0.5.0 closes M1 with the document model and `.octo` version 2. 0.6.0 adds `octobit-tools`, the `octo` CLI, and documents in npm and Python. 0.7.0 adds the `octobit-editor` facade and undoable selections. 0.8.0 adds history in `.octo` with the hash chain and signatures. Selection undo steps live only in the editor's history for now; the 0.8.0 `.octo` history decides whether to store them. 0.9.x holds fixes from moving Studio onto the engine. 1.0.0 comes with M3 and freezes `.octo` 2.0.
 
 ## Non-goals
 
@@ -357,6 +357,13 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-23 | Every Python `OctoError` carries the npm error `code`, the older API included | scripts can tell errors apart without parsing messages, the same way in both languages |
 | 2026-12-23 | Python `Document.step()` ends the step when its block raises and keeps the edits made so far | matching npm's begin and end |
 | 2026-12-23 | Documents ship as a second module, `@octobit-dev/lib/document` (replaces the 2026-12-17 row) | the document entry is 205 KB gzipped against a 224 KB budget, and Tessera phones load only the canvas module |
+| 2026-12-24 | Editor history is a list of steps that each name a document step, a selection to swap back as row spans or one bit per pixel, whichever is smaller, or both; `Document::recorded_steps` tells the editor whether a call made a document step | pixels stay only in the document's history, one limit covers both kinds of step, a rectangle selection costs 12 bytes per row, and a dithered magic wand pick at most 1/8 byte per pixel |
+| 2026-12-24 | During a stroke, undo, redo, a new tool and selection commands fail with `StrokeInProgress`; a new color, layer or frame applies from the next stroke | undo would end the tool's step, and cancelling the stroke on its own would drop what the user is still drawing |
+| 2026-12-24 | Every editor call returns its `Events`; there is no queue to drain | each binding call can return what to redraw, and nothing piles up when a shell forgets to drain |
+| 2026-12-24 | `Editor::edit` takes a `Send + Sync` closure over the document and returns an id; during a stroke it waits and runs after the stroke as its own step, and failures come back in `Events::failed` with their ids | the editor stays free of any consumer's event format, a failed edit leaves nothing behind, a binding can tell which remote edit failed, and the editor stays `Send` and `Sync` |
+| 2026-12-24 | The active frame follows its frame through edits, undo and redo by `Document::frame_key`; if the frame is removed, the frame that takes its index becomes active, and undo of that step makes it active again, as for a removed active layer. A removed frame keeps its key through undo, redo and a failed step | `Change::Frames` does not say which frames moved, and silently drawing on another frame is worse than one new public function |
+| 2026-12-24 | The editor keeps one indexed and one RGBA color and draws with the one matching the active layer | switching between an indexed and an RGBA layer must not make every stroke fail with `ColorMismatch` |
+| 2026-12-24 | `set_tool` refuses a tool in the middle of a stroke; a stroke whose tool fails stays until pointer up or cancel | a copied active tool wedged the editor, and ending the stroke inside a failing call would drop the queued edits' events |
 
 ## Links
 

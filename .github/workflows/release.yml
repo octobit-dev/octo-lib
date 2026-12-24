@@ -17,7 +17,7 @@ env:
   # Crates in dependency order. A new crate's first version is published by hand before
   # the tag is pushed, because trusted publishing needs an existing crate; this workflow
   # skips versions that crates.io already has.
-  CRATES: octobit-core octobit-tools octobit-pixel octobit-lint octobit-cli
+  CRATES: octobit-core octobit-tools octobit-editor octobit-pixel octobit-lint octobit-cli
 
 jobs:
   cli-binaries:

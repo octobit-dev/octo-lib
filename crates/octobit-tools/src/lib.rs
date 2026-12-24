@@ -35,7 +35,8 @@
 //! # Selection
 //!
 //! Painting tools paint only inside the selection of the [`Context`], when there is one.
-//! Selection tools change it. The selection is not part of the document history.
+//! Selection tools change it. The selection is not part of the document history; the
+//! `octobit-editor` facade keeps selection changes in its own history.
 //!
 //! Moving, scaling and rotating the selected pixels are planned as further tools in this
 //! crate; they will lift the pixels into a floating image and write them back on pointer up.

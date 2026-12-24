@@ -308,12 +308,80 @@ impl<'a> Cel<'a> {
     }
 }
 
+/// Keys that stay with frames while frames are added, removed and moved, so a caller can
+/// follow a frame. A frame that comes back by undo, redo or a failed step gets its old key
+/// back, since the edit that adds it again keeps the key.
+///
+/// Keys are not content: any two key lists are equal, so two documents with the same
+/// frames compare equal whatever their keys.
+#[derive(Debug, Clone)]
+pub(crate) struct FrameKeys {
+    keys: Vec<u64>,
+    /// The next key to hand out. 2^64 frames are never added, so keys do not repeat.
+    next: u64,
+}
+
+impl FrameKeys {
+    /// Returns keys 0 to `count - 1`, for a new or loaded document.
+    pub(crate) fn new(count: usize) -> Self {
+        let next = u64::try_from(count).unwrap_or(u64::MAX);
+        Self {
+            keys: (0..next).collect(),
+            next,
+        }
+    }
+
+    pub(crate) fn get(&self, frame: usize) -> Option<u64> {
+        self.keys.get(frame).copied()
+    }
+
+    /// Gives a frame at `index` the key `key`, or a new key for `None`. `index` is clamped
+    /// to the end. A kept key is one that [`remove`](Self::remove) returned, so it is not in
+    /// the list.
+    pub(crate) fn insert(&mut self, index: usize, key: Option<u64>) {
+        let index = index.min(self.keys.len());
+        let key = key.unwrap_or_else(|| {
+            let key = self.next;
+            self.next = self.next.wrapping_add(1);
+            key
+        });
+        self.keys.insert(index, key);
+    }
+
+    /// Removes the key of the frame at `index` and returns it.
+    pub(crate) fn remove(&mut self, index: usize) -> Option<u64> {
+        (index < self.keys.len()).then(|| self.keys.remove(index))
+    }
+
+    pub(crate) fn move_frame(&mut self, from: usize, to: usize) {
+        if from < self.keys.len() && to < self.keys.len() {
+            let key = self.keys.remove(from);
+            self.keys.insert(to, key);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+}
+
+impl PartialEq for FrameKeys {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for FrameKeys {}
+
 /// The state of a document without its history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Model {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) durations: Vec<u32>,
+    /// One key per frame, see [`Document::frame_key`](super::Document::frame_key).
+    pub(crate) frame_keys: FrameKeys,
     pub(crate) roots: Vec<LayerId>,
     pub(crate) layers: BTreeMap<LayerId, Layer>,
     pub(crate) palette: Palette,
@@ -337,6 +405,7 @@ impl Model {
             width,
             height,
             durations: vec![DEFAULT_DURATION],
+            frame_keys: FrameKeys::new(1),
             roots: Vec::new(),
             layers: BTreeMap::new(),
             palette,

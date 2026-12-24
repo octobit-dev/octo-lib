@@ -10,8 +10,8 @@ use super::{
     NO_TRANSPARENT, TILE, VALUE_TEXT, View, is_safe_to_copy, is_tiled, tiles,
 };
 use crate::document::{
-    CelData, Content, Layer, MAX_DEPTH, MAX_DURATION, Model, Pixels, Props, check_canvas_size,
-    position,
+    CelData, Content, FrameKeys, Layer, MAX_DEPTH, MAX_DURATION, Model, Pixels, Props,
+    check_canvas_size, position,
 };
 use crate::octo::{Limit, OctoError, ReadOptions};
 use crate::{Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat};
@@ -595,6 +595,7 @@ impl State {
         );
         model.color_mode = self.color_mode;
         model.durations = durations;
+        model.frame_keys = FrameKeys::new(frames);
 
         for record in &self.layers {
             let content = match record.format {

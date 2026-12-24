@@ -1,0 +1,26 @@
+[package]
+name = "octobit-editor"
+version.workspace = true
+description = "Editor facade of octo-lib, a deterministic pixel art engine: one type a UI shell drives with pointer events and commands, with undo for pixels and selections"
+keywords = ["pixel-art", "editor", "undo", "image", "gamedev"]
+categories = ["graphics", "multimedia::images", "game-development"]
+readme.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+octobit-core.workspace = true
+octobit-tools.workspace = true
+
+[dev-dependencies]
+octobit-golden = { path = "../octobit-golden" }
+proptest.workspace = true
+
+# Benchmarks run on native targets only.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "editor"
+harness = false
