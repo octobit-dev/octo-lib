@@ -10,7 +10,8 @@ use octobit_core::octo::{
     self, Info, Limit, OctoError, OctoFile, ReadOptions, Swatch, V1Info, View,
 };
 use octobit_core::{
-    Document, DocumentError, LayerId, Palette, PixelFormat, Place, Rect, Rgba8, RgbaBuffer,
+    BlendMode, Document, DocumentError, LayerId, Palette, PixelFormat, Place, Rect, Rgba8,
+    RgbaBuffer,
 };
 use proptest::prelude::*;
 
@@ -624,6 +625,48 @@ fn opens_newer_minor_versions_with_trailing_fields() {
 }
 
 #[test]
+fn round_trips_every_blend_mode() {
+    let mut doc = Document::new(4, 4).unwrap();
+    let back = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(
+        back,
+        0,
+        rect(0, 0, 4, 4),
+        &[90, 160, 30, 200].repeat(16),
+        None,
+    )
+    .unwrap();
+    let mut layers = Vec::new();
+    for (i, &mode) in BlendMode::ALL.iter().enumerate() {
+        let id = if i % 2 == 0 {
+            doc.add_layer("layer", Place::Top, PixelFormat::Rgba)
+                .unwrap()
+        } else {
+            doc.add_group("group", Place::Top).unwrap()
+        };
+        if i % 2 == 0 {
+            let color = [i as u8 * 20, 255 - i as u8 * 20, 128, 180];
+            doc.write_rgba(id, 0, rect(i as u32 % 4, 0, 1, 4), &color.repeat(4), None)
+                .unwrap();
+        }
+        doc.set_blend_mode(id, mode).unwrap();
+        layers.push((id, mode));
+    }
+    let bytes = octo::write(&doc, &Info::default()).unwrap();
+    let (read_doc, _) = read(&bytes).unwrap();
+    assert_eq!(read_doc, doc);
+    for (id, mode) in layers {
+        assert_eq!(read_doc.layer(id).unwrap().blend_mode(), mode);
+    }
+    assert_eq!(frames(&read_doc), frames(&doc));
+    assert_eq!(octo::write(&read_doc, &Info::default()).unwrap(), bytes);
+    // The header stays at version 2.0: every mode here is a 2.0 mode.
+    assert_eq!(&bytes[9..12], &[2, 0, 0]);
+}
+
+#[test]
 fn rejects_unknown_values_in_critical_fields() {
     let bytes = written();
     // LAYR: blend mode at offset 13, kind at 8.
@@ -633,14 +676,17 @@ fn rejects_unknown_values_in_critical_fields() {
         })
         .err()
     };
-    assert_eq!(
-        layer(13, 1),
-        Some(OctoError::UnsupportedValue {
-            chunk: *b"LAYR",
-            field: "blend mode",
-            value: 1
-        })
-    );
+    // Reserved modes of spec/octo.md 5.3 and values no version defines.
+    for value in [6, 7, 9, 12, 13, 14, 15, 18, 64, 255] {
+        assert_eq!(
+            layer(13, value),
+            Some(OctoError::UnsupportedValue {
+                chunk: *b"LAYR",
+                field: "blend mode",
+                value: u32::from(value)
+            })
+        );
+    }
     assert_eq!(layer(8, 2), Some(OctoError::Unsupported("tilemap layers")));
     assert_eq!(
         layer(8, 3),

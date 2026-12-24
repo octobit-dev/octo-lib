@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 
 use super::{DEFAULT_DURATION, LayerId, LayerKind};
 use crate::image::Area;
-use crate::{Image, ImageId, Palette, PixelFormat};
+use crate::{BlendMode, Image, ImageId, Palette, PixelFormat};
 
 /// Properties of a layer that history swaps as a whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub(crate) struct Props {
     pub(crate) locked: bool,
     pub(crate) collapsed: bool,
     pub(crate) opacity: u8,
+    pub(crate) blend: BlendMode,
 }
 
 impl Props {
@@ -25,6 +26,7 @@ impl Props {
             locked: false,
             collapsed: false,
             opacity: 255,
+            blend: BlendMode::Normal,
         }
     }
 }
@@ -223,6 +225,12 @@ impl Layer {
     /// Returns the opacity, from 0 (transparent) to 255 (opaque).
     pub fn opacity(&self) -> u8 {
         self.props.opacity
+    }
+
+    /// Returns how the layer mixes with what is below it, as
+    /// [`Document::set_blend_mode`](crate::Document::set_blend_mode) describes.
+    pub fn blend_mode(&self) -> BlendMode {
+        self.props.blend
     }
 
     /// Returns whether the layer holds pixels or is a group.

@@ -201,6 +201,7 @@ impl Coded for FileError {
             | Self::TooManyFrames { .. }
             | Self::IndexedLayer(_)
             | Self::CelOpacity(_)
+            | Self::BlendMode(_)
             | Self::OffCanvas(_) => Code::InvalidArgument,
             _ => Code::InvalidOcto,
         }

@@ -47,15 +47,16 @@
 //! ## What this version reads
 //!
 //! This version of the library reads what a [`Document`] holds: one palette with color
-//! names, frames with durations, pixel layers and groups with normal blending, indexed and
-//! RGBA cels with their own position and opacity, linked cels, the transparent index, the
-//! `mETa` metadata and the `vIEW` editor state, which land in [`Info`].
+//! names, frames with durations, pixel layers and groups with their blend modes, indexed
+//! and RGBA cels with their own position and opacity, linked cels, the transparent index,
+//! the `mETa` metadata and the `vIEW` editor state, which land in [`Info`].
 //!
 //! It refuses, with [`OctoError::Unsupported`] or [`OctoError::UnsupportedValue`], the
 //! features of the format that would change the picture and that a document cannot hold
-//! yet: tilesets and tilemap layers, adjustment and reference layers, layer masks, blend
-//! modes other than normal, alternate palettes, cel z-indices and images shared by cels of
-//! different layers. An unknown critical chunk is [`OctoError::UnknownCriticalChunk`].
+//! yet: tilesets and tilemap layers, adjustment and reference layers, layer masks, the
+//! blend modes that section 5.3 reserves, alternate palettes, cel z-indices and images
+//! shared by cels of different layers. An unknown critical chunk is
+//! [`OctoError::UnknownCriticalChunk`].
 //!
 //! It drops what does not change the picture and has no place in a document yet: palette
 //! ramps, the locked flag of palette colors, layer flags 3 to 5, `mETa` values that are not
@@ -108,8 +109,8 @@
 //! its name where its color is the same.
 //!
 //! [`write_v1`] refuses what version 1 cannot hold: more than one frame, indexed
-//! layers, cel opacity below 255 and pixels outside the canvas. Linked cels need two frames,
-//! so they are refused with them.
+//! layers, cel opacity below 255, blend modes other than normal and pixels outside the
+//! canvas. Linked cels need two frames, so they are refused with them.
 //!
 //! ## Layer ids
 //!

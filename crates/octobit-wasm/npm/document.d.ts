@@ -23,6 +23,20 @@ export type ColorMode = 'indexed' | 'rgba';
 /** What a layer holds: palette indices, RGBA pixels, or only child layers. */
 export type LayerKind = 'indexed' | 'rgba' | 'group';
 
+/** How a layer mixes with what is below it, as spec/octo.md section 5.3 defines. */
+export type BlendMode =
+  | 'normal'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'darken'
+  | 'lighten'
+  | 'hard-light'
+  | 'difference'
+  | 'exclusion'
+  | 'addition'
+  | 'subtract';
+
 /**
  * Where a layer goes: directly above or below a layer in the same parent, or on top of the
  * children of any layer. Give at most one key, or `RangeError` is thrown; `{}` or nothing puts
@@ -55,6 +69,8 @@ export interface Layer {
   readonly locked: boolean;
   /** 0 to 255. */
   readonly opacity: number;
+  /** How the layer mixes with what is below it. */
+  readonly blendMode: BlendMode;
   /** The id of its parent layer, or `null` at the root. */
   readonly parent: number | null;
   /** Child ids bottom to top, empty if it has none. */
@@ -74,9 +90,9 @@ export interface Cel {
 /**
  * What a call changed, once per kind, layer and frame. `pixels`: redraw `rect` of the frame.
  * `cel`: the cel appeared, disappeared, moved or changed size or opacity, so read `cel()`
- * again. `layer`: a name, visibility, lock or opacity changed. `layers`, `canvas` and
- * `palette`: redraw everything. `frames`: frames were added, removed or moved, or a duration
- * changed. `color-mode`: no pixel looks different.
+ * again. `layer`: a name, visibility, lock, opacity or blend mode changed. `layers`,
+ * `canvas` and `palette`: redraw everything. `frames`: frames were added, removed or moved, or
+ * a duration changed. `color-mode`: no pixel looks different.
  */
 export type Change =
   | { kind: 'pixels'; layer: number; frame: number; rect: Rect }
@@ -217,6 +233,15 @@ export class Document {
 
   /** @param opacity 0 to 255. */
   setOpacity(id: number, opacity: number): Change[];
+
+  /**
+   * Sets how the layer mixes with what is below it, as spec/octo.md section 5.3 defines. A
+   * layer clipped to a pixel layer mixes with that layer's pixels and never reaches outside
+   * them. A normal group draws its children onto the layers below it at every opacity; a
+   * group with another mode composites its children on their own first. An unknown mode
+   * throws `RangeError`.
+   */
+  setBlendMode(id: number, mode: BlendMode): Change[];
 
   /** Inserts a frame of 100 ms without cels at `index`, 0 to `frameCount`, the end by default. */
   addFrame(index?: number): Change[];

@@ -17,7 +17,7 @@ mod octo_support;
 
 use octo_support::{RawChunk, find, join, split};
 use octobit_core::octo::{self, Info, Limit, OctoError, OctoFile, ReadOptions, V1Info, View};
-use octobit_core::{Document, Palette, PixelFormat, Place, Rect, Rgba8};
+use octobit_core::{BlendMode, Document, Palette, PixelFormat, Place, Rect, Rgba8};
 
 fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
     Rect {
@@ -242,6 +242,103 @@ fn opaque() {
     )
     .unwrap();
     check("opaque", &doc, &Info::default());
+}
+
+/// Every blend mode of 2.0 over a gradient whose lower rows are partly transparent: one
+/// column of 3 pixels per mode, in mode order, with alpha 255 in the top half and 160 in the
+/// bottom half. Below them, an indexed layer at opacity 200 in difference mode, and a group
+/// in multiply mode at full opacity, which is composited on its own first, holding a layer
+/// in screen mode. On top, a normal group at opacity 128 holds a layer with a layer clipped
+/// to it in multiply mode that reaches past it.
+#[test]
+fn blend() {
+    let mut doc = Document::with_palette(33, 12, palette(), Some(0)).unwrap();
+    doc.set_color_mode(PixelFormat::Rgba);
+    let back = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    let gradient: Vec<u8> = (0..33 * 12u32)
+        .flat_map(|i| {
+            let (x, y) = ((i % 33) as u8, (i / 33) as u8);
+            [x * 7 + 10, 230 - y * 18, 120, 255 - y * 20]
+        })
+        .collect();
+    doc.write_rgba(back, 0, rect(0, 0, 33, 12), &gradient, None)
+        .unwrap();
+    for (i, &mode) in BlendMode::ALL.iter().enumerate() {
+        let layer = doc
+            .add_layer(&format!("{mode:?}"), Place::Top, PixelFormat::Rgba)
+            .unwrap();
+        let column: Vec<u8> = (0..3 * 8u32)
+            .flat_map(|j| {
+                let (x, y) = ((j % 3) as u8, (j / 3) as u8);
+                let alpha = if y < 4 { 255 } else { 160 };
+                [250 - y * 30, x * 100 + 20, y * 30, alpha]
+            })
+            .collect();
+        doc.write_rgba(layer, 0, rect(i as u32 * 3, 0, 3, 8), &column, None)
+            .unwrap();
+        doc.set_blend_mode(layer, mode).unwrap();
+    }
+    let dots = doc
+        .add_layer("dots", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    let pattern: Vec<u8> = (0..16 * 4).map(|i| (i % 7) as u8).collect();
+    doc.write_indexed(dots, 0, rect(0, 8, 16, 4), &pattern, None)
+        .unwrap();
+    doc.set_opacity(dots, 200).unwrap();
+    doc.set_blend_mode(dots, BlendMode::Difference).unwrap();
+    let group = doc.add_group("group", Place::Top).unwrap();
+    doc.set_blend_mode(group, BlendMode::Multiply).unwrap();
+    let base = doc
+        .add_layer("base", Place::Inside(group), PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(
+        base,
+        0,
+        rect(16, 8, 17, 4),
+        &[200, 120, 40, 255].repeat(68),
+        None,
+    )
+    .unwrap();
+    let light = doc
+        .add_layer("light", Place::Inside(group), PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(
+        light,
+        0,
+        rect(24, 8, 9, 4),
+        &[40, 90, 200, 140].repeat(36),
+        None,
+    )
+    .unwrap();
+    doc.set_blend_mode(light, BlendMode::Screen).unwrap();
+    let fade = doc.add_group("fade", Place::Top).unwrap();
+    doc.set_opacity(fade, 128).unwrap();
+    let patch = doc
+        .add_layer("patch", Place::Inside(fade), PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(
+        patch,
+        0,
+        rect(2, 2, 10, 5),
+        &[240, 220, 90, 255].repeat(50),
+        None,
+    )
+    .unwrap();
+    let shadow = doc
+        .add_layer("shadow", Place::Inside(patch), PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(
+        shadow,
+        0,
+        rect(6, 0, 10, 9),
+        &[70, 50, 160, 255].repeat(90),
+        None,
+    )
+    .unwrap();
+    doc.set_blend_mode(shadow, BlendMode::Multiply).unwrap();
+    check("blend", &doc, &Info::default());
 }
 
 /// An RGBA image of 300x300, a 2x2 grid of tiles whose right and bottom tiles are clipped to

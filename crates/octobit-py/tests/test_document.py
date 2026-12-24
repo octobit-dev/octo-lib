@@ -21,6 +21,7 @@ CORPUS = [
     "minor-version",
     "ramps",
     "meta-values",
+    "blend",
 ]
 
 
@@ -119,7 +120,7 @@ def test_opaque_structure():
     assert len(doc.palette) == 2
 
 
-@pytest.mark.parametrize("name", ["layers", "animation", "tiles", "opaque", "tiles-2d"])
+@pytest.mark.parametrize("name", ["layers", "animation", "tiles", "opaque", "tiles-2d", "blend"])
 def test_canonical_rewrite(name):
     doc, info = read(name)
     assert write_octo(doc, info) == (OCTO / f"{name}.octo").read_bytes()
@@ -351,6 +352,54 @@ def test_arrays():
     raises("invalid-argument", doc.write_indexed, ink, 0, 0, 0, [[1], [1, 1]])
 
 
+def test_blend_modes():
+    doc, _ = read("blend")
+    modes = [(layer.name, layer.blend_mode) for layer in doc.layers()]
+    assert modes[1:12] == [
+        ("Normal", "normal"),
+        ("Multiply", "multiply"),
+        ("Screen", "screen"),
+        ("Overlay", "overlay"),
+        ("Darken", "darken"),
+        ("Lighten", "lighten"),
+        ("HardLight", "hard-light"),
+        ("Difference", "difference"),
+        ("Exclusion", "exclusion"),
+        ("Addition", "addition"),
+        ("Subtract", "subtract"),
+    ]
+    assert modes[-6:] == [
+        ("group", "multiply"),
+        ("base", "normal"),
+        ("light", "screen"),
+        ("fade", "normal"),
+        ("patch", "normal"),
+        ("shadow", "multiply"),
+    ]
+    # blend.octo has a layer in every mode of the engine, and every mode has a name that
+    # set_blend_mode takes back.
+    names = sorted({mode for _, mode in modes})
+    assert len(names) == 11
+    back = doc.layers()[0].id
+    for name in names:
+        doc.set_blend_mode(back, name)
+        assert doc.layer(back).blend_mode == name
+
+    doc = Document(1, 1, "rgba")
+    back = doc.add_layer("back")
+    doc.write_rgba(back, 0, 0, 0, np.array([[[200, 100, 0, 255]]], dtype=np.uint8))
+    top = doc.add_layer("top")
+    doc.write_rgba(top, 0, 0, 0, np.array([[[128, 128, 128, 255]]], dtype=np.uint8))
+    assert flat(doc.set_blend_mode(top, "multiply")) == [("layer", top) + (None,) * 5]
+    assert doc.set_blend_mode(top, "multiply") == []
+    assert doc.layer(top).blend_mode == "multiply"
+    assert doc.composite().ravel().tolist() == [100, 50, 0, 255]
+    doc.undo()
+    assert doc.layer(top).blend_mode == "normal"
+    for bad in ["color-dodge", "Multiply", "hard_light", ""]:
+        raises("invalid-argument", doc.set_blend_mode, top, bad)
+
+
 def test_argument_errors():
     doc = Document(4, 4)
     ink = doc.add_layer("ink")
@@ -548,7 +597,7 @@ def test_values():
     layer = doc.layer(ink)
     assert repr(layer) == (
         "Layer(id=2, name=\"ink 'one'\", kind='indexed', visible=True, locked=False, "
-        "opacity=11, parent=None, children=())"
+        "opacity=11, blend_mode='normal', parent=None, children=())"
     )
     doc.write_indexed(ink, 0, 1, 1, [[0, 0]])
     assert doc.cel(ink, 0) is None

@@ -100,7 +100,8 @@ pub extern "C" fn octo_document_durations(document: i32) -> i32 {
 
 /// Puts every layer into the word output and the names into the output, and returns the
 /// number of words: per layer id, parent or 0, kind (0 indexed, 1 RGBA, 2 group), flags (bit 0
-/// visible, bit 1 locked), opacity, child count and name length, then the child ids.
+/// visible, bit 1 locked), opacity, blend mode, child count and name length, then the child
+/// ids.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_document_layers(document: i32) -> i32 {
     code(with(|state| state.document_layers(document)))
@@ -194,6 +195,14 @@ pub extern "C" fn octo_document_set_locked(document: i32, layer: u32, locked: u3
 pub extern "C" fn octo_document_set_opacity(document: i32, layer: u32, opacity: u32) -> i32 {
     code(with(|state| {
         state.document_set_opacity(document, layer, opacity)
+    }))
+}
+
+/// Sets the blend mode of a layer, its number in `.octo` (spec/octo.md, 5.3).
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_document_set_blend_mode(document: i32, layer: u32, mode: u32) -> i32 {
+    code(with(|state| {
+        state.document_set_blend_mode(document, layer, mode)
     }))
 }
 

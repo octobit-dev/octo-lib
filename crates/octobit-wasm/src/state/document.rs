@@ -6,7 +6,7 @@
 
 use octobit_core::octo::{self, Info, OctoError, OctoFile, ReadOptions};
 use octobit_core::{
-    Change, Document, DocumentError, Layer, LayerId, Palette, PixelFormat, Place, Rect,
+    BlendMode, Change, Document, DocumentError, Layer, LayerId, Palette, PixelFormat, Place, Rect,
 };
 
 use super::{State, address, output_len, put_palette, put_words};
@@ -23,7 +23,7 @@ pub(crate) struct OctoInfo {
 const NO_TRANSPARENT_INDEX: u32 = 256;
 
 /// Words per layer in [`State::document_layers`] before the child ids.
-const LAYER_WORDS: usize = 7;
+const LAYER_WORDS: usize = 8;
 
 /// Words per change in [`put_changes`].
 const CHANGE_WORDS: usize = 7;
@@ -95,10 +95,11 @@ impl State {
     }
 
     /// Puts every layer into the word output, depth first: each list bottom to top, a layer
-    /// before its children. Each layer is seven words, id, parent or 0, kind (0 indexed,
-    /// 1 RGBA, 2 group), flags (bit 0 visible, bit 1 locked), opacity, child count and the
-    /// length of its name in bytes, followed by the child ids. The UTF-8 names go one after
-    /// another into the output. Returns the number of words.
+    /// before its children. Each layer is eight words, id, parent or 0, kind (0 indexed,
+    /// 1 RGBA, 2 group), flags (bit 0 visible, bit 1 locked), opacity, blend mode (its
+    /// `.octo` number), child count and the length of its name in bytes, followed by the
+    /// child ids. The UTF-8 names go one after another into the output. Returns the number
+    /// of words.
     pub(crate) fn document_layers(&mut self, document: i32) -> Result<i32, Code> {
         let doc = self.documents.get(document)?;
         let mut order = Vec::new();
@@ -247,6 +248,20 @@ impl State {
     ) -> Result<i32, Code> {
         let opacity = u8::try_from(opacity).map_err(|_| Code::InvalidArgument)?;
         self.edit(document, |doc| doc.set_opacity(LayerId::new(id), opacity))
+    }
+
+    /// Sets the blend mode of a layer from its `.octo` number.
+    pub(crate) fn document_set_blend_mode(
+        &mut self,
+        document: i32,
+        id: u32,
+        mode: u32,
+    ) -> Result<i32, Code> {
+        let mode = u8::try_from(mode)
+            .ok()
+            .and_then(BlendMode::from_octo)
+            .ok_or(Code::InvalidArgument)?;
+        self.edit(document, |doc| doc.set_blend_mode(LayerId::new(id), mode))
     }
 
     pub(crate) fn document_add_frame(&mut self, document: i32, index: u32) -> Result<i32, Code> {
@@ -489,6 +504,7 @@ fn put_layers(words: &mut Vec<u32>, bytes: &mut Vec<u8>, layers: &[&Layer]) -> R
             kind,
             flags,
             u32::from(layer.opacity()),
+            u32::from(layer.blend_mode().octo()),
             u32::try_from(children.len()).map_err(|_| Code::OutOfMemory)?,
             u32::try_from(name.len()).map_err(|_| Code::OutOfMemory)?,
         ]);
@@ -618,6 +634,7 @@ fn octo_code(error: &OctoError) -> Code {
         | OctoError::TooManyFrames { .. }
         | OctoError::IndexedLayer(_)
         | OctoError::CelOpacity(_)
+        | OctoError::BlendMode(_)
         | OctoError::OffCanvas(_) => Code::InvalidArgument,
         _ => Code::InvalidOcto,
     }
@@ -790,6 +807,7 @@ mod tests {
             OctoError::TooManyFrames { frames: 2 },
             OctoError::IndexedLayer(LayerId::new(2)),
             OctoError::CelOpacity(LayerId::new(2)),
+            OctoError::BlendMode(LayerId::new(2)),
             OctoError::OffCanvas(LayerId::new(2)),
         ];
         let cases = invalid
@@ -818,21 +836,22 @@ mod tests {
         let glow = add_layer(&mut state, doc, "glöw", 1, [3, group]);
         state.document_set_locked(doc, glow, 1).unwrap();
         state.document_set_visible(doc, ink, 0).unwrap();
+        state.document_set_blend_mode(doc, group, 1).unwrap();
 
-        assert_eq!(state.document_layers(doc), Ok(7 + 8 + 7));
+        assert_eq!(state.document_layers(doc), Ok(8 + 9 + 8));
         assert_eq!(
             state.word_output,
             [
-                [ink, 0, 0, 0, 255, 0, 3].as_slice(),
-                &[group, 0, 2, 1, 255, 1, 2, glow],
-                &[glow, group, 1, 3, 255, 0, 5],
+                [ink, 0, 0, 0, 255, 0, 0, 3].as_slice(),
+                &[group, 0, 2, 1, 255, 1, 1, 2, glow],
+                &[glow, group, 1, 3, 255, 0, 0, 5],
             ]
             .concat()
         );
         assert_eq!(message(&state), "inkfxglöw");
 
-        assert_eq!(state.document_layer(doc, glow), Ok(7));
-        assert_eq!(state.word_output, [glow, group, 1, 3, 255, 0, 5]);
+        assert_eq!(state.document_layer(doc, glow), Ok(8));
+        assert_eq!(state.word_output, [glow, group, 1, 3, 255, 0, 0, 5]);
         assert_eq!(state.document_layer(doc, 99), Err(Code::UnknownLayer));
         assert_eq!(message(&state), "no layer has id 99");
     }
@@ -858,11 +877,35 @@ mod tests {
             state.document_set_opacity(doc, ink, 256),
             Err(Code::InvalidArgument)
         );
+        assert_eq!(state.document_set_blend_mode(doc, ink, 8), Ok(7));
+        assert_eq!(state.word_output, [2, ink, 0, 0, 0, 0, 0]);
+        assert_eq!(state.document_set_blend_mode(doc, ink, 8), Ok(0));
+        // Reserved, unknown and too large values.
+        for mode in [6, 64, 200, 256 + 8] {
+            assert_eq!(
+                state.document_set_blend_mode(doc, ink, mode),
+                Err(Code::InvalidArgument)
+            );
+        }
+        assert_eq!(state.document_layer(doc, ink), Ok(8));
+        assert_eq!(state.word_output, [ink, 0, 0, 1, 128, 8, 0, 3]);
         assert_eq!(state.document_add_frame(doc, 1), Ok(7));
         assert_eq!(state.word_output, [4, 0, 0, 0, 0, 0, 0]);
         assert_eq!(state.document_undo(doc), Ok(7));
         assert_eq!(state.document_remove_layer(doc, ink), Ok(7));
         assert_eq!(state.word_output, [3, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn every_blend_mode_goes_through_by_its_number() {
+        let (mut state, doc) = state_with_document();
+        let ink = add_layer(&mut state, doc, "ink", 0, [0, 0]);
+        for &mode in BlendMode::ALL {
+            let number = u32::from(mode.octo());
+            state.document_set_blend_mode(doc, ink, number).unwrap();
+            assert_eq!(state.document_layer(doc, ink), Ok(8));
+            assert_eq!(state.word_output[5], number);
+        }
     }
 
     #[test]

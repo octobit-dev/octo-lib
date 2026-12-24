@@ -68,7 +68,8 @@ pub enum DocumentError {
     /// x + width or y + height of its image is above 2^31.
     PositionOutOfRange,
     /// Merging this layer into an indexed layer would need blended colors, which indices
-    /// cannot hold: the layer is RGBA, or its layer or cel opacity is below 255.
+    /// cannot hold: the layer is RGBA, its layer or cel opacity is below 255, or its blend
+    /// mode is not normal.
     IndexedBlend(LayerId),
     /// The canvas would have a side of 0 or above 65535 pixels, or more than 64 Mi pixels.
     CanvasSize {

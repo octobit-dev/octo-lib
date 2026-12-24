@@ -5,9 +5,8 @@ use std::collections::BTreeSet;
 
 use super::model::Cels;
 use super::*;
-use crate::composite::mul255;
 use crate::history::{Buffer, Edit};
-use crate::{Image, Mask, PixelFormat, Span};
+use crate::{BlendMode, Image, Mask, PixelFormat, Span};
 
 /// A xorshift generator, so every run sees the same sequences.
 struct Rng(u64);
@@ -56,21 +55,83 @@ fn frames(doc: &Document) -> Vec<Vec<u8>> {
         .collect()
 }
 
-// A compositor written from spec/octo.md 5.2 and 5.4, one pixel at a time.
+// A compositor written from spec/octo.md 5.1 to 5.4, one pixel at a time, with its own
+// arithmetic in signed integers.
 
-fn over(d: &mut [u8; 4], s: [u8; 4], opacity: u8) {
-    let sa = u32::from(mul255(s[3], opacity));
-    if sa == 0 {
-        return;
+/// `mul255` of 5.1.
+fn spec_mul(a: i64, b: i64) -> i64 {
+    (a * b + 127) / 255
+}
+
+/// `div_round` of 5.1.
+fn spec_div(n: i64, d: i64) -> i64 {
+    (2 * n + d) / (2 * d)
+}
+
+/// `B(d, s)` from the table of 5.3.
+fn blend_function(mode: BlendMode, d: i64, s: i64) -> i64 {
+    let hard_light = |d: i64, s: i64| {
+        if s <= 127 {
+            spec_mul(d, 2 * s)
+        } else {
+            let t = 2 * s - 255;
+            d + t - spec_mul(d, t)
+        }
+    };
+    match mode {
+        BlendMode::Multiply => spec_mul(d, s),
+        BlendMode::Screen => d + s - spec_mul(d, s),
+        BlendMode::Overlay => hard_light(s, d),
+        BlendMode::Darken => d.min(s),
+        BlendMode::Lighten => d.max(s),
+        BlendMode::HardLight => hard_light(d, s),
+        BlendMode::Difference => (d - s).abs(),
+        BlendMode::Exclusion => (255 * (d + s) - 2 * d * s + 127) / 255,
+        BlendMode::Addition => (d + s).min(255),
+        BlendMode::Subtract => (d - s).max(0),
+        _ => s,
     }
-    let ws = sa * 255;
-    let wd = u32::from(d[3]) * (255 - sa);
-    let a = ws + wd;
+}
+
+/// Draws `s` over `d` with an opacity and a mode (5.3 then 5.2). `clip` multiplies the
+/// source alpha first (5.4, step 4); 255 outside clipped lists.
+fn over(d: &mut [u8; 4], s: [u8; 4], (opacity, mode): (u8, BlendMode), clip: u8) {
+    let [d64, s64] = [*d, s].map(|p| p.map(i64::from));
+    let sa = spec_mul(s64[3], i64::from(clip));
+    let a = spec_mul(sa, i64::from(opacity));
+    let mut m = s64;
     for c in 0..3 {
-        let n = u32::from(s[c]) * ws + u32::from(d[c]) * wd;
-        d[c] = ((2 * n + a) / (2 * a)) as u8;
+        m[c] =
+            ((255 - d64[3]) * s64[c] + d64[3] * blend_function(mode, d64[c], s64[c]) + 127) / 255;
     }
-    d[3] = ((a + 127) / 255) as u8;
+    let out = if a == 0 {
+        d64
+    } else if a == 255 || d64[3] == 0 {
+        [m[0], m[1], m[2], a]
+    } else {
+        let ws = a * 255;
+        let wd = d64[3] * (255 - a);
+        let w = ws + wd;
+        let c = |i: usize| spec_div(m[i] * ws + d64[i] * wd, w);
+        [c(0), c(1), c(2), (w + 127) / 255]
+    };
+    *d = out.map(|v| u8::try_from(v).unwrap());
+}
+
+/// Mixes the backdrop `p` with `q`, what a normal group drew onto it, by `t` (5.4, step 5).
+fn mix(p: [u8; 4], q: [u8; 4], t: u8) -> [u8; 4] {
+    if t == 255 {
+        return q;
+    }
+    let [p, q] = [p, q].map(|v| v.map(i64::from));
+    let t = i64::from(t);
+    let (wp, wq) = ((255 - t) * p[3], t * q[3]);
+    let w = wp + wq;
+    if w < 128 {
+        return [0; 4];
+    }
+    let c = |i: usize| spec_div(wp * p[i] + wq * q[i], w);
+    [c(0), c(1), c(2), (w + 127) / 255].map(|v| u8::try_from(v).unwrap())
 }
 
 fn cel_pixel(m: &Model, layer: LayerId, frame: usize, x: i64, y: i64) -> Option<([u8; 4], u8)> {
@@ -97,32 +158,41 @@ fn cel_pixel(m: &Model, layer: LayerId, frame: usize, x: i64, y: i64) -> Option<
     Some((color, cel.opacity))
 }
 
-fn reference_list(m: &Model, list: &[LayerId], frame: usize, x: i64, y: i64, d: &mut [u8; 4]) {
+/// Draws `list` over `d`, clipped to `clip`.
+fn reference_list(
+    m: &Model,
+    list: &[LayerId],
+    frame: usize,
+    (x, y): (i64, i64),
+    d: &mut [u8; 4],
+    clip: u8,
+) {
     for id in list {
         let layer = &m.layers[id];
-        if !layer.props.visible || layer.props.opacity == 0 {
+        let (opacity, mode) = (layer.props.opacity, layer.props.blend);
+        if !layer.props.visible || opacity == 0 {
             continue;
         }
         match &layer.content {
-            Content::Group if layer.props.opacity == 255 => {
-                reference_list(m, &layer.children, frame, x, y, d);
+            Content::Group if mode == BlendMode::Normal => {
+                let mut q = *d;
+                reference_list(m, &layer.children, frame, (x, y), &mut q, clip);
+                *d = mix(*d, q, opacity);
             }
             Content::Group => {
                 let mut isolated = [0; 4];
-                reference_list(m, &layer.children, frame, x, y, &mut isolated);
-                over(d, isolated, layer.props.opacity);
+                reference_list(m, &layer.children, frame, (x, y), &mut isolated, 255);
+                over(d, isolated, (opacity, mode), clip);
             }
             Content::Pixel(_) => {
                 let Some((mut base, cel_opacity)) = cel_pixel(m, *id, frame, x, y) else {
                     continue;
                 };
-                if !layer.children.is_empty() {
-                    let mut kids = [0; 4];
-                    reference_list(m, &layer.children, frame, x, y, &mut kids);
-                    kids[3] = mul255(kids[3], base[3]);
-                    over(&mut base, kids, 255);
-                }
-                over(d, base, mul255(layer.props.opacity, cel_opacity));
+                let own = base[3];
+                reference_list(m, &layer.children, frame, (x, y), &mut base, own);
+                let opacity =
+                    u8::try_from(spec_mul(i64::from(opacity), i64::from(cel_opacity))).unwrap();
+                over(d, base, (opacity, mode), clip);
             }
         }
     }
@@ -133,10 +203,7 @@ fn reference_frame(m: &Model, frame: usize) -> Vec<u8> {
     for y in 0..i64::from(m.height) {
         for x in 0..i64::from(m.width) {
             let mut d = [0; 4];
-            reference_list(m, &m.roots, frame, x, y, &mut d);
-            if d[3] == 0 {
-                d = [0; 4];
-            }
+            reference_list(m, &m.roots, frame, (x, y), &mut d, 255);
             out.extend_from_slice(&d);
         }
     }
@@ -478,7 +545,7 @@ fn random_op(doc: &mut Document, rng: &mut Rng) -> Outcome {
             let (x, y) = (position_value(rng), position_value(rng));
             doc.set_cel_position(layer, frame, x, y)
         }
-        11 => doc.set_cel_opacity(layer, frame, rng.pick(&[0, 1, 128, 255])),
+        11 => doc.set_cel_opacity(layer, frame, rng.pick(&[0, 1, 128, 254, 255])),
         12 => doc.remove_cel(layer, frame),
         13 | 14 => doc.crop_cel(layer, frame),
         15 | 16 => doc.link_cel(layer, frame, rng.below(frames as u64) as usize),
@@ -530,8 +597,9 @@ fn random_op(doc: &mut Document, rng: &mut Rng) -> Outcome {
             };
             doc.resize_canvas(w, h, dx, dy)
         }
-        28 => match rng.below(5) {
-            0 => doc.set_opacity(any, rng.pick(&[0, 100, 255])),
+        28 => match rng.below(6) {
+            0 => doc.set_opacity(any, rng.pick(&[0, 1, 100, 254, 255])),
+            4 => doc.set_blend_mode(any, rng.pick(BlendMode::ALL)),
             1 => doc.set_visible(any, rng.chance(70)),
             2 => doc.set_locked(any, rng.chance(20)),
             3 => doc.remove_layer(any),

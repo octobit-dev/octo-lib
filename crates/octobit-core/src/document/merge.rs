@@ -7,7 +7,7 @@ use super::{
 use crate::composite::{self, mul255};
 use crate::history::Edit;
 use crate::image::{Area, for_overlap};
-use crate::{Image, ImageId, PixelFormat};
+use crate::{BlendMode, Image, ImageId, PixelFormat};
 
 /// What merging layers gives the receiving layer in one frame.
 enum Merged {
@@ -19,23 +19,31 @@ enum Merged {
     Cel { x: i32, y: i32, image: Image },
 }
 
-/// A cel to draw in a merge, with the opacity it is drawn with.
-type Input<'a> = (CelData, &'a Image, u8);
+/// A cel to draw in a merge, with the opacity and blend mode it is drawn with.
+type Input<'a> = (CelData, &'a Image, (u8, BlendMode));
 
 impl Document {
     /// Merges layers like Studio: the lowest one in the layer panel receives the others.
     ///
     /// Panel order lists layers top to bottom with each layer before its children. In every
     /// frame where another layer has a visible cel, the other layers are drawn onto the
-    /// lowest one, bottom to top, each with its layer and cel opacity; hidden ones are
-    /// skipped. The receiving layer gets a new image there, cropped to its pixels that are
-    /// not empty, with cel opacity 255; its cel keeps its id. Every merged frame gets its own
-    /// image, so links between cels of the receiving layer in those frames are gone. Then
-    /// the other layers are removed with their children. The receiving layer keeps its name,
-    /// opacity and visibility.
+    /// lowest one, bottom to top, each with its layer and cel opacity and its blend mode;
+    /// hidden ones are skipped. The receiving layer gets a new image there, cropped to its
+    /// pixels that are not empty, with cel opacity 255; its cel keeps its id. Every merged
+    /// frame gets its own image, so links between cels of the receiving layer in those
+    /// frames are gone. Then the other layers are removed with their children. The receiving
+    /// layer keeps its name, opacity, blend mode, visibility and clipped layers.
     ///
-    /// An indexed layer can receive only indexed layers at full layer and cel opacity, and
-    /// their pixels that are not transparent replace its own.
+    /// The picture can change unless the receiving layer is normal, at full opacity, without
+    /// clipped layers and opaque under every source pixel, and the merged layers are not
+    /// clipped to pixels below full alpha. These conditions are needed, but the list is not
+    /// complete. Over an empty pixel a multiply source no longer mixes with the layers below,
+    /// the mode of the receiving layer now also applies to the merged sources, its clipped
+    /// layers now draw over them, and two layers clipped to a half-transparent pixel raise its
+    /// alpha differently once merged.
+    ///
+    /// An indexed layer can receive only indexed layers at full layer and cel opacity with
+    /// normal blending, and their pixels that are not transparent replace its own.
     ///
     /// # Errors
     ///
@@ -149,8 +157,16 @@ impl Document {
             PixelFormat::Indexed => self.draw_indexed(&mut out, area, &cels)?,
             PixelFormat::Rgba => {
                 let lut = composite::lut(&self.model.palette, self.model.transparent);
-                for &(cel, image, opacity) in &cels {
-                    composite::draw(out.bytes_mut(), area, image, at(cel, image), opacity, &lut);
+                for &(cel, image, how) in &cels {
+                    composite::draw(
+                        out.bytes_mut(),
+                        area,
+                        image,
+                        at(cel, image),
+                        how,
+                        &lut,
+                        None,
+                    );
                 }
             }
         }
@@ -188,12 +204,15 @@ impl Document {
                 continue;
             }
             let opacity = mul255(layer.opacity(), cel.opacity);
+            let mode = layer.blend_mode();
             if format == PixelFormat::Indexed
-                && (image.format() != PixelFormat::Indexed || opacity != 255)
+                && (image.format() != PixelFormat::Indexed
+                    || opacity != 255
+                    || mode != BlendMode::Normal)
             {
                 return Err(DocumentError::IndexedBlend(source));
             }
-            layers.push((cel, image, opacity));
+            layers.push((cel, image, (opacity, mode)));
         }
         if layers.is_empty() {
             return Ok(None);
@@ -207,7 +226,7 @@ impl Document {
         }
         let mut cels = Vec::with_capacity(layers.len() + 1);
         if let Some((cel, image)) = base {
-            cels.push((cel, image, cel.opacity));
+            cels.push((cel, image, (cel.opacity, BlendMode::Normal)));
         }
         cels.extend(layers);
         Ok(Some(cels))

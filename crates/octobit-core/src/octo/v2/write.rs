@@ -338,8 +338,8 @@ fn layer_chunk(layer: &crate::Layer) -> Result<OutChunk, OctoError> {
     out.u8(format);
     out.u16(flags);
     out.u8(props.opacity);
-    // Blend mode normal, reserved.
-    out.u8(0);
+    out.u8(props.blend.octo());
+    // Reserved.
     out.u16(0);
     // No tileset, no mask: mask image, position, default value and flags.
     out.u32(0);

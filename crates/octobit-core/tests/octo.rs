@@ -9,8 +9,8 @@ use flate2::write::GzEncoder;
 use octobit_core::octo::{self, Limit, OctoError, OctoFile, ReadOptions, V1Info};
 use octobit_core::png::encode_rgba;
 use octobit_core::{
-    Document, DocumentError, LayerId, LayerKind, Palette, PixelFormat, Place, Rect, Rgba8,
-    RgbaBuffer,
+    BlendMode, Document, DocumentError, LayerId, LayerKind, Palette, PixelFormat, Place, Rect,
+    Rgba8, RgbaBuffer,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -713,6 +713,13 @@ fn writing_refuses_what_version_1_cannot_store() {
     assert_eq!(
         octo::write_v1(&faded, &info),
         Err(OctoError::CelOpacity(sketch))
+    );
+
+    let mut blended = doc.clone();
+    blended.set_blend_mode(sketch, BlendMode::Multiply).unwrap();
+    assert_eq!(
+        octo::write_v1(&blended, &info),
+        Err(OctoError::BlendMode(sketch))
     );
 
     // A cel that sticks out of the canvas would lose pixels.

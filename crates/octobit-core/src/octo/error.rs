@@ -59,6 +59,8 @@ pub enum OctoError {
     IndexedLayer(LayerId),
     /// The cel of the layer has an opacity below 255, which version 1 cannot hold.
     CelOpacity(LayerId),
+    /// The layer has a blend mode other than normal, which version 1 cannot hold.
+    BlendMode(LayerId),
     /// The cel of the layer has pixels outside the canvas, which version 1 would drop.
     OffCanvas(LayerId),
     /// The version 2 file is a draft, and [`ReadOptions::allow_draft`](super::ReadOptions)
@@ -90,8 +92,8 @@ pub enum OctoError {
         value: u32,
     },
     /// The file uses a feature of the format that a [`Document`](crate::Document) cannot
-    /// hold yet and that would change the picture, such as tilesets, layer masks or a blend
-    /// mode other than normal. Holds a short description.
+    /// hold yet and that would change the picture, such as tilesets or layer masks. Holds a
+    /// short description.
     Unsupported(&'static str),
     /// An object id is 0, not below the `next id` of `HEAD`, or used twice.
     InvalidId(u32),
@@ -241,6 +243,10 @@ impl fmt::Display for OctoError {
             Self::CelOpacity(id) => write!(
                 f,
                 "layer {id} has a cel opacity, which .octo version 1 cannot hold"
+            ),
+            Self::BlendMode(id) => write!(
+                f,
+                "layer {id} has a blend mode, which .octo version 1 cannot hold"
             ),
             Self::OffCanvas(id) => write!(
                 f,

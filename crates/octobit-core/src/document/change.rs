@@ -34,7 +34,8 @@ pub enum Change {
         /// The frame.
         frame: usize,
     },
-    /// Properties of one layer changed: name, visibility, lock, collapsed state or opacity.
+    /// Properties of one layer changed: name, visibility, lock, collapsed state, opacity or
+    /// blend mode.
     Layer(LayerId),
     /// The layer tree changed: layers were added, removed, moved, merged or grouped. Every
     /// frame may look different.

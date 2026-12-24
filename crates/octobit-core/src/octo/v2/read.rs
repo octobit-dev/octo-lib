@@ -14,7 +14,7 @@ use crate::document::{
     check_canvas_size, position,
 };
 use crate::octo::{Limit, OctoError, ReadOptions};
-use crate::{Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat};
+use crate::{BlendMode, Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat};
 
 /// Reads a version 2 file.
 pub(crate) fn read(bytes: &[u8], options: &ReadOptions) -> Result<(Document, Info), OctoError> {
@@ -310,13 +310,11 @@ impl State {
                 });
             }
         };
-        if blend != 0 {
-            return Err(OctoError::UnsupportedValue {
-                chunk: LAYR,
-                field: "blend mode",
-                value: u32::from(blend),
-            });
-        }
+        let blend = BlendMode::from_octo(blend).ok_or(OctoError::UnsupportedValue {
+            chunk: LAYR,
+            field: "blend mode",
+            value: u32::from(blend),
+        })?;
         if tileset != 0 {
             return Err(f.error("a layer that is not a tilemap has a tileset"));
         }
@@ -348,6 +346,7 @@ impl State {
         props.locked = flags & LAYER_LOCKED != 0;
         props.collapsed = flags & LAYER_COLLAPSED != 0;
         props.opacity = opacity;
+        props.blend = blend;
         self.layer_index.insert(id, self.layers.len());
         self.layers.push(LayerRecord {
             id,

@@ -4,8 +4,9 @@
 #[cfg(feature = "gif")]
 use octobit_core::gif::AnimationEncoder;
 use octobit_core::{
-    Connectivity, Document, IndexedBuffer, LayerId, Mask, Palette, PixelFormat, Place, Rect,
-    Regions, Rgba8, RgbaBuffer, Shape, Span, Style, Template, ellipse, line, polygon, rectangle,
+    BlendMode, Connectivity, Document, IndexedBuffer, LayerId, Mask, Palette, PixelFormat, Place,
+    Rect, Regions, Rgba8, RgbaBuffer, Shape, Span, Style, Template, ellipse, line, polygon,
+    rectangle,
 };
 
 #[cfg(feature = "gif")]
@@ -391,6 +392,159 @@ fn composite_of_layers_with_opacity_groups_and_clipping() {
         }
     }
     assert_ne!(composite.get(0, 0), Some(Rgba8::opaque(255, 0, 255)));
+}
+
+/// A 32x32 RGBA image from a function of x and y.
+fn gradient(pixel: impl Fn(u8, u8) -> [u8; 4]) -> Vec<u8> {
+    (0..32 * 32u32)
+        .flat_map(|i| pixel((i % 32) as u8, (i / 32) as u8))
+        .collect()
+}
+
+/// A 32x32 document with one layer: a gradient whose alpha falls from 255 to 15 in its
+/// lower half.
+fn blend_backdrop() -> (Document, LayerId) {
+    let back = gradient(|x, y| {
+        let alpha = if y < 16 { 255 } else { 255 - (y - 15) * 15 };
+        [x * 8 + 4, y * 8 + 4, 255 - x * 8, alpha]
+    });
+    let mut doc = Document::new(32, 32).unwrap();
+    let layer = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(layer, 0, rect(0, 0, 32, 32), &back, None)
+        .unwrap();
+    (doc, layer)
+}
+
+/// One composite per blend mode: the backdrop of [`blend_backdrop`] under a gradient whose
+/// alpha falls from 255 to 75 in its right half and that uses the mode.
+#[test]
+fn composite_of_every_blend_mode() {
+    let names = [
+        (BlendMode::Normal, "normal"),
+        (BlendMode::Multiply, "multiply"),
+        (BlendMode::Screen, "screen"),
+        (BlendMode::Overlay, "overlay"),
+        (BlendMode::Darken, "darken"),
+        (BlendMode::Lighten, "lighten"),
+        (BlendMode::HardLight, "hard-light"),
+        (BlendMode::Difference, "difference"),
+        (BlendMode::Exclusion, "exclusion"),
+        (BlendMode::Addition, "addition"),
+        (BlendMode::Subtract, "subtract"),
+    ];
+    assert_eq!(names.len(), BlendMode::ALL.len());
+    let front = gradient(|x, y| {
+        let alpha = if x < 16 { 255 } else { 255 - (x - 15) * 11 };
+        [255 - y * 8, x * 4 + 64, (x * 8) ^ (y * 8), alpha]
+    });
+    let (normal, _) = blend_backdrop();
+    for (mode, name) in names {
+        let mut doc = normal.clone();
+        let layer = doc
+            .add_layer("front", Place::Top, PixelFormat::Rgba)
+            .unwrap();
+        doc.write_rgba(layer, 0, rect(0, 0, 32, 32), &front, None)
+            .unwrap();
+        doc.set_blend_mode(layer, mode).unwrap();
+        let composite = doc.composite(0, rect(0, 0, 32, 32)).unwrap();
+        octobit_golden::check_rgba(&format!("core/blend-{name}.png"), &composite);
+    }
+}
+
+/// A layer clipped to a base over the backdrop: the base is a diamond of skin color, opaque
+/// on the left and at alpha 140 on the right, and the clipped layer covers the canvas with
+/// diagonal stripes in `mode`. Outside the diamond the composite is the backdrop alone.
+fn clipped_composite(mode: BlendMode, color: [u8; 3]) -> RgbaBuffer {
+    let (mut doc, _) = blend_backdrop();
+    let backdrop = doc.composite(0, rect(0, 0, 32, 32)).unwrap();
+    let base = doc
+        .add_layer("base", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    let diamond = gradient(|x, y| {
+        let inside = x.abs_diff(16) + y.abs_diff(16) <= 12;
+        match (inside, x < 16) {
+            (false, _) => [0; 4],
+            (true, true) => [230, 180, 140, 255],
+            (true, false) => [230, 180, 140, 140],
+        }
+    });
+    doc.write_rgba(base, 0, rect(0, 0, 32, 32), &diamond, None)
+        .unwrap();
+    let stripes = gradient(|x, y| {
+        let alpha = if (x + y) % 8 < 4 { 255 } else { 0 };
+        [color[0], color[1], color[2], alpha]
+    });
+    let child = doc
+        .add_layer("child", Place::Inside(base), PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(child, 0, rect(0, 0, 32, 32), &stripes, None)
+        .unwrap();
+    doc.set_blend_mode(child, mode).unwrap();
+    let composite = doc.composite(0, rect(0, 0, 32, 32)).unwrap();
+    for (i, &d) in diamond.iter().enumerate().skip(3).step_by(4) {
+        if d == 0 {
+            let at = i - 3..i + 1;
+            assert_eq!(&composite.as_bytes()[at.clone()], &backdrop.as_bytes()[at]);
+        }
+    }
+    composite
+}
+
+/// A multiply shadow clipped to the diamond darkens it and nothing else.
+#[test]
+fn composite_of_a_multiply_shadow_clipped_to_a_layer() {
+    let composite = clipped_composite(BlendMode::Multiply, [90, 60, 140]);
+    // An opaque base pixel under a stripe: mul255(230, 90) = 81, mul255(180, 60) = 42 and
+    // mul255(140, 140) = 77.
+    assert_eq!(composite.get(10, 14), Some(Rgba8::opaque(81, 42, 77)));
+    assert_eq!(composite.get(10, 12), Some(Rgba8::opaque(230, 180, 140)));
+    octobit_golden::check_rgba("core/blend-clipped-multiply.png", &composite);
+}
+
+/// A screen light clipped to the diamond lightens it and nothing else.
+#[test]
+fn composite_of_a_screen_light_clipped_to_a_layer() {
+    let composite = clipped_composite(BlendMode::Screen, [40, 90, 200]);
+    // 230 + 40 - mul255(230, 40) = 234, 180 + 90 - 64 = 206, 140 + 200 - 110 = 230.
+    assert_eq!(composite.get(10, 14), Some(Rgba8::opaque(234, 206, 230)));
+    octobit_golden::check_rgba("core/blend-clipped-screen.png", &composite);
+}
+
+/// A normal group at opacity 128 over the backdrop, holding an opaque square and a gray
+/// blue square in multiply mode that overlaps it and the backdrop.
+#[test]
+fn composite_of_a_normal_group_below_full_opacity() {
+    let (mut doc, _) = blend_backdrop();
+    let group = doc.add_group("group", Place::Top).unwrap();
+    let square = doc
+        .add_layer("square", Place::Inside(group), PixelFormat::Rgba)
+        .unwrap();
+    paint(&mut doc, square, rect(4, 4, 14, 14), [250, 200, 60, 255]);
+    let shade = doc
+        .add_layer("shade", Place::Inside(group), PixelFormat::Rgba)
+        .unwrap();
+    paint(&mut doc, shade, rect(10, 10, 18, 20), [120, 140, 200, 255]);
+    doc.set_blend_mode(shade, BlendMode::Multiply).unwrap();
+    let at = |doc: &Document, opacity| {
+        let mut doc = doc.clone();
+        doc.set_opacity(group, opacity).unwrap();
+        doc.composite(0, rect(0, 0, 32, 32)).unwrap()
+    };
+    // The picture changes smoothly up to full opacity: from 254 to 255 no byte moves by
+    // more than 1, while at 128 the backdrop shows through.
+    let (full, almost, half) = (at(&doc, 255), at(&doc, 254), at(&doc, 128));
+    let largest = |a: &RgbaBuffer, b: &RgbaBuffer| {
+        a.as_bytes()
+            .iter()
+            .zip(b.as_bytes())
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+    };
+    assert_eq!(largest(&full, &almost), Some(1));
+    assert!(largest(&full, &half) > Some(60));
+    octobit_golden::check_rgba("core/blend-group-opacity.png", &half);
 }
 
 /// PICO-8 colors after a transparent index 0.

@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use super::{
     Change, Content, Document, DocumentError, Layer, LayerId, MAX_DEPTH, Pixels, Place, Props,
 };
-use crate::PixelFormat;
 use crate::history::Edit;
+use crate::{BlendMode, PixelFormat};
 
 impl Document {
     /// Adds a pixel layer without cels and returns its id. The change to redraw is a
@@ -169,6 +169,35 @@ impl Document {
     /// Returns [`DocumentError::UnknownLayer`] if the layer does not exist.
     pub fn set_opacity(&mut self, id: LayerId, opacity: u8) -> Result<Vec<Change>, DocumentError> {
         self.set_props(id, |props| props.opacity = opacity)
+    }
+
+    /// Sets how a layer mixes with what is below it (spec/octo.md 5.3 and 5.4).
+    ///
+    /// A layer clipped to a pixel layer mixes with that layer's pixels and never reaches
+    /// outside them. A normal group draws its children onto the layers below it at every
+    /// opacity, and a group with another mode composites its children on their own first.
+    ///
+    /// ```
+    /// use octobit_core::{BlendMode, Document, PixelFormat, Place};
+    ///
+    /// let mut doc = Document::new(8, 8)?;
+    /// let shade = doc.add_layer("shade", Place::Top, PixelFormat::Rgba)?;
+    /// doc.set_blend_mode(shade, BlendMode::Multiply)?;
+    /// assert_eq!(doc.layer(shade).map(|l| l.blend_mode()), Some(BlendMode::Multiply));
+    /// doc.undo()?;
+    /// assert_eq!(doc.layer(shade).map(|l| l.blend_mode()), Some(BlendMode::Normal));
+    /// # Ok::<(), octobit_core::DocumentError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::UnknownLayer`] if the layer does not exist.
+    pub fn set_blend_mode(
+        &mut self,
+        id: LayerId,
+        mode: BlendMode,
+    ) -> Result<Vec<Change>, DocumentError> {
+        self.set_props(id, |props| props.blend = mode)
     }
 
     /// Changes properties of a layer. A change to the same values records no step.

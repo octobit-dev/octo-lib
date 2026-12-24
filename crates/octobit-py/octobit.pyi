@@ -326,6 +326,19 @@ def line(x0: int, y0: int, x1: int, y1: int) -> NDArray[np.int32]:
 
 ColorMode = Literal["indexed", "rgba"]
 LayerKind = Literal["indexed", "rgba", "group"]
+BlendMode = Literal[
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "darken",
+    "lighten",
+    "hard-light",
+    "difference",
+    "exclusion",
+    "addition",
+    "subtract",
+]
 ChangeKind = Literal[
     "pixels", "cel", "layer", "layers", "frames", "canvas", "palette", "color-mode"
 ]
@@ -344,7 +357,8 @@ class Change:
 class Layer:
     """A layer at the time of the call, frozen and compared by value. Ids start at 1 and are
     never reused. parent is None at the root; children are ids bottom to top: the layers of a
-    group, or the layers clipped to a pixel layer. opacity is 0 to 255."""
+    group, or the layers clipped to a pixel layer. opacity is 0 to 255. blend_mode says how
+    the layer mixes with what is below it."""
 
     id: int
     name: str
@@ -352,6 +366,7 @@ class Layer:
     visible: bool
     locked: bool
     opacity: int
+    blend_mode: BlendMode
     parent: int | None
     children: tuple[int, ...]
 
@@ -477,6 +492,12 @@ class Document:
         """A locked layer refuses pixel writes with OctoError locked."""
     def set_opacity(self, id: int, opacity: int) -> list[Change]:
         """Sets the layer opacity, 0 to 255."""
+    def set_blend_mode(self, id: int, mode: BlendMode) -> list[Change]:
+        """Sets how the layer mixes with what is below it, as spec/octo.md section 5.3
+        defines. A layer clipped to a pixel layer mixes with that layer's pixels and never
+        reaches outside them. A normal group draws its children onto the layers below it at
+        every opacity; a group with another mode composites its children on their own
+        first."""
     def add_frame(self, index: int | None = None) -> list[Change]:
         """Inserts a frame of 100 ms without cels at index, 0 to frame_count, the end by
         default."""
