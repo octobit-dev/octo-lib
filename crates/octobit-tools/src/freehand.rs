@@ -2,7 +2,7 @@
 
 use octobit_core::{BufferError, Change, Document, StepToken};
 
-use crate::paint::{Ink, Target, line_on_canvas, merge, on_canvas, pixel_rect};
+use crate::paint::{Ink, Target, line_on_canvas, on_canvas};
 use crate::{Context, Modifiers, Point, Tool, ToolError, Update};
 
 /// Draws 1-pixel strokes in the color of the [`Context`].
@@ -166,6 +166,7 @@ impl Stroke {
     }
 
     /// Paints the pixels from the last point to `point`, or `point` alone on pointer down.
+    /// It writes once, so if it fails the document and the stroke stay as they were.
     fn draw(
         &mut self,
         ctx: &mut Context<'_>,
@@ -177,27 +178,30 @@ impl Stroke {
         let from = if first { point } else { self.last };
         let pixels = line_on_canvas(from, point, width, height);
         let selection = ctx.selection.as_ref();
-        let mut changes = Vec::new();
-        match &mut self.filter {
+        let changes = match &mut self.filter {
             Some(filter) => {
                 let mut next = filter.clone();
                 let filtered = next.run(pixels)?;
-                if let Some((pixel, saved)) = &filtered.restore
-                    && let Some(rect) = pixel_rect(*pixel)
-                {
-                    merge(&mut changes, self.target.write(doc, rect, saved)?);
-                }
                 // The value of the new last pixel, before this event paints it.
                 if let Some(b) = next.b.filter(|b| filtered.paint.last() == Some(b))
                     && on_canvas(b, width, height)
                 {
-                    next.saved = Some(self.target.read(doc, b)?);
+                    next.saved = Some(match &filtered.restore {
+                        Some((pixel, saved)) if *pixel == b => saved.clone(),
+                        _ => self.target.read(doc, b)?,
+                    });
                 }
-                merge(
-                    &mut changes,
-                    self.target.paint_points(doc, selection, &filtered.paint)?,
-                );
+                let changes = match &filtered.restore {
+                    Some((pixel, saved)) => self.target.paint_and_restore(
+                        doc,
+                        selection,
+                        &filtered.paint,
+                        (*pixel, saved),
+                    )?,
+                    None => self.target.paint_points(doc, selection, &filtered.paint)?,
+                };
                 *filter = next;
+                changes
             }
             None => {
                 let mut points = Vec::new();
@@ -209,15 +213,13 @@ impl Stroke {
                         points.push(p);
                     }
                 }
-                merge(
-                    &mut changes,
-                    self.target.paint_points(doc, selection, &points)?,
-                );
+                let changes = self.target.paint_points(doc, selection, &points)?;
                 if let Some(&p) = points.last() {
                     self.previous = Some(p);
                 }
+                changes
             }
-        }
+        };
         self.last = point;
         Ok(changes)
     }

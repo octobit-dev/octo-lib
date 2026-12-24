@@ -272,6 +272,111 @@ fn pixel_perfect_drops_corners_across_events() {
     assert_eq!(f.picture()[..2], rows(&["21..........", ".2.........."]));
 }
 
+/// A document whose one layer has a `width` x `height` cel of index 0 at the top left and no
+/// transparent index, so writes that would leave a gap around the cel fail.
+fn solid(width: u32, height: u32) -> (Document, LayerId) {
+    let palette = Palette::new(vec![Rgba8::opaque(0, 0, 0), RED]).unwrap();
+    let mut doc = Document::with_palette(W, H, palette, None).unwrap();
+    let layer = doc
+        .add_layer("ink", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let pixels = vec![0; (width * height) as usize];
+    doc.write_indexed(layer, 0, rect, &pixels, None).unwrap();
+    (doc, layer)
+}
+
+/// Returns the pixels of the cel of `layer`.
+fn cel(doc: &Document, layer: LayerId) -> Vec<u8> {
+    let cel = doc.layer(layer).unwrap().cel(0).unwrap();
+    let rect = Rect {
+        x: cel.x() as u32,
+        y: cel.y() as u32,
+        width: cel.width(),
+        height: cel.height(),
+    };
+    let read = doc.read_indexed(layer, 0, rect).unwrap();
+    read.pixels().to_vec()
+}
+
+fn send(tool: &mut dyn Tool, ctx: &mut Context<'_>, event: Event) -> Result<Update, ToolError> {
+    match event {
+        Down(x, y) => tool.pointer_down(ctx, (x, y), NONE),
+        Move(x, y) => tool.pointer_move(ctx, (x, y), NONE),
+        Up(x, y) => tool.pointer_up(ctx, (x, y), NONE),
+        Cancel => tool.cancel(ctx),
+    }
+}
+
+#[test]
+fn a_failed_move_keeps_the_corner() {
+    let (mut doc, layer) = solid(3, 1);
+    let mut selection = None;
+    let mut ctx = Context::new(&mut doc, layer, 0, index(1), &mut selection);
+    let mut pencil = Pencil::new();
+    pencil.pixel_perfect = true;
+    send(&mut pencil, &mut ctx, Down(0, 0)).unwrap();
+    send(&mut pencil, &mut ctx, Move(1, 0)).unwrap();
+    // (1, 0) would be the corner of an L, but the cel cannot grow to (1, 1).
+    assert_eq!(
+        send(&mut pencil, &mut ctx, Move(1, 1)),
+        Err(DocumentError::NoTransparentIndex.into())
+    );
+    assert_eq!(cel(ctx.document, layer), [1, 1, 0]);
+    send(&mut pencil, &mut ctx, Move(2, 0)).unwrap();
+    send(&mut pencil, &mut ctx, Up(2, 0)).unwrap();
+    assert_eq!(cel(&doc, layer), [1, 1, 1]);
+}
+
+#[test]
+fn a_failed_move_keeps_the_last_shape() {
+    let (mut doc, layer) = solid(3, 1);
+    let mut selection = None;
+    let mut ctx = Context::new(&mut doc, layer, 0, index(1), &mut selection);
+    let mut line = ShapeTool::new(ShapeKind::Line, Style::Outline);
+    send(&mut line, &mut ctx, Down(0, 0)).unwrap();
+    send(&mut line, &mut ctx, Move(1, 0)).unwrap();
+    assert!(send(&mut line, &mut ctx, Move(1, 1)).is_err());
+    assert_eq!(cel(ctx.document, layer), [1, 1, 0]);
+    // Back at the last shape, it is what pointer up keeps.
+    send(&mut line, &mut ctx, Up(1, 0)).unwrap();
+    assert_eq!(cel(&doc, layer), [1, 1, 0]);
+    doc.undo().unwrap();
+    assert_eq!(cel(&doc, layer), [0, 0, 0]);
+}
+
+#[test]
+fn a_restored_corner_can_be_painted_in_the_same_event() {
+    let mut f = fixture();
+    let mut pencil = Pencil::new();
+    pencil.pixel_perfect = true;
+    let layer = f.indexed;
+    let right = W as i32 - 1;
+    // Off the right edge and back in below the last pixel, which makes it a corner, then up
+    // to it again.
+    let events = [
+        Down(right - 1, 0),
+        Move(right, 0),
+        Move(right + 1, -1),
+        Move(right + 1, 3),
+        Move(right, 0),
+    ];
+    f.run(&mut pencil, layer, index(2), NONE, &events).unwrap();
+    assert_eq!(
+        f.picture()[..3],
+        rows(&["..........22", "...........2", "............"])
+    );
+    // As a corner again, it gets back the value from before the stroke.
+    let events = [Move(right - 1, 0), Up(right - 1, 0)];
+    f.run(&mut pencil, layer, index(2), NONE, &events).unwrap();
+    assert_eq!(f.picture()[..2], rows(&["..........2.", "...........2"]));
+}
+
 #[test]
 fn eraser_clears_indexed_and_rgba_pixels() {
     let mut f = fixture();
@@ -780,6 +885,18 @@ fn selection_tools_and_modes() {
     )
     .unwrap();
     assert_eq!(f.selection, None);
+}
+
+#[test]
+fn a_rectangle_selection_needs_no_layer() {
+    let mut doc = Document::new(W, H).unwrap();
+    let mut selection = None;
+    let none = LayerId::new(0);
+    let mut ctx = Context::new(&mut doc, none, 0, index(0), &mut selection);
+    let mut select = SelectTool::new(SelectShape::Rectangle, SelectionMode::Replace);
+    select.pointer_down(&mut ctx, (1, 1), NONE).unwrap();
+    select.pointer_up(&mut ctx, (3, 2), NONE).unwrap();
+    assert_eq!(selection.map(|s| s.count()), Some(6));
 }
 
 #[test]
@@ -1296,6 +1413,65 @@ proptest! {
         events.push(Up(last.0, last.1));
         f.run(&mut pencil, layer, index(2), NONE, &events).unwrap();
         prop_assert_eq!(f.pixels(layer), expect, "kept {:?}", kept);
+    }
+
+    /// An event that fails changes no pixel, and the stroke goes on as if it had not come.
+    #[test]
+    fn failed_events_leave_no_trace(
+        kind in 0usize..5,
+        size in (1..W, 1..H),
+        down in point(),
+        moves in vec(point(), 1..16),
+    ) {
+        let make = || -> Box<dyn Tool> {
+            match kind {
+                0 => Box::new(Pencil::new()),
+                1 => {
+                    let mut pencil = Pencil::new();
+                    pencil.pixel_perfect = true;
+                    Box::new(pencil)
+                }
+                2 => Box::new(ShapeTool::new(ShapeKind::Line, Style::Outline)),
+                3 => Box::new(ShapeTool::new(ShapeKind::Rectangle, Style::Fill)),
+                _ => Box::new(ShapeTool::new(ShapeKind::Ellipse, Style::Outline)),
+            }
+        };
+        let (mut doc, layer) = solid(size.0, size.1);
+        let mut other = doc.clone();
+        let (mut tool, mut twin) = (make(), make());
+        let (mut selection, mut none) = (None, None);
+        let mut ctx = Context::new(&mut doc, layer, 0, index(1), &mut selection);
+        let mut good = Context::new(&mut other, layer, 0, index(1), &mut none);
+        if send(tool.as_mut(), &mut ctx, Down(down.0, down.1)).is_err() {
+            return Ok(());
+        }
+        send(twin.as_mut(), &mut good, Down(down.0, down.1)).unwrap();
+        let mut last = down;
+        // The picture that redrawing only what the updates name gives.
+        let picture = |doc: &Document, rect| doc.composite(0, rect).unwrap();
+        let mut shown = picture(ctx.document, canvas());
+        for (x, y) in moves {
+            let before = cel(ctx.document, layer);
+            match send(tool.as_mut(), &mut ctx, Move(x, y)) {
+                Ok(update) => {
+                    last = (x, y);
+                    send(twin.as_mut(), &mut good, Move(x, y)).unwrap();
+                    for change in update.changes {
+                        if let Change::Pixels { rect, .. } = change {
+                            let part = picture(ctx.document, rect);
+                            for (dx, dy) in (0..rect.height).flat_map(|y| (0..rect.width).map(move |x| (x, y))) {
+                                shown.set(rect.x + dx, rect.y + dy, part.get(dx, dy).unwrap()).unwrap();
+                            }
+                        }
+                    }
+                    prop_assert_eq!(&shown, &picture(ctx.document, canvas()));
+                }
+                Err(_) => prop_assert_eq!(cel(ctx.document, layer), before),
+            }
+        }
+        send(tool.as_mut(), &mut ctx, Up(last.0, last.1)).unwrap();
+        send(twin.as_mut(), &mut good, Up(last.0, last.1)).unwrap();
+        prop_assert_eq!(cel(&doc, layer), cel(&other, layer));
     }
 
     /// Any sequence of events, with undo and locking in between, never panics, and cancel

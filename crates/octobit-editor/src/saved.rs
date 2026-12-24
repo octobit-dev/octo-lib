@@ -153,10 +153,16 @@ mod tests {
         assert!(matches!(&saved.pixels, Pixels::Bits(bits) if bits.len() == 2));
         assert_eq!(saved.restore().unwrap(), small);
 
-        // The largest selection, 64 Mi pixels, keeps 8 MiB instead of 384 MiB of spans.
-        let big = checkerboard(i32::MIN, i32::MIN, 8192, 8192);
+        // The largest selection, 64 Mi pixels, keeps 8 MiB instead of 384 MiB of spans. It
+        // takes 10 s on `wasm32`, so a smaller one has to do there.
+        let side: u32 = if cfg!(target_arch = "wasm32") {
+            1024
+        } else {
+            8192
+        };
+        let big = checkerboard(i32::MIN, i32::MIN, side, side);
         let saved = Saved::save(&big).unwrap();
-        assert_eq!(cost(&saved), 8 << 20);
+        assert_eq!(cost(&saved), side as usize * side as usize / 8);
         assert!(matches!(saved.pixels, Pixels::Bits(_)));
         assert_eq!(saved.restore().unwrap(), big);
     }

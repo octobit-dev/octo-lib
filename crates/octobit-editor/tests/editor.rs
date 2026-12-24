@@ -109,7 +109,7 @@ fn pointer_down_without_a_layer() {
 #[test]
 fn stroke_is_one_step_with_merged_changes() {
     let (mut editor, ink) = editor();
-    editor.set_color(RED);
+    editor.set_color(RED).unwrap();
     let down = editor.pointer_down((1, 1), NONE).unwrap();
     assert!(editor.in_stroke());
     assert!(!down.history);
@@ -351,10 +351,10 @@ fn color_layer_and_frame_apply_from_the_next_stroke() {
         .unwrap();
     editor.edit(|doc| doc.add_frame(1)).unwrap();
     editor.set_layer(ink).unwrap();
-    editor.set_color(RED);
+    editor.set_color(RED).unwrap();
 
     editor.pointer_down((0, 0), NONE).unwrap();
-    let e = editor.set_color(BLUE);
+    let e = editor.set_color(BLUE).unwrap();
     assert!(e.color);
     let e = editor.set_layer(other).unwrap();
     assert!(e.layer);
@@ -372,7 +372,7 @@ fn color_layer_and_frame_apply_from_the_next_stroke() {
     assert_eq!(read.pixels(), &[2]);
 
     // Unchanged values report nothing.
-    assert!(!editor.set_color(BLUE).color);
+    assert!(!editor.set_color(BLUE).unwrap().color);
     assert!(!editor.set_frame(1).unwrap().frame);
 }
 
@@ -729,7 +729,7 @@ fn history_flag_comes_with_every_step() {
     assert!(editor.undo().unwrap().history);
     assert!(editor.redo().unwrap().history);
     // Commands that add no step leave it unset.
-    assert!(!editor.set_color(BLUE).history);
+    assert!(!editor.set_color(BLUE).unwrap().history);
     assert!(!editor.set_frame(0).unwrap().history);
     assert!(!editor.pointer_down((2, 2), NONE).unwrap().history);
     assert!(!editor.pointer_move((3, 2), NONE).unwrap().history);
@@ -809,7 +809,7 @@ fn each_layer_format_has_its_own_color() {
     assert!(e.color && e.layer);
     assert_eq!(editor.color(), Color::Rgba(Rgba8::opaque(0, 0, 0)));
     // Setting an index keeps drawing on this layer black, and reports the change.
-    assert!(editor.set_color(BLUE).color);
+    assert!(editor.set_color(BLUE).unwrap().color);
     assert_eq!(editor.color(), Color::Rgba(Rgba8::opaque(0, 0, 0)));
     drag(&mut editor, &[(0, 0)]);
     let black = editor
@@ -925,4 +925,521 @@ fn undo_returns_to_the_layer_from_before() {
     assert_eq!(editor.layer(), Some(ink));
     assert!(editor.redo().unwrap().layer);
     assert_eq!(editor.layer(), Some(top));
+}
+
+fn select_dots(editor: &mut Editor, from: (i32, i32), to: (i32, i32)) {
+    editor.set_tool(select_rect()).unwrap();
+    drag(editor, &[from, to]);
+}
+
+#[test]
+fn clear_erases_inside_the_selection() {
+    let (mut editor, ink) = editor();
+    drag(&mut editor, &[(0, 0), (7, 0)]);
+    select_dots(&mut editor, (2, 0), (4, 3));
+    let selection = editor.selection().cloned();
+    let e = editor.clear().unwrap();
+    // Only the part of the selection on the cel changed.
+    assert_eq!(
+        e.changes,
+        vec![Change::Pixels {
+            layer: ink,
+            frame: 0,
+            rect: rect(2, 0, 3, 1)
+        }]
+    );
+    assert!(e.history && !e.selection);
+    assert_eq!(editor.selection().cloned(), selection);
+    assert_eq!(pixel(&editor, ink, 1, 0), 1);
+    assert_eq!(pixel(&editor, ink, 2, 0), 0);
+    assert_eq!(pixel(&editor, ink, 5, 0), 1);
+    // Empty pixels are not a change.
+    assert!(editor.clear().unwrap().is_empty());
+
+    editor.undo().unwrap();
+    assert_eq!(pixel(&editor, ink, 2, 0), 1);
+    assert_eq!(editor.selection().cloned(), selection);
+    editor.redo().unwrap();
+    assert_eq!(pixel(&editor, ink, 2, 0), 0);
+
+    // The cel stays when its last pixel goes, as with the eraser.
+    editor.select_all().unwrap();
+    editor.clear().unwrap();
+    assert!(editor.document().layer(ink).unwrap().cel(0).is_some());
+}
+
+#[test]
+fn clear_on_layers_it_cannot_change() {
+    let mut empty = Editor::new(Document::new(8, 8).unwrap());
+    assert_eq!(empty.clear(), Err(EditorError::NoLayer));
+    empty.select_all().unwrap();
+    assert_eq!(empty.clear(), Err(EditorError::NoLayer));
+
+    // A layer without a cel has nothing to erase.
+    let (mut editor, ink) = editor();
+    assert!(editor.clear().unwrap().is_empty());
+    editor.select_all().unwrap();
+    assert!(editor.clear().unwrap().is_empty());
+
+    editor.edit(move |doc| doc.set_locked(ink, true)).unwrap();
+    assert_eq!(editor.clear(), Err(DocumentError::Locked(ink).into()));
+    let (group, _) = editor.add_group("group", Place::Top).unwrap();
+    assert_eq!(
+        editor.clear(),
+        Err(DocumentError::NotPixelLayer(group).into())
+    );
+    assert!(editor.selection().is_some());
+
+    let mut doc = Document::with_palette(8, 8, palette(), None).unwrap();
+    let solid = doc
+        .add_layer("solid", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    doc.write_indexed(solid, 0, rect(0, 0, 8, 8), &[2; 64], None)
+        .unwrap();
+    let mut editor = Editor::new(doc);
+    assert_eq!(
+        editor.clear(),
+        Err(DocumentError::NoTransparentIndex.into())
+    );
+    assert_eq!(pixel(&editor, solid, 0, 0), 2);
+
+    editor.pointer_down((0, 0), NONE).unwrap();
+    assert_eq!(editor.clear(), Err(EditorError::StrokeInProgress));
+}
+
+#[test]
+fn clear_changes_linked_cels() {
+    let (mut editor, ink) = editor();
+    drag(&mut editor, &[(0, 0), (3, 0)]);
+    editor
+        .edit(move |doc| {
+            let mut changes = doc.add_frame(1)?;
+            changes.extend(doc.link_cel(ink, 0, 1)?);
+            // The linked cel sits two pixels to the right.
+            changes.extend(doc.set_cel_position(ink, 1, 2, 0)?);
+            Ok(changes)
+        })
+        .unwrap();
+    select_dots(&mut editor, (0, 0), (1, 1));
+    let e = editor.clear().unwrap();
+    let px = |frame, r| Change::Pixels {
+        layer: ink,
+        frame,
+        rect: r,
+    };
+    assert_eq!(
+        e.changes,
+        vec![px(0, rect(0, 0, 2, 1)), px(1, rect(2, 0, 2, 1))]
+    );
+}
+
+#[test]
+fn clear_without_a_selection_is_one_step_and_keeps_pixels_off_the_canvas() {
+    for select in [false, true] {
+        let (mut editor, ink) = editor();
+        drag(&mut editor, &[(0, 0), (7, 0)]);
+        editor.edit(|doc| doc.resize_canvas(4, 4, -2, 0)).unwrap();
+        if select {
+            editor.select_all().unwrap();
+        }
+        let e = editor.clear().unwrap();
+        assert_eq!(rects(&e), [(0, rect(0, 0, 4, 1))]);
+        assert!(e.history && !e.selection);
+        assert_eq!(editor.selection().is_some(), select);
+        // Nothing is left to clear.
+        assert!(editor.clear().unwrap().is_empty());
+        editor.undo().unwrap();
+        assert_eq!(pixel(&editor, ink, 0, 0), 1);
+        editor.redo().unwrap();
+        editor.edit(|doc| doc.resize_canvas(8, 8, 2, 0)).unwrap();
+        let row: Vec<u8> = (0..8).map(|x| pixel(&editor, ink, x, 0)).collect();
+        assert_eq!(row, [1, 1, 0, 0, 0, 0, 1, 1]);
+    }
+}
+
+#[test]
+fn add_group_becomes_active() {
+    let (mut editor, ink) = editor();
+    let (group, e) = editor.add_group("group", Place::Below(ink)).unwrap();
+    assert!(e.layer && e.history);
+    assert_eq!(e.changes, vec![Change::Layers]);
+    assert_eq!(editor.layer(), Some(group));
+    assert_eq!(editor.document().roots(), [group, ink]);
+    // Tools that draw refuse a group; a rectangle selection works all the same.
+    assert_eq!(
+        editor.pointer_down((0, 0), NONE),
+        Err(ToolError::Document(DocumentError::NotPixelLayer(group)).into())
+    );
+    select_dots(&mut editor, (0, 0), (1, 1));
+    let (inner, _) = editor
+        .add_layer("inner", Place::Inside(group), PixelFormat::Indexed)
+        .unwrap();
+    assert_eq!(
+        editor.document().layer(group).map(|g| g.children()),
+        Some(&[inner][..])
+    );
+    for _ in 0..3 {
+        editor.undo().unwrap();
+    }
+    assert_eq!(editor.layer(), Some(ink));
+    assert_eq!(editor.document().roots(), [ink]);
+
+    editor.pointer_down((0, 0), NONE).unwrap();
+    let busy = editor.add_group("late", Place::Top);
+    assert_eq!(busy.err(), Some(EditorError::StrokeInProgress));
+}
+
+#[test]
+fn both_colors_can_be_read() {
+    let (mut editor, _) = editor();
+    let red = Rgba8::opaque(255, 0, 0);
+    assert!(editor.set_color(Color::Rgba(red)).unwrap().color);
+    assert_eq!(editor.color(), RED);
+    assert_eq!((editor.indexed_color(), editor.rgba_color()), (1, red));
+    assert!(editor.set_color(BLUE).unwrap().color);
+    assert_eq!((editor.indexed_color(), editor.rgba_color()), (2, red));
+}
+
+#[test]
+fn the_indexed_color_stays_in_the_palette() {
+    let (mut editor, ink) = editor();
+    let shorter = |n: usize| {
+        move |doc: &mut Document| {
+            let colors = doc.palette().colors()[..n].to_vec();
+            doc.set_palette(Palette::new(colors).unwrap())
+        }
+    };
+    editor.set_color(BLUE).unwrap();
+    assert_eq!(
+        editor.set_color(Color::Index(3)),
+        Err(DocumentError::IndexOutOfPalette {
+            index: 3,
+            colors: 3
+        }
+        .into())
+    );
+    assert_eq!(editor.color(), BLUE);
+
+    // The last color takes the place of the one that is gone, and drawing works.
+    let (_, e) = editor.edit(shorter(2)).unwrap();
+    assert!(e.color);
+    assert_eq!(editor.color(), RED);
+    drag(&mut editor, &[(0, 0)]);
+    assert_eq!(pixel(&editor, ink, 0, 0), 1);
+    editor.undo().unwrap();
+    // Undo brings the color back with the palette, and redo takes it away again.
+    assert!(editor.undo().unwrap().color);
+    assert_eq!(editor.color(), BLUE);
+    assert!(editor.redo().unwrap().color);
+    assert_eq!(editor.color(), RED);
+
+    // A color set since stays, also the same one.
+    editor.set_color(RED).unwrap();
+    assert!(!editor.undo().unwrap().color);
+    assert_eq!(editor.color(), RED);
+    editor.redo().unwrap();
+    editor.set_color(Color::Index(0)).unwrap();
+    assert!(!editor.undo().unwrap().color);
+    assert_eq!(editor.color(), Color::Index(0));
+
+    // With only the transparent index left, that is the color.
+    editor.set_color(BLUE).unwrap();
+    editor.edit(shorter(1)).unwrap();
+    assert_eq!(editor.color(), Color::Index(0));
+}
+
+/// One call of the tests below, with the indexed color it must leave.
+#[derive(Debug, Clone, Copy)]
+enum Pick {
+    Set(u8),
+    /// Sets a palette of this many colors.
+    Colors(u8),
+    Undo,
+    Redo,
+}
+
+#[test]
+fn undo_and_redo_bring_back_the_color_from_that_place() {
+    use Pick::{Colors, Redo, Set, Undo};
+    // The number of colors, then each call and the color after it.
+    let cases: &[(u8, &[(Pick, u8)])] = &[
+        // A color set between undo and redo comes back with the next undo.
+        (
+            8,
+            &[
+                (Set(5), 5),
+                (Colors(2), 1),
+                (Undo, 5),
+                (Set(3), 3),
+                (Redo, 1),
+                (Undo, 3),
+            ],
+        ),
+        // The same when the edit first kept the color.
+        (
+            8,
+            &[
+                (Set(1), 1),
+                (Colors(2), 1),
+                (Undo, 1),
+                (Set(6), 6),
+                (Redo, 1),
+                (Undo, 6),
+            ],
+        ),
+        // Setting the color the editor had picked counts as setting it.
+        (
+            8,
+            &[
+                (Set(5), 5),
+                (Colors(3), 2),
+                (Set(1), 1),
+                (Set(2), 2),
+                (Undo, 2),
+            ],
+        ),
+        // The redo that keeps the color leaves nothing for undo to put back.
+        (
+            3,
+            &[
+                (Set(2), 2),
+                (Colors(2), 1),
+                (Undo, 2),
+                (Set(1), 1),
+                (Redo, 1),
+                (Undo, 1),
+            ],
+        ),
+        (
+            3,
+            &[
+                (Set(1), 1),
+                (Colors(2), 1),
+                (Undo, 1),
+                (Set(2), 2),
+                (Redo, 1),
+                (Undo, 2),
+            ],
+        ),
+        (
+            4,
+            &[
+                (Set(3), 3),
+                (Colors(2), 1),
+                (Undo, 3),
+                (Set(2), 2),
+                (Redo, 1),
+                (Undo, 2),
+            ],
+        ),
+        // A color added, picked, undone and redone is the color again.
+        (
+            3,
+            &[
+                (Colors(4), 1),
+                (Set(3), 3),
+                (Undo, 2),
+                (Redo, 3),
+                (Undo, 2),
+                (Redo, 3),
+            ],
+        ),
+        // Two steps, each with its own color.
+        (
+            8,
+            &[
+                (Set(5), 5),
+                (Colors(4), 3),
+                (Colors(2), 1),
+                (Undo, 3),
+                (Undo, 5),
+                (Redo, 3),
+                (Redo, 1),
+            ],
+        ),
+        // A longer palette alone brings nothing back.
+        (
+            8,
+            &[
+                (Set(5), 5),
+                (Colors(2), 1),
+                (Colors(8), 1),
+                (Undo, 1),
+                (Undo, 5),
+            ],
+        ),
+    ];
+    for (n, (colors, calls)) in cases.iter().enumerate() {
+        let doc = Document::with_palette(8, 8, grays(*colors), Some(0)).unwrap();
+        let mut editor = Editor::new(doc);
+        for (i, &(call, expected)) in calls.iter().enumerate() {
+            let before = editor.indexed_color();
+            let e = match call {
+                Set(index) => editor.set_color(Color::Index(index)),
+                Colors(n) => editor
+                    .edit(move |doc| doc.set_palette(grays(n)))
+                    .map(|(_, e)| e),
+                Undo => editor.undo(),
+                Redo => editor.redo(),
+            }
+            .unwrap();
+            assert_eq!(
+                editor.indexed_color(),
+                expected,
+                "case {n}, call {i}: {call:?}"
+            );
+            assert_eq!(e.color, before != expected, "case {n}, call {i}: {call:?}");
+        }
+    }
+}
+
+/// A palette of `n` colors, the first transparent.
+fn grays(n: u8) -> Palette {
+    let gray = |i: u8| match i {
+        0 => Rgba8::TRANSPARENT,
+        _ => Rgba8::opaque(i * 20, i * 20, i * 20),
+    };
+    Palette::new((0..n).map(gray).collect()).unwrap()
+}
+
+#[test]
+fn a_queued_shorter_palette_cannot_drop_the_color_of_the_stroke() {
+    let (mut editor, ink) = editor();
+    editor.set_color(BLUE).unwrap();
+
+    // The stroke keeps its color, so a shorter palette behind it fails and is reported.
+    editor.pointer_down((0, 0), NONE).unwrap();
+    editor
+        .edit(|doc| {
+            let colors = doc.palette().colors()[..2].to_vec();
+            doc.set_palette(Palette::new(colors).unwrap())
+        })
+        .unwrap();
+    let e = editor.pointer_up((1, 0), NONE).unwrap();
+    assert_eq!(e.failed.len(), 1);
+    assert!(!e.color);
+    assert_eq!(editor.color(), BLUE);
+    assert_eq!(pixel(&editor, ink, 0, 0), 2);
+}
+
+#[test]
+fn a_transparent_index_outside_the_palette_is_a_color() {
+    let (mut editor, _) = editor();
+    editor
+        .edit(|doc| doc.set_transparent_index(Some(9)))
+        .unwrap();
+    editor.set_color(Color::Index(9)).unwrap();
+    editor
+        .edit(|doc| doc.set_transparent_index(Some(2)))
+        .unwrap();
+    // Index 2 erases now, so the last color that draws is 1.
+    assert_eq!(editor.color(), RED);
+}
+
+#[test]
+fn a_rectangle_selection_works_without_a_layer() {
+    let mut editor = Editor::new(Document::new(8, 8).unwrap());
+    select_dots(&mut editor, (1, 1), (3, 2));
+    assert_eq!(editor.selection().map(|s| s.count()), Some(6));
+    editor.undo().unwrap();
+    assert!(editor.selection().is_none());
+    // The wand picks from the pixels of a layer.
+    editor.set_tool(MagicWand::new()).unwrap();
+    assert_eq!(editor.pointer_down((0, 0), NONE), Err(EditorError::NoLayer));
+}
+
+/// The pixel rectangles in `events`, with their frames.
+fn rects(events: &Events) -> Vec<(usize, Rect)> {
+    let mut out = Vec::new();
+    for change in &events.changes {
+        if let Change::Pixels { frame, rect, .. } = *change {
+            out.push((frame, rect));
+        }
+    }
+    out
+}
+
+#[test]
+fn queued_frame_edits_move_the_reported_frames() {
+    let (mut editor, ink) = editor();
+    editor.edit(|doc| doc.add_frame(1)).unwrap();
+    editor.pointer_down((0, 0), NONE).unwrap();
+    let dot = rect(5, 5, 1, 1);
+    editor.edit(|doc| doc.add_frame(0)).unwrap();
+    // Frame 0 is the new one, and frame 2 was frame 1 during the stroke.
+    editor
+        .edit(move |doc| doc.write_indexed(ink, 0, dot, &[1], None))
+        .unwrap();
+    editor
+        .edit(move |doc| doc.write_indexed(ink, 2, dot, &[1], None))
+        .unwrap();
+    editor.edit(|doc| doc.move_frame(2, 0)).unwrap();
+    let e = editor.pointer_up((2, 0), NONE).unwrap();
+    assert_eq!(rects(&e), [(2, rect(1, 0, 2, 1)), (1, dot), (0, dot)]);
+
+    // A frame that a queued edit removed is left out.
+    editor.set_frame(2).unwrap();
+    editor.pointer_down((0, 3), NONE).unwrap();
+    editor.edit(|doc| doc.remove_frame(2)).unwrap();
+    let e = editor.pointer_up((2, 3), NONE).unwrap();
+    assert_eq!(rects(&e), []);
+    assert!(e.changes.contains(&Change::Frames));
+}
+
+#[test]
+fn a_smaller_canvas_cuts_the_reported_rectangles() {
+    let (mut editor, _) = editor();
+    editor.pointer_down((2, 2), NONE).unwrap();
+    editor.pointer_move((2, 1), NONE).unwrap();
+    editor.edit(|doc| doc.resize_canvas(4, 4, 0, 0)).unwrap();
+    let e = editor.pointer_up((7, 1), NONE).unwrap();
+    assert_eq!(rects(&e), [(0, rect(3, 1, 1, 1))]);
+    assert!(e.changes.contains(&Change::Canvas));
+
+    // The same inside one edit, and when it is undone and redone.
+    editor.undo().unwrap();
+    editor
+        .edit(|doc| {
+            let layer = doc.roots()[0];
+            let mut changes = doc.write_indexed(layer, 0, rect(1, 7, 7, 1), &[1; 7], None)?;
+            changes.extend(doc.resize_canvas(4, 4, 0, 0)?);
+            Ok(changes)
+        })
+        .map(|(_, e)| assert_eq!(rects(&e), []))
+        .unwrap();
+    assert_eq!(rects(&editor.undo().unwrap()), [(0, rect(1, 7, 7, 1))]);
+    assert_eq!(rects(&editor.redo().unwrap()), []);
+}
+
+#[test]
+fn what_a_failed_event_changed_comes_with_the_next_one() {
+    // Without a transparent index the 2x1 cel cannot grow to (1, 1).
+    let mut doc = Document::with_palette(8, 8, palette(), None).unwrap();
+    let ink = doc
+        .add_layer("ink", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    doc.write_indexed(ink, 0, rect(0, 0, 2, 1), &[0, 0], None)
+        .unwrap();
+    let mut editor = Editor::new(doc);
+    editor.set_color(RED).unwrap();
+    let mut pencil = Pencil::new();
+    pencil.pixel_perfect = true;
+    let line = ShapeTool::new(ShapeKind::Line, Style::Outline);
+    // The line takes its preview back and draws it again, and the pencil writes nothing.
+    for (tool, rects_after) in [
+        (AnyTool::from(pencil), vec![]),
+        (line.into(), vec![(0, rect(0, 0, 2, 1))]),
+    ] {
+        editor.set_tool(tool).unwrap();
+        editor.pointer_down((0, 0), NONE).unwrap();
+        editor.pointer_move((1, 0), NONE).unwrap();
+        assert!(editor.pointer_move((1, 1), NONE).is_err());
+        let row = [pixel(&editor, ink, 0, 0), pixel(&editor, ink, 1, 0)];
+        assert_eq!(row, [1, 1]);
+        let e = editor.pointer_up((1, 0), NONE).unwrap();
+        assert_eq!(rects(&e), rects_after);
+        let row = [pixel(&editor, ink, 0, 0), pixel(&editor, ink, 1, 0)];
+        assert_eq!(row, [1, 1]);
+        editor.undo().unwrap();
+    }
 }

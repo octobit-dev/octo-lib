@@ -26,8 +26,8 @@ impl PixelFormat {
 
 /// Identifies an image of a [`Document`](crate::Document).
 ///
-/// Images take their ids from the same sequence as layers: increasing from 1, never reused,
-/// also across undo and redo. Two cels with the same image id are linked.
+/// Like a [`LayerId`](crate::LayerId), an image id is unique in its document and never
+/// reused, also across undo and redo. Two cels with the same image id are linked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ImageId(u32);
 

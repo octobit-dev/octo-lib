@@ -39,10 +39,10 @@
 //! - Empty pixels: the transparent index in indexed images, alpha 0 in RGBA images. RGBA
 //!   pixels with alpha 0 are stored as `[0, 0, 0, 0]`, as `.octo` writes them, so pixels
 //!   that look the same are the same bytes.
-//! - Ids: the palette, layers, cels and images take ids from one sequence per document, as
-//!   objects in `.octo` do: from 1, increasing, never handed out twice, also across undo
-//!   and redo. A new document's palette has id 1. An id stays valid as long as its object
-//!   exists. Linked cels have the same [`ImageId`].
+//! - Ids: the palette, layers, cels and images share one set of ids per document, as
+//!   objects in `.octo` do. Each id is unique and never handed out twice, also across undo
+//!   and redo. An id stays valid as long as its object exists. Linked cels have the same
+//!   [`ImageId`].
 //!
 //! # Changing pixels
 //!
@@ -118,11 +118,11 @@ const MIN_IMAGE_LIMIT: i128 = 1 << 24;
 
 /// Identifies a layer of a [`Document`].
 ///
-/// The document hands out ids in increasing order, starting at 1, and never reuses one, so an
-/// id stays valid as long as its layer exists, also across undo and redo. The palette,
-/// layers, cels and images share one sequence of ids. The last id it hands out is
-/// `u32::MAX - 1`, because a `.octo` file stores the next id as a `u32` above every id.
-/// After that, adding a layer, a cel or an image fails with [`DocumentError::IdsExhausted`].
+/// An id is unique in its document and never reused, so it stays valid as long as its layer
+/// exists, also across undo and redo. Nothing else about the number is promised: do not read
+/// an order or an age from it. The palette, layers, cels and images share the ids. 0 and
+/// `u32::MAX` are never handed out. When none are left, adding a layer, a cel or an image
+/// fails with [`DocumentError::IdsExhausted`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LayerId(u32);
 
@@ -222,7 +222,7 @@ impl Touched {
 /// its visible pixels. The canvas is 1 to 65535 pixels on a side with at most 64 Mi pixels.
 /// An image holds at most 64 Mi pixels, and an image that grows at most four times the
 /// canvas pixels or 16 Mi pixels, whichever is more. The palette, layers, cels and images
-/// take ids from one counter that never hands out an id twice, also across undo and redo.
+/// share ids that are never handed out twice, also across undo and redo.
 ///
 /// # Palette
 ///

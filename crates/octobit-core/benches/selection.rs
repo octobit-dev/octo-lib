@@ -1,9 +1,12 @@
-//! Benchmarks for shapes and selections on a 1024x1024 canvas.
+//! Benchmarks for shapes and selections on a 1024x1024 canvas, and for selection outlines on
+//! 2048x2048.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use octobit_core::{Connectivity, IndexedBuffer, Mask, Rect, Style, ellipse, polygon, rectangle};
+use octobit_core::{
+    Connectivity, IndexedBuffer, Mask, Rect, Selection, Style, ellipse, polygon, rectangle,
+};
 
 const SIZE: u32 = 1024;
 
@@ -137,5 +140,50 @@ fn wand(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, shapes, wand);
+/// Outlines on a 2048x2048 canvas: an ellipse, noise with many small loops, and a dither
+/// where every selected pixel is a loop of its own. A dither of the largest size shows how
+/// soon a limit stops.
+fn outline(c: &mut Criterion) {
+    const SIDE: u32 = 2048;
+    let shape = ellipse((0, 0), (SIDE as i32 - 1, SIDE as i32 - 1), Style::Fill);
+    let ellipse = Selection::from_spans(shape).unwrap();
+    let mut state = 0x2545_f491_u32;
+    let noise = (0..SIDE * SIDE)
+        .map(|_| {
+            // xorshift32
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 31) as u8
+        })
+        .collect();
+    let dither = |side: u32| {
+        (0..side * side)
+            .map(|i| u8::from((i / side + i % side).is_multiple_of(2)))
+            .collect()
+    };
+    let picked = |side, bytes| {
+        let mask = Mask::from_bytes(side, side, bytes).unwrap();
+        Selection::from_mask(mask, 0, 0).unwrap()
+    };
+    let (noise, small) = (picked(SIDE, noise), picked(SIDE, dither(SIDE)));
+    let large = picked(8192, dither(8192));
+    let mut group = c.benchmark_group("outline 2048x2048");
+    group.sample_size(20);
+    for (name, selection) in [("ellipse", &ellipse), ("noise", &noise), ("dither", &small)] {
+        group.bench_function(name, |b| {
+            b.iter(|| black_box(selection).outline(usize::MAX).unwrap())
+        });
+    }
+    // The limit is not reached, so the count and the tracing both run.
+    group.bench_function("ellipse, limit of 65536 points", |b| {
+        b.iter(|| black_box(&ellipse).outline(65_536).unwrap())
+    });
+    group.finish();
+    c.bench_function("outline 8192x8192/dither, limit of 1000 points", |b| {
+        b.iter(|| black_box(&large).outline(1000).unwrap_err())
+    });
+}
+
+criterion_group!(benches, shapes, wand, outline);
 criterion_main!(benches);

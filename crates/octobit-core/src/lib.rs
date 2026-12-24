@@ -15,7 +15,8 @@
 //! time, and [`IndexedBuffer::fill_spans`] paints them. A [`Mask`] is a set of pixels: the usable pixels of a canvas that is not a full
 //! rectangle, built from a [`Shape`] or from the alpha channel of an image, or a selection,
 //! built from shapes or with a magic wand and combined with set operations. A [`Selection`]
-//! is a mask with an `i32` offset, so it can move past the canvas edge and back.
+//! is a mask with an `i32` offset, so it can move past the canvas edge and back, and gives its
+//! outline as closed loops.
 //! [`Regions::find`] splits a canvas into connected areas of one palette index, each a
 //! [`Region`] with its size and bounding [`Rect`], and labels every pixel with its region.
 //!

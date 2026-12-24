@@ -49,6 +49,9 @@ pub enum SelectShape {
 /// clears the selection in [`SelectionMode::Replace`], as in other editors, and changes
 /// nothing in the other modes.
 ///
+/// Of the document only the canvas size matters: the layer, frame and color of the
+/// [`Context`] are not looked at and need not exist.
+///
 /// The selection tools change no pixel and no undo step; their updates have no changes and
 /// [`Update::selection`] set when the selection changed.
 ///

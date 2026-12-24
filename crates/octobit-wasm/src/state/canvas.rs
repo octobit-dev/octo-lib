@@ -305,13 +305,15 @@ impl State {
 
     /// Puts the pixels of the line from (`x0`, `y0`) to (`x1`, `y1`), both included, into the
     /// word output as x, y pairs in drawing order, and returns the number of words. The
-    /// words hold signed coordinates in two's complement.
+    /// words hold signed coordinates in two's complement. A line whose number of words does not
+    /// fit in the returned `i32` fails before any is written.
     pub(crate) fn line(&mut self, [x0, y0, x1, y1]: [i32; 4]) -> Result<i32, Code> {
         let pixels = line((x0, y0), (x1, y1));
         let len = pixels
             .size_hint()
             .1
             .and_then(|len| len.checked_mul(2))
+            .filter(|&len| i32::try_from(len).is_ok())
             .ok_or(Code::OutOfMemory)?;
         self.word_output.clear();
         self.word_output
@@ -1066,6 +1068,8 @@ mod tests {
             state.line([i32::MIN, 0, i32::MAX, 0]),
             Err(Code::OutOfMemory)
         );
+        // 2^30 pixels are 2^31 words, one more than fits in i32.
+        assert_eq!(state.line([0, 0, (1 << 30) - 1, 0]), Err(Code::OutOfMemory));
     }
 
     fn set_words(state: &mut State, words: &[u32]) {
