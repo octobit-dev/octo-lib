@@ -14,10 +14,25 @@ let loading = null;
 const COLOR_MODES = { indexed: 0, rgba: 1 };
 const LAYER_KINDS = { indexed: 0, rgba: 1, group: 2 };
 const KIND_NAMES = ['indexed', 'rgba', 'group'];
+// Blend modes by name, with their numbers in .octo (spec/octo.md, 5.3).
+const BLEND_MODES = {
+  normal: 0,
+  multiply: 1,
+  screen: 2,
+  overlay: 3,
+  darken: 4,
+  lighten: 5,
+  'hard-light': 8,
+  difference: 10,
+  exclusion: 11,
+  addition: 16,
+  subtract: 17,
+};
+const BLEND_NAMES = Object.fromEntries(Object.entries(BLEND_MODES).map(([name, mode]) => [mode, name]));
 const CHANGE_KINDS = ['pixels', 'cel', 'layer', 'layers', 'frames', 'canvas', 'palette', 'color-mode'];
 const PLACES = ['above', 'below', 'inside'];
 const NO_TRANSPARENT_INDEX = 256;
-const LAYER_WORDS = 7;
+const LAYER_WORDS = 8;
 const CHANGE_WORDS = 7;
 
 const encoder = new TextEncoder();
@@ -97,7 +112,7 @@ function layerList(length) {
   let at = 0;
   let offset = 0;
   while (at < list.length) {
-    const [layer, parent, kind, flags, opacity, count, nameLength] = list.subarray(at, at + LAYER_WORDS);
+    const [layer, parent, kind, flags, opacity, blend, count, nameLength] = list.subarray(at, at + LAYER_WORDS);
     at += LAYER_WORDS;
     result.push({
       id: layer,
@@ -106,6 +121,7 @@ function layerList(length) {
       visible: (flags & 1) !== 0,
       locked: (flags & 2) !== 0,
       opacity,
+      blendMode: BLEND_NAMES[blend],
       parent: parent === 0 ? null : parent,
       children: Array.from(list.subarray(at, at + count)),
     });
@@ -295,6 +311,12 @@ export class Document {
     id(layer);
     integer(opacity, 'opacity', 0, 255);
     return changes(check(lib().octo_document_set_opacity(this.#handle, layer, opacity)));
+  }
+
+  setBlendMode(layer, mode) {
+    id(layer);
+    const code = choose(BLEND_MODES, mode, 'blend mode');
+    return changes(check(lib().octo_document_set_blend_mode(this.#handle, layer, code)));
   }
 
   addFrame(index = this.frameCount) {

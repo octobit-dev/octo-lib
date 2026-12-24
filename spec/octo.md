@@ -349,7 +349,7 @@ Flags:
 
 #### 4.4.1 Layer kinds
 
-- Pixel (0): at most one cel per frame, indexed or RGBA. Its children, if any, are clipped to its pixels, as in the engine and in Studio: they are composited on their own, their alpha is multiplied by the base pixel's alpha, and the result goes over the base pixel (5.4). A PSD clipping group imports as this structure.
+- Pixel (0): at most one cel per frame, indexed or RGBA. Its children, if any, are clipped to its pixels: they draw onto the base pixels with their own blend modes, their alpha multiplied by the base pixel's alpha (5.4). A PSD clipping group imports as this structure.
 - Group (1): children, no cels.
 - Tilemap (2): at most one cel per frame, whose image has format 2 (tile references into the layer's tileset). It is rendered to pixels (4.7), then composited like a pixel layer.
 - Adjustment (3): no cels, no children. It changes the backdrop below it inside its parent (section 5.4, step 6).
@@ -535,6 +535,8 @@ Compositing always uses the stored sRGB bytes. Like Aseprite, we carry the profi
 
 The composite of a frame is defined to the bit; every conforming reader produces the same bytes. The engine's source-over in `composite.rs` is the reference for mode 0, and every other mode reduces to it when its blend function returns the source.
 
+A pixel with alpha 0 has no color: every step below that ends with alpha 0 stores `(0, 0, 0, 0)`. Source-over (5.2) and the blend modes (5.3) cannot break it over a destination that follows it, since a source alpha above 0 gives a result alpha of at least 1. The group mix (5.4, step 5) and the adjustment mix (step 6) can end at alpha 0 and apply the rule there.
+
 ### 5.1 Integer helpers
 
 Values are bytes 0 to 255, intermediates `u32`, and `/` is integer division rounding toward zero.
@@ -574,28 +576,28 @@ then source-over of (m.r, m.g, m.b, sa) with opacity op over d, as in 5.2
 
 For normal, `B(d, s) = s`, so `m.c = (255 * s.c + 127) / 255 = s.c`: exactly the engine's source-over. Over a transparent backdrop (`da = 0`) every mode gives the source color.
 
-Mode numbers are Aseprite's, so imports keep them. Status: "engine" is in `composite.rs` now; "2.0" is defined here and the engine must implement it before files may use it; "reserved" comes in a later minor version.
+Mode numbers are Aseprite's, so imports keep them. Status: "engine" is in `composite.rs` now and in version 2.0 files; "reserved" comes in a later minor version.
 
 | Value | Mode | `B(d, s)` on bytes | PSD key | Status |
 | --- | --- | --- | --- | --- |
 | 0 | normal | `s` | `norm` | engine |
-| 1 | multiply | `mul255(d, s)` | `mul ` | 2.0 |
-| 2 | screen | `d + s - mul255(d, s)` | `scrn` | 2.0 |
-| 3 | overlay | `hard_light(s, d)`, the arguments swapped | `over` | 2.0 |
-| 4 | darken | `min(d, s)` | `dark` | 2.0 |
-| 5 | lighten | `max(d, s)` | `lite` | 2.0 |
+| 1 | multiply | `mul255(d, s)` | `mul ` | engine |
+| 2 | screen | `d + s - mul255(d, s)` | `scrn` | engine |
+| 3 | overlay | `hard_light(s, d)`, the arguments swapped | `over` | engine |
+| 4 | darken | `min(d, s)` | `dark` | engine |
+| 5 | lighten | `max(d, s)` | `lite` | engine |
 | 6 | color dodge | `0` if `d == 0`; `255` if `s == 255`; else `min(255, div_round(d * 255, 255 - s))` | `div ` | reserved |
 | 7 | color burn | `255` if `d == 255`; `0` if `s == 0`; else `255 - min(255, div_round((255 - d) * 255, s))` | `idiv` | reserved |
-| 8 | hard light | `hard_light(d, s)`, below | `hLit` | 2.0 |
+| 8 | hard light | `hard_light(d, s)`, below | `hLit` | engine |
 | 9 | soft light | needs a square root; an integer square root is planned | `sLit` | reserved |
-| 10 | difference | `abs(d - s)` | `diff` | 2.0 |
-| 11 | exclusion | `(255 * (d + s) - 2 * d * s + 127) / 255` | `smud` | 2.0 |
+| 10 | difference | `abs(d - s)` | `diff` | engine |
+| 11 | exclusion | `(255 * (d + s) - 2 * d * s + 127) / 255` | `smud` | engine |
 | 12 | hue | non-separable; luminance as `(30 r + 59 g + 11 b) / 100` in integers | `hue ` | reserved |
 | 13 | saturation | non-separable | `sat ` | reserved |
 | 14 | color | non-separable | `colr` | reserved |
 | 15 | luminosity | non-separable | `lum ` | reserved |
-| 16 | addition | `min(255, d + s)` | `lddg` (linear dodge) | 2.0 |
-| 17 | subtract | `max(0, d - s)` | `fsub` | 2.0 |
+| 16 | addition | `min(255, d + s)` | `lddg` (linear dodge) | engine |
+| 17 | subtract | `max(0, d - s)` | `fsub` | engine |
 | 18 | divide | needs a defined result for `s == 0` | `fdiv` | reserved |
 | 64 | pass through | groups only: children blend into the backdrop directly | `pass` | reserved |
 
@@ -616,9 +618,23 @@ To composite frame `f`, draw the root list onto a transparent canvas. Each list 
 1. Skip invisible layers, layers with opacity 0 and reference layers.
 2. A layer at position `p` in its list (0 at the bottom) sorts by `p + z`, then `z`, then `p`, where `z` is the z-index of its cel in frame `f` (0 without a cel, and for groups and adjustments). This follows Aseprite's description of the z-index; its behavior across groups needs checking against Aseprite before 2.0 is frozen.
 3. A pixel or tilemap layer without children draws its cel in frame `f`, if any. Per covered canvas pixel, source alpha is `mul255(pixel alpha, mask)`, with `mask` the layer mask value there (255 with no mask or a disabled one), and opacity is `mul255(layer opacity, cel opacity)`. Then 5.3 with the layer's blend mode. Indexed pixels turn into their palette color first; the transparent index draws nothing.
-4. A pixel layer with children copies its cel's pixels into a buffer `base`, masked as in step 3 (alpha only, no opacity). Its children are composited into a transparent buffer `kids` by these same rules. Per pixel, `kids` alpha becomes `mul255(kids alpha, base alpha)`, and `kids` is drawn over `base` with normal source-over at opacity 255. Then `base` goes into the destination with opacity `mul255(layer opacity, cel opacity)` and the layer's blend mode. This is `composite.rs` today.
-5. A group with normal blend, opacity 255 and no enabled mask draws its children straight into the destination. Any other group is isolated: children into a transparent buffer, mask the buffer, draw it with the group's opacity and blend mode. That is the engine's rule today, spelled out so every reader rounds the same way.
-6. An adjustment layer computes the adjusted color `q` (4.4.2) for each pixel `p` drawn so far, meaning the backdrop inside its parent or inside its group's isolated buffer. With `t = mul255(opacity, mask)`, each of the four channels becomes `((255 - t) * p.c + t * q.c + 127) / 255`, which is exactly `q` at `t = 255`. Non-normal blend modes on adjustment layers are reserved.
+4. A pixel layer with children copies its cel's pixels into a buffer `base`, masked as in step 3 (alpha only, no opacity), and keeps the alpha of every `base` pixel as `clip` before any child draws. Its children then draw into `base` by these same rules, clipped: wherever a layer of the clipped list draws a source pixel with alpha `sa`, that alpha first becomes `mul255(sa, clip)` at that pixel, before 5.3 and before opacity. Each child so blends with the colors of `base` by its own mode and opacity, and never reaches past it; the backdrop below the layer takes no part. A normal group among the children (step 5) passes the same `clip` to its children. An isolated group among them composites its children unclipped into its own buffer, and that buffer is clipped when it is drawn. A child with children of its own clips them to its own pixels, and its `base` is clipped when it is drawn. Then `base` goes into the destination with opacity `mul255(layer opacity, cel opacity)` and the layer's blend mode. With normal children over opaque base pixels this is the same picture as compositing the children on their own first, up to rounding.
+5. A group with normal blend passes through at every opacity. Copy the destination into a buffer `q`; the children draw into `q` by these rules, with the `clip` of the list the group is in, if any. Then each destination pixel `p` becomes, with `t = mul255(opacity, mask)` (`mask` 255 with no mask or a disabled one):
+
+   ```
+   if t == 255:   p = q
+   otherwise:
+     wp = (255 - t) * p.a
+     wq = t * q.a
+     w  = wp + wq
+     if w < 128:  p = (0, 0, 0, 0)       the alpha below rounds to 0
+     otherwise:
+       each color channel c:  p.c = div_round(wp * p.c + wq * q.c, w)
+       p.a = (w + 127) / 255
+   ```
+
+   At `t = 255` the children draw straight into the destination. In a group without adjustment layers, at `t = 254` every byte is within 1 of `q`, because drawing never lowers alpha there, so `q.a >= p.a`; a palette swap (4.4.2) can lower it. Where `p` and `q` have the same alpha this is the channel mix of step 6; the alpha weights keep a transparent backdrop from darkening the group's colors. Normal children give the same picture as an isolated group, up to rounding. A group with any other mode is isolated: children into a transparent buffer, mask the buffer, draw it with the group's opacity and blend mode (and the `clip` of its list, if any).
+6. An adjustment layer computes the adjusted color `q` (4.4.2) for each pixel `p` drawn so far in the buffer its list draws into: the destination, a normal group's copy, an isolated group's buffer or a clipped `base`. With `t = mul255(opacity, mask)`, and inside a clipped list `t = mul255(t, clip)`, each of the four channels becomes `((255 - t) * p.c + t * q.c + 127) / 255`, which is exactly `q` at `t = 255`. If the alpha ends at 0, the pixel is `(0, 0, 0, 0)`. Non-normal blend modes on adjustment layers are reserved.
 
 Pixels outside the canvas are not composited.
 
@@ -901,7 +917,7 @@ Chunks keep CRC-32 against damage. History uses a SHA-256 chain and SHA-256 stat
 
 ### 10.6 Blend modes in 2.0
 
-The 11 modes marked 2.0 in 5.3, all with integer formulas that can be tested over every input pair. The others stay reserved until each has an exact integer definition.
+The 11 modes marked engine in 5.3, all with integer formulas that can be tested over every input pair. The others stay reserved until each has an exact integer definition.
 
 ### 10.7 File extension and MIME type
 

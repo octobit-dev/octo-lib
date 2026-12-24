@@ -9,6 +9,13 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-editor`: `Editor`, driven by pointer events and commands, with undo for pixels and selections, edits queued during a stroke, and the rectangles to redraw.
 - `octobit-core`: `Document::recorded_steps` counts the undo steps a document has recorded.
 - `octobit-core`: `Document::frame_key` follows a frame while frames are added, removed and moved.
+- `octobit-core`: `BlendMode` with the 11 blend modes of `.octo` 2.0, `Document::set_blend_mode` and `Layer::blend_mode`; `.octo` files keep them.
+- `@octobit-dev/lib/document` and `octobit` on PyPI: `setBlendMode` and `set_blend_mode`, and `blendMode` and `blend_mode` on layers.
+- `octobit-core`: `write_v1` refuses a layer with a blend mode other than normal with `OctoError::BlendMode`.
+
+### Changed
+
+- `octobit-core`: clipped layers blend with their parent's pixels, and a normal group mixes its children with the layers below it at every opacity.
 
 ## [0.6.0] - 2026-12-24
 

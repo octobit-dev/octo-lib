@@ -1,8 +1,8 @@
 //! Tests of documents: layer operations, frames, compositing and history.
 
 use octobit_core::{
-    BufferError, Change, Document, DocumentError, Flip, LayerId, LayerKind, Palette, PixelFormat,
-    Place, Rect, Rgba8,
+    BlendMode, BufferError, Change, Document, DocumentError, Flip, LayerId, LayerKind, Palette,
+    PixelFormat, Place, Rect, Rgba8,
 };
 use proptest::prelude::*;
 
@@ -210,26 +210,235 @@ fn layer_properties_change_and_undo() {
     doc.set_locked(a, true).unwrap();
     doc.set_collapsed(a, true).unwrap();
     doc.set_opacity(a, 128).unwrap();
+    assert_eq!(
+        doc.set_blend_mode(a, BlendMode::Screen),
+        Ok(vec![Change::Layer(a)])
+    );
     let layer = doc.layer(a).unwrap();
     assert_eq!(layer.name(), "ink");
     assert!(!layer.visible() && layer.locked() && layer.collapsed());
     assert_eq!(layer.opacity(), 128);
+    assert_eq!(layer.blend_mode(), BlendMode::Screen);
 
     // Setting the same value records no step.
     doc.set_opacity(a, 128).unwrap();
-    assert_eq!(undo_count(&mut doc.clone()), 5);
+    assert_eq!(doc.set_blend_mode(a, BlendMode::Screen), Ok(vec![]));
+    assert_eq!(undo_count(&mut doc.clone()), 6);
 
-    for _ in 0..5 {
+    for _ in 0..6 {
         assert_eq!(doc.undo(), Ok(vec![Change::Layer(a)]));
     }
     let layer = doc.layer(a).unwrap();
     assert_eq!(layer.name(), "a");
     assert!(layer.visible() && !layer.locked() && !layer.collapsed());
     assert_eq!(layer.opacity(), 255);
+    assert_eq!(layer.blend_mode(), BlendMode::Normal);
     assert_eq!(
         doc.set_visible(LayerId::new(7), true),
         Err(DocumentError::UnknownLayer(LayerId::new(7)))
     );
+    assert_eq!(
+        doc.set_blend_mode(LayerId::new(7), BlendMode::Darken),
+        Err(DocumentError::UnknownLayer(LayerId::new(7)))
+    );
+}
+
+#[test]
+fn blend_modes_apply_to_layers_groups_and_clipped_layers() {
+    let gray = [128, 128, 128, 255];
+    let mut doc = Document::new(1, 1).unwrap();
+    let back = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, back, 0, [200, 100, 0, 255]);
+    let top = doc.add_layer("top", Place::Top, PixelFormat::Rgba).unwrap();
+    fill(&mut doc, top, 0, gray);
+    doc.set_blend_mode(top, BlendMode::Multiply).unwrap();
+    // mul255(200, 128) = 100, mul255(100, 128) = 50.
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(100, 50, 0));
+
+    // A group with a blend mode composites its children on their own: white over gray
+    // inside it, then multiplied, keeps the backdrop. Without isolation, white would cover it.
+    let group = doc.add_group("group", Place::Top).unwrap();
+    doc.move_layer(top, Place::Inside(group)).unwrap();
+    doc.set_blend_mode(top, BlendMode::Normal).unwrap();
+    let white = doc
+        .add_layer("white", Place::Inside(group), PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, white, 0, [255; 4]);
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(255, 255, 255));
+    doc.set_blend_mode(group, BlendMode::Multiply).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(200, 100, 0));
+
+    // Clipped layers draw onto the pixels of their parent with their own modes (spec/octo.md
+    // 5.4, step 4): darken of red over gray is (128, 0, 0). Then the parent blends with its
+    // own mode: addition over the back gives (255, 100, 0).
+    let mut doc = Document::new(1, 1).unwrap();
+    let back = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, back, 0, [200, 100, 0, 255]);
+    let base = doc
+        .add_layer("base", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, base, 0, gray);
+    let child = doc
+        .add_layer("child", Place::Inside(base), PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, child, 0, [255, 0, 0, 255]);
+    doc.set_blend_mode(child, BlendMode::Darken).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(128, 0, 0));
+    doc.set_blend_mode(base, BlendMode::Addition).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(255, 100, 0));
+}
+
+#[test]
+fn clipped_layers_blend_with_their_parent_and_stay_inside_it() {
+    // Two pixels: the base covers only the left one, half transparent there in row 1.
+    let mut doc = Document::new(2, 2).unwrap();
+    let back = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, back, 0, [200, 100, 0, 255]);
+    let base = doc
+        .add_layer("base", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    let pixels = [[128, 128, 128, 255], [128, 128, 128, 128]].concat();
+    doc.write_rgba(base, 0, rect(0, 0, 1, 2), &pixels, None)
+        .unwrap();
+    let shadow = doc
+        .add_layer("shadow", Place::Inside(base), PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, shadow, 0, [100, 100, 100, 255]);
+    doc.set_blend_mode(shadow, BlendMode::Multiply).unwrap();
+    // mul255(128, 100) = 50: the shadow darkens the base and not the back.
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(50, 50, 50));
+    assert_eq!(pixel(&doc, 0, 1, 0), Rgba8::opaque(200, 100, 0));
+    // Over the half transparent base the shadow gets alpha 128. Multiply mixes by the base
+    // alpha, (127 * 100 + 128 * 50) / 255 = 74.9, and source-over of 75 at alpha 128 over
+    // the base gives (75 * 32640 + 128 * 16256) / 48896 = 92.6 at alpha 192.
+    let mut alone = doc.clone();
+    alone.set_visible(back, false).unwrap();
+    assert_eq!(
+        alone.composite(0, rect(0, 1, 1, 1)).unwrap().get(0, 0),
+        Some(Rgba8::new(93, 93, 93, 192))
+    );
+    assert_eq!(pixel(&doc, 0, 0, 1), Rgba8::opaque(119, 95, 70));
+
+    // A normal clipped layer at full alpha replaces the base color, as before.
+    doc.set_blend_mode(shadow, BlendMode::Normal).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(100, 100, 100));
+    assert_eq!(pixel(&doc, 0, 1, 0), Rgba8::opaque(200, 100, 0));
+}
+
+#[test]
+fn normal_groups_pass_through_at_every_opacity() {
+    let mut doc = Document::new(1, 1).unwrap();
+    let back = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, back, 0, [200, 100, 0, 255]);
+    let group = doc.add_group("group", Place::Top).unwrap();
+    let gray = doc
+        .add_layer("gray", Place::Inside(group), PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, gray, 0, [128, 128, 128, 255]);
+    doc.set_blend_mode(gray, BlendMode::Multiply).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(100, 50, 0));
+    // The multiply result mixes with the back: (127 * 200 + 128 * 100) / 255 = 149.8.
+    doc.set_opacity(group, 128).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(150, 75, 0));
+    doc.set_opacity(group, 254).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(100, 50, 0));
+    // A group with another mode is isolated: the multiply child sees a transparent buffer.
+    doc.set_blend_mode(group, BlendMode::Lighten).unwrap();
+    doc.set_opacity(group, 255).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(200, 128, 128));
+
+    // Over transparent pixels a group below full opacity keeps its colors.
+    let mut doc = Document::new(1, 1).unwrap();
+    let group = doc.add_group("group", Place::Top).unwrap();
+    let red = doc
+        .add_layer("red", Place::Inside(group), PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, red, 0, [255, 0, 0, 255]);
+    doc.set_opacity(group, 128).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::new(255, 0, 0, 128));
+
+    // A mix whose alpha rounds to 0 leaves no color behind.
+    fill(&mut doc, red, 0, [200, 10, 30, 1]);
+    doc.set_opacity(group, 100).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::new(0, 0, 0, 0));
+}
+
+#[test]
+fn merging_draws_layers_with_their_blend_modes() {
+    let mut doc = Document::new(1, 1).unwrap();
+    let back = doc
+        .add_layer("back", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    fill(&mut doc, back, 0, [200, 100, 0, 255]);
+    let top = doc.add_layer("top", Place::Top, PixelFormat::Rgba).unwrap();
+    fill(&mut doc, top, 0, [10, 20, 30, 255]);
+    doc.set_blend_mode(top, BlendMode::Difference).unwrap();
+    doc.set_blend_mode(back, BlendMode::Screen).unwrap();
+    doc.merge_down(top).unwrap();
+    assert_eq!(doc.roots(), [back]);
+    let layer = doc.layer(back).unwrap();
+    assert_eq!(layer.blend_mode(), BlendMode::Screen);
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(190, 80, 30));
+
+    let palette = Palette::new(vec![Rgba8::opaque(1, 2, 3), Rgba8::opaque(4, 5, 6)]).unwrap();
+    let mut doc = Document::with_palette(1, 1, palette, None).unwrap();
+    doc.add_layer("low", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    let high = doc
+        .add_layer("high", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    doc.write_indexed(high, 0, rect(0, 0, 1, 1), &[1], None)
+        .unwrap();
+    doc.set_blend_mode(high, BlendMode::Lighten).unwrap();
+    assert_eq!(doc.merge_down(high), Err(DocumentError::IndexedBlend(high)));
+}
+
+#[test]
+fn merging_keeps_the_picture_only_over_an_opaque_normal_layer() {
+    let layers = |colors: &[([u8; 4], BlendMode)]| {
+        let mut doc = Document::new(1, 1).unwrap();
+        let ids: Vec<_> = colors
+            .iter()
+            .map(|&(color, mode)| {
+                let id = doc.add_layer("l", Place::Top, PixelFormat::Rgba).unwrap();
+                if color[3] > 0 {
+                    fill(&mut doc, id, 0, color);
+                }
+                doc.set_blend_mode(id, mode).unwrap();
+                id
+            })
+            .collect();
+        (doc, ids)
+    };
+    let back = ([200, 100, 0, 255], BlendMode::Normal);
+    let gray = ([128, 128, 128, 255], BlendMode::Multiply);
+
+    // An opaque normal layer receives a multiply layer: the picture stays.
+    let (mut doc, ids) = layers(&[back, ([90, 90, 250, 255], BlendMode::Normal), gray]);
+    let before = pixel(&doc, 0, 0, 0);
+    doc.merge_down(ids[2]).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), before);
+
+    // An empty layer receives it: the gray no longer multiplies the back.
+    let (mut doc, ids) = layers(&[back, ([0; 4], BlendMode::Normal), gray]);
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(100, 50, 0));
+    doc.merge_down(ids[2]).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(128, 128, 128));
+
+    // A multiply layer receives a normal one: the merged blue is multiplied by the back.
+    let white = ([255; 4], BlendMode::Multiply);
+    let (mut doc, ids) = layers(&[back, white, ([0, 0, 255, 255], BlendMode::Normal)]);
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(0, 0, 255));
+    doc.merge_down(ids[2]).unwrap();
+    assert_eq!(pixel(&doc, 0, 0, 0), Rgba8::opaque(0, 0, 0));
 }
 
 #[test]
@@ -986,6 +1195,7 @@ enum Op {
     RemoveCel(usize, usize),
     MoveCel(usize, usize, i32, i32),
     CelOpacity(usize, usize, u8),
+    Blend(usize, usize),
     PaletteColor(u8, u8),
     Palette(usize),
     Transparent(Option<u8>),
@@ -1022,6 +1232,7 @@ fn op() -> impl Strategy<Value = Op> {
         (i(), i()).prop_map(|(a, f)| Op::RemoveCel(a, f)),
         (i(), i(), -5i32..5, -4i32..4).prop_map(|(a, f, x, y)| Op::MoveCel(a, f, x, y)),
         (i(), i(), any::<u8>()).prop_map(|(a, f, o)| Op::CelOpacity(a, f, o)),
+        (i(), 0..BlendMode::ALL.len()).prop_map(|(a, m)| Op::Blend(a, m)),
         (0u8..5, any::<u8>()).prop_map(|(i, v)| Op::PaletteColor(i, v)),
         (1usize..6).prop_map(Op::Palette),
         prop::option::of(0u8..6).prop_map(Op::Transparent),
@@ -1174,6 +1385,9 @@ fn apply_with(doc: &mut Document, op: &Op, changes: &mut Vec<Change>) -> bool {
         Op::CelOpacity(a, f, o) => {
             let f = frame(*f);
             keep(doc.set_cel_opacity(pick(*a).unwrap_or(missing), f, *o))
+        }
+        Op::Blend(a, m) => {
+            keep(doc.set_blend_mode(pick(*a).unwrap_or(missing), BlendMode::ALL[*m]))
         }
         Op::PaletteColor(i, v) => keep(doc.set_palette_color(*i, Rgba8::new(*v, 9, 255 - *v, *v))),
         Op::Palette(len) => {

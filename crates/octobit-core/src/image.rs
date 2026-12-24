@@ -288,6 +288,21 @@ pub(crate) fn for_overlap(
     src_bpp: usize,
     mut f: impl FnMut(&mut [u8], &[u8]),
 ) {
+    for_overlap_at(dst, dst_area, dst_bpp, src, src_area, src_bpp, |_, d, s| {
+        f(d, s)
+    });
+}
+
+/// [`for_overlap`] that also passes `f` the index in `dst` of the first pixel of the row.
+pub(crate) fn for_overlap_at(
+    dst: &mut [u8],
+    dst_area: Area,
+    dst_bpp: usize,
+    src: &[u8],
+    src_area: Area,
+    src_bpp: usize,
+    mut f: impl FnMut(usize, &mut [u8], &[u8]),
+) {
     let overlap = dst_area.intersect(src_area);
     let to_usize = |v: i64| usize::try_from(v).ok();
     let (Some(width), Some(height)) = (to_usize(overlap.width), to_usize(overlap.height)) else {
@@ -323,13 +338,14 @@ pub(crate) fn for_overlap(
         ) else {
             return;
         };
+        let pixel = d / dst_bpp.max(1);
         let (Some(d), Some(s)) = (
             d.checked_add(dst_len).and_then(|end| dst.get_mut(d..end)),
             s.checked_add(src_len).and_then(|end| src.get(s..end)),
         ) else {
             continue;
         };
-        f(d, s);
+        f(pixel, d, s);
     }
 }
 

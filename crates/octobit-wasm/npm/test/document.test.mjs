@@ -56,7 +56,7 @@ function assertComposites(doc, name) {
   }
 }
 
-const CORPUS = ['layers', 'animation', 'tiles', 'opaque', 'tiles-2d', 'stored-images', 'unknown-chunks', 'minor-version', 'ramps', 'meta-values'];
+const CORPUS = ['layers', 'animation', 'tiles', 'opaque', 'tiles-2d', 'stored-images', 'unknown-chunks', 'minor-version', 'ramps', 'meta-values', 'blend'];
 
 test('the corpus reads and composites as its PNGs', () => {
   for (const name of CORPUS) {
@@ -94,6 +94,86 @@ test('layers.octo has its structure', () => {
   info.free();
 });
 
+test('blend.octo has a blend mode on every layer', () => {
+  const { document: doc, info } = readOcto(file('blend.octo'), draft);
+  assert.deepEqual(doc.layers().map((l) => [l.name, l.blendMode]), [
+    ['back', 'normal'],
+    ['Normal', 'normal'],
+    ['Multiply', 'multiply'],
+    ['Screen', 'screen'],
+    ['Overlay', 'overlay'],
+    ['Darken', 'darken'],
+    ['Lighten', 'lighten'],
+    ['HardLight', 'hard-light'],
+    ['Difference', 'difference'],
+    ['Exclusion', 'exclusion'],
+    ['Addition', 'addition'],
+    ['Subtract', 'subtract'],
+    ['dots', 'difference'],
+    ['group', 'multiply'],
+    ['base', 'normal'],
+    ['light', 'screen'],
+    ['fade', 'normal'],
+    ['patch', 'normal'],
+    ['shadow', 'multiply'],
+  ]);
+  // The file has a layer in every mode of the engine, and each one has a name that
+  // setBlendMode takes back.
+  const names = [...new Set(doc.layers().map((l) => l.blendMode))];
+  assert.equal(names.length, 11);
+  const back = doc.layers()[0].id;
+  for (const name of names) {
+    assert.equal(typeof name, 'string');
+    doc.setBlendMode(back, name);
+    assert.equal(doc.layer(back).blendMode, name);
+  }
+  doc.free();
+  info.free();
+});
+
+test('a normal group mixes with the layers below it by its opacity', () => {
+  const doc = Document.create(1, 1, 'rgba');
+  const rgba = (data) => ({ width: 1, height: 1, data: new Uint8Array(data) });
+  const back = doc.addLayer('back');
+  doc.writeRgba(back, 0, 0, 0, rgba([200, 100, 0, 255]));
+  const group = doc.addLayer('group', 'group');
+  const gray = doc.addLayer('gray', 'rgba', { inside: group });
+  doc.writeRgba(gray, 0, 0, 0, rgba([128, 128, 128, 255]));
+  doc.setBlendMode(gray, 'multiply');
+  assert.deepEqual([...doc.composite()], [100, 50, 0, 255]);
+  doc.setOpacity(group, 128);
+  assert.deepEqual([...doc.composite()], [150, 75, 0, 255]);
+  // A clipped layer mixes with its parent: darken of red over gray.
+  const child = doc.addLayer('child', 'rgba', { inside: gray });
+  doc.writeRgba(child, 0, 0, 0, rgba([255, 0, 0, 255]));
+  doc.setBlendMode(child, 'darken');
+  doc.setBlendMode(gray, 'normal');
+  doc.setOpacity(group, 255);
+  assert.deepEqual([...doc.composite()], [128, 0, 0, 255]);
+  doc.free();
+});
+
+test('setBlendMode changes the picture and undoes', () => {
+  const doc = Document.create(1, 1, 'rgba');
+  const rgba = (data) => ({ width: 1, height: 1, data: new Uint8Array(data) });
+  const back = doc.addLayer('back');
+  doc.writeRgba(back, 0, 0, 0, rgba([200, 100, 0, 255]));
+  const top = doc.addLayer('top');
+  doc.writeRgba(top, 0, 0, 0, rgba([128, 128, 128, 255]));
+  assert.equal(doc.layer(top).blendMode, 'normal');
+  assert.deepEqual(tuples(doc.setBlendMode(top, 'multiply')), [layerChange(top)]);
+  assert.deepEqual(tuples(doc.setBlendMode(top, 'multiply')), []);
+  assert.equal(doc.layer(top).blendMode, 'multiply');
+  assert.deepEqual([...doc.composite()], [100, 50, 0, 255]);
+  doc.setBlendMode(top, 'hard-light');
+  assert.equal(doc.layer(top).blendMode, 'hard-light');
+  doc.undo();
+  doc.undo();
+  assert.equal(doc.layer(top).blendMode, 'normal');
+  assert.deepEqual([...doc.composite()], [128, 128, 128, 255]);
+  doc.free();
+});
+
 test('animation.octo and opaque.octo have their structure', () => {
   const { document: doc } = readOcto(file('animation.octo'), draft);
   assert.deepEqual([doc.width, doc.height, doc.colorMode], [12, 8, 'rgba']);
@@ -110,7 +190,7 @@ test('animation.octo and opaque.octo have their structure', () => {
 });
 
 test('canonical files rewrite byte for byte', () => {
-  for (const name of ['layers', 'animation', 'tiles', 'opaque', 'tiles-2d']) {
+  for (const name of ['layers', 'animation', 'tiles', 'opaque', 'tiles-2d', 'blend']) {
     const bytes = file(`${name}.octo`);
     const { document, info } = readOcto(bytes, draft);
     assert.deepEqual(writeOcto(document, info), bytes, name);
@@ -416,6 +496,9 @@ test('arguments of the wrong form throw RangeError', () => {
     assert.throws(() => doc.setVisible(bad, true), RangeError);
   }
   assert.throws(() => doc.setOpacity(ink, 256), RangeError);
+  for (const bad of ['color-dodge', 'Multiply', 1, undefined, 'toString']) {
+    assert.throws(() => doc.setBlendMode(ink, bad), RangeError);
+  }
   assert.throws(() => doc.setVisible(ink, 1), RangeError);
   assert.throws(() => doc.addLayer('x', 'indexed', { above: ink, below: ink }), RangeError);
   assert.throws(() => doc.moveLayer(ink, { inside: ink, above: ink }), RangeError);

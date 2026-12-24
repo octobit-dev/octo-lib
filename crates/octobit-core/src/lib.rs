@@ -90,6 +90,7 @@ mod template;
 mod trig;
 
 pub use color::{LinearRgb, Oklab, Rgba8};
+pub use composite::BlendMode;
 pub use document::{
     Cel, Change, Document, DocumentError, Flip, Layer, LayerId, LayerKind, Place, StepToken,
 };

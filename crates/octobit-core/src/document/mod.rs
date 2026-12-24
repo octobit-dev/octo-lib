@@ -233,11 +233,16 @@ impl Touched {
 /// # Compositing
 ///
 /// [`composite`](Self::composite) blends visible layers bottom to top with integer
-/// source-over arithmetic, the same on every target. Indexed pixels turn into their palette
-/// color first. A cel's opacity multiplies its layer's opacity, which multiplies the pixel
-/// alpha. A group below full opacity is composited on its own and then blended with its
-/// opacity, as Studio does; a group at full opacity draws its children directly, which
-/// gives the same colors up to rounding. Hidden layers and their subtrees are skipped.
+/// arithmetic, the same on every target, as spec/octo.md section 5 defines to the bit.
+/// Indexed pixels turn into their palette color first. A cel's opacity multiplies its
+/// layer's opacity, which multiplies the pixel alpha. Each layer mixes with what is below it
+/// by its [`BlendMode`](crate::BlendMode). Layers clipped to a pixel layer draw onto its
+/// pixels with their own modes, their alpha multiplied by its alpha, and the result blends
+/// with the pixel layer's opacity and mode. A normal group draws its children onto the
+/// layers below it and then mixes the result with them by its opacity, so at full opacity
+/// it changes nothing. A group with another mode composites its children on their own and
+/// blends the result with its opacity and mode. Hidden layers and their subtrees are
+/// skipped.
 ///
 /// # History
 ///

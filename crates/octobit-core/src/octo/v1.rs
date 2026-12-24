@@ -19,7 +19,8 @@ use crate::indexed::pixel_count;
 use crate::palette_file::parse_hex_color;
 use crate::png::{decode_rgba, encode_rgba};
 use crate::{
-    Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat, Rgba8, RgbaBuffer,
+    BlendMode, Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat, Rgba8,
+    RgbaBuffer,
 };
 
 const MAGIC: &[u8; 4] = b"OCTO";
@@ -399,10 +400,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<(Document, V1Info), OctoError> {
 /// Returns [`OctoError::NoLayers`] for a document without layers,
 /// [`OctoError::TooManyFrames`] for a document with more than one frame, which also rules
 /// out linked cels, [`OctoError::IndexedLayer`] for an indexed layer,
-/// [`OctoError::CelOpacity`] for a cel opacity below 255, [`OctoError::OffCanvas`] for a
-/// pixel that is not empty outside the canvas, [`OctoError::Png`] if a layer cannot be
-/// encoded and [`OctoError::Limit`] with [`Limit::Length`] if a part does not
-/// fit the lengths of the format.
+/// [`OctoError::CelOpacity`] for a cel opacity below 255, [`OctoError::BlendMode`] for a
+/// blend mode other than normal, [`OctoError::OffCanvas`] for a pixel that is not empty
+/// outside the canvas, [`OctoError::Png`] if a layer cannot be encoded and
+/// [`OctoError::Limit`] with [`Limit::Length`] if a part does not fit the lengths of the
+/// format.
 pub fn write_v1(doc: &Document, info: &V1Info) -> Result<Vec<u8>, OctoError> {
     let model = doc.model();
     if model.roots.is_empty() {
@@ -414,6 +416,14 @@ pub fn write_v1(doc: &Document, info: &V1Info) -> Result<Vec<u8>, OctoError> {
         });
     }
     let order = model.panel_order();
+    if let Some(&id) = order.iter().find(|id| {
+        model
+            .layers
+            .get(id)
+            .is_some_and(|layer| layer.props.blend != BlendMode::Normal)
+    }) {
+        return Err(OctoError::BlendMode(id));
+    }
     let active = info
         .active_layer
         .and_then(|id| order.iter().position(|&l| l == id))

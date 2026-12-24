@@ -3,7 +3,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use octobit_core::{Document, Palette, PixelFormat, Place, Rect, Rgba8};
+use octobit_core::{BlendMode, Document, Palette, PixelFormat, Place, Rect, Rgba8};
 
 /// A random byte stream from a fixed seed (xorshift32).
 fn bytes(seed: u32) -> impl FnMut() -> u8 {
@@ -70,6 +70,30 @@ fn document(size: u32, format: PixelFormat) -> Document {
     doc
 }
 
+/// A square RGBA document with one layer and 3 layers clipped to it, in normal, multiply
+/// and screen mode, all covering the canvas.
+fn clipped(size: u32) -> Document {
+    let mut doc = Document::with_palette(size, size, palette(), Some(0)).unwrap();
+    let whole = rect(0, 0, size, size);
+    let base = doc
+        .add_layer("base", Place::Top, PixelFormat::Rgba)
+        .unwrap();
+    doc.write_rgba(base, 0, whole, &rgba_noise(size, 1), None)
+        .unwrap();
+    for (i, mode) in [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen]
+        .into_iter()
+        .enumerate()
+    {
+        let layer = doc
+            .add_layer("child", Place::Inside(base), PixelFormat::Rgba)
+            .unwrap();
+        doc.write_rgba(layer, 0, whole, &rgba_noise(size, i as u32 + 2), None)
+            .unwrap();
+        doc.set_blend_mode(layer, mode).unwrap();
+    }
+    doc
+}
+
 fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
     Rect {
         x,
@@ -93,6 +117,28 @@ fn composite(c: &mut Criterion) {
     });
     let doc = document(512, PixelFormat::Indexed);
     c.bench_function("composite 512x512, 8 indexed layers and a group", |b| {
+        b.iter(|| doc.composite(0, black_box(rect(0, 0, 512, 512))))
+    });
+    for format in [PixelFormat::Rgba, PixelFormat::Indexed] {
+        let mut doc = document(512, format);
+        let layers: Vec<_> = doc.roots().to_vec();
+        for id in layers {
+            doc.set_blend_mode(id, BlendMode::Multiply).unwrap();
+        }
+        c.bench_function(
+            &format!("composite 512x512, {format:?} layers and a group in multiply mode"),
+            |b| b.iter(|| doc.composite(0, black_box(rect(0, 0, 512, 512)))),
+        );
+    }
+    let mut doc = document(512, PixelFormat::Rgba);
+    let group = doc.roots()[0];
+    doc.set_opacity(group, 255).unwrap();
+    c.bench_function(
+        "composite 512x512, 8 layers and a group at opacity 255",
+        |b| b.iter(|| doc.composite(0, black_box(rect(0, 0, 512, 512)))),
+    );
+    let doc = clipped(512);
+    c.bench_function("composite 512x512, a layer with 3 clipped layers", |b| {
         b.iter(|| doc.composite(0, black_box(rect(0, 0, 512, 512))))
     });
 }

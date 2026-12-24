@@ -7,7 +7,7 @@ use pyo3::types::{PyBytes, PyString, PyTuple};
 
 use octobit_core::octo::{self, Info, OctoFile, ReadOptions};
 use octobit_core::{
-    Change, Document, DocumentError, Layer, LayerId, LayerKind, PixelFormat, Place, Rect,
+    BlendMode, Change, Document, DocumentError, Layer, LayerId, LayerKind, PixelFormat, Place, Rect,
 };
 
 use crate::arrays;
@@ -94,6 +94,8 @@ pub struct PyLayer {
     #[pyo3(get)]
     opacity: u8,
     #[pyo3(get)]
+    blend_mode: &'static str,
+    #[pyo3(get)]
     parent: Option<u32>,
     children: Vec<u32>,
 }
@@ -107,6 +109,7 @@ impl From<&Layer> for PyLayer {
             visible: layer.visible(),
             locked: layer.locked(),
             opacity: layer.opacity(),
+            blend_mode: blend_mode_name(layer.blend_mode()),
             parent: layer.parent().map(LayerId::get),
             children: layer.children().iter().map(|id| id.get()).collect(),
         }
@@ -137,12 +140,13 @@ impl PyLayer {
         let comma = if children.len() == 1 { "," } else { "" };
         Ok(format!(
             "Layer(id={}, name={name}, kind='{}', visible={}, locked={}, opacity={}, \
-             parent={}, children=({}{comma}))",
+             blend_mode='{}', parent={}, children=({}{comma}))",
             self.id,
             self.kind,
             python_bool(self.visible),
             python_bool(self.locked),
             self.opacity,
+            self.blend_mode,
             optional(self.parent),
             children.join(", "),
         ))
@@ -286,6 +290,57 @@ fn color_mode(name: &str) -> PyResult<PixelFormat> {
             format!("unknown color mode {other:?}, expected \"indexed\" or \"rgba\""),
         )),
     }
+}
+
+/// The blend modes with their names, the same as in the npm package, in the order of
+/// [`BlendMode::ALL`].
+const BLEND_MODES: [(BlendMode, &str); 11] = [
+    (BlendMode::Normal, "normal"),
+    (BlendMode::Multiply, "multiply"),
+    (BlendMode::Screen, "screen"),
+    (BlendMode::Overlay, "overlay"),
+    (BlendMode::Darken, "darken"),
+    (BlendMode::Lighten, "lighten"),
+    (BlendMode::HardLight, "hard-light"),
+    (BlendMode::Difference, "difference"),
+    (BlendMode::Exclusion, "exclusion"),
+    (BlendMode::Addition, "addition"),
+    (BlendMode::Subtract, "subtract"),
+];
+
+// Every mode of the engine has a name: a new mode stops the build until it gets one.
+const _: () = {
+    assert!(BLEND_MODES.len() == BlendMode::ALL.len());
+    let mut i = 0;
+    while i < BLEND_MODES.len() {
+        assert!(BLEND_MODES[i].0.octo() == BlendMode::ALL[i].octo());
+        i += 1;
+    }
+};
+
+fn blend_mode_name(mode: BlendMode) -> &'static str {
+    // The table covers BlendMode::ALL, checked above, so the fallback is never used.
+    BLEND_MODES
+        .iter()
+        .find(|(m, _)| *m == mode)
+        .map_or("unknown", |(_, name)| name)
+}
+
+fn blend_mode(name: &str) -> PyResult<BlendMode> {
+    BLEND_MODES
+        .iter()
+        .find(|(_, n)| *n == name)
+        .map(|(mode, _)| *mode)
+        .ok_or_else(|| {
+            let names: Vec<&str> = BLEND_MODES.iter().map(|(_, n)| *n).collect();
+            error(
+                Code::InvalidArgument,
+                format!(
+                    "unknown blend mode {name:?}, expected one of {}",
+                    names.join(", ")
+                ),
+            )
+        })
 }
 
 /// Converts a rectangle `(x, y, width, height)` from Python.
@@ -578,6 +633,13 @@ impl PyDocument {
     /// Sets the opacity of a layer, 0 to 255.
     fn set_opacity(&mut self, id: Int, opacity: Int) -> Changes {
         changes(self.doc.set_opacity(layer_id(id)?, self::opacity(opacity)?))
+    }
+
+    /// Sets how a layer blends with what is below it: `normal`, `multiply`, `screen`,
+    /// `overlay`, `darken`, `lighten`, `hard-light`, `difference`, `exclusion`, `addition`
+    /// or `subtract`.
+    fn set_blend_mode(&mut self, id: Int, mode: &str) -> Changes {
+        changes(self.doc.set_blend_mode(layer_id(id)?, blend_mode(mode)?))
     }
 
     /// Inserts a frame of 100 ms without cels at `index`, the end by default.
