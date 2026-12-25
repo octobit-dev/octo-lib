@@ -41,7 +41,7 @@ const CHANGE_KINDS = ['pixels', 'cel', 'layer', 'layers', 'frames', 'canvas', 'p
 const PLACES = ['above', 'below', 'inside'];
 const NO_TRANSPARENT_INDEX = 256;
 const LAYER_WORDS = 8;
-const CHANGE_WORDS = 7;
+export const CHANGE_WORDS = 7;
 
 const encoder = new TextEncoder();
 
@@ -49,7 +49,7 @@ function id(value, what = 'layer id') {
   return integer(value, what);
 }
 
-function boolean(value, what) {
+export function boolean(value, what) {
   if (typeof value !== 'boolean') {
     throw new RangeError(`${what} must be a boolean, not ${String(value)}`);
   }
@@ -69,13 +69,15 @@ function place(value) {
   return [PLACES.indexOf(keys[0]) + 1, id(value[keys[0]], keys[0])];
 }
 
-function rect(value, document) {
+export function rect(value, document) {
   const { x, y, width, height } = value ?? { x: 0, y: 0, width: document.width, height: document.height };
   for (const [part, what] of [[x, 'x'], [y, 'y'], [width, 'width'], [height, 'height']]) {
     integer(part, what);
   }
   return [x, y, width, height];
 }
+
+export const isObject = (value) => typeof value === 'object' && value !== null;
 
 const created = Symbol('created');
 
@@ -92,11 +94,17 @@ export function documents(engine, entry) {
 
   const { memory, address, output, words, check, input } = bind(lib);
 
+  function foreign(what) {
+    throw new TypeError(`expected ${what} made by ${entry}; objects of another entry do not work here`);
+  }
+
   // Reads the changes an edit put into the word output.
-  function changes(length) {
-    const list = words(length);
+  const changes = (length) => changeList(words(length));
+
+  // Reads a list of changes, seven words each.
+  function changeList(list) {
     const result = [];
-    for (let at = 0; at < length; at += CHANGE_WORDS) {
+    for (let at = 0; at < list.length; at += CHANGE_WORDS) {
       const [code, layer, frame, x, y, width, height] = list.subarray(at, at + CHANGE_WORDS);
       const kind = CHANGE_KINDS[code];
       if (kind === 'pixels') {
@@ -139,8 +147,10 @@ export function documents(engine, entry) {
     return result;
   }
 
-  // Give the code below the private handles.
+  // Give the code below and editor.js the private handles. For an object of another entry they
+  // throw, before its handle could name something in this module.
   let handleOf;
+  let moveHandle;
   let wrapInfo;
   let infoHandle;
 
@@ -159,7 +169,19 @@ export function documents(engine, entry) {
     }
 
     static {
-      handleOf = (object) => object.#id;
+      handleOf = (object) => {
+        if (!isObject(object) || !(#handle in object)) {
+          foreign('a Document');
+        }
+        return object.#id;
+      };
+      // Turns the object into another one with `call`, which returns the new handle, and leaves
+      // this one as after free().
+      moveHandle = (object, call) => {
+        const handle = check(call(handleOf(object)));
+        object.#handle = 0;
+        return handle;
+      };
     }
 
     get width() {
@@ -243,7 +265,7 @@ export function documents(engine, entry) {
     }
 
     equals(other) {
-      return check(lib().octo_document_equals(this.#id, other.#id)) === 1;
+      return check(lib().octo_document_equals(this.#id, handleOf(other))) === 1;
     }
 
     free() {
@@ -336,9 +358,9 @@ export function documents(engine, entry) {
         integer(frame, 'frame');
         integer(x, 'x');
         integer(y, 'y');
-        checkImage(image, bytesPerPixel);
-        input(image.data);
-        return decode(check(write(handleOf(this), layer, frame, x, y, image.width, image.height)));
+        const { width, height, data } = checkImage(image, bytesPerPixel);
+        input(data);
+        return decode(check(write(handleOf(this), layer, frame, x, y, width, height)));
       }
 
       setPalette(palette) {
@@ -362,6 +384,16 @@ export function documents(engine, entry) {
         return decode(check(lib().octo_document_redo(handleOf(this))));
       }
     };
+  }
+
+  // Adds a layer with `call`, a function that takes the arguments of octo_document_add_layer, and
+  // returns the number of words it put into the word output.
+  function addLayer(object, call, name, kind = object.colorMode, where = undefined) {
+    const code = choose(LAYER_KINDS, kind, 'layer kind');
+    const [placeCode, target] = place(where);
+    const bytes = encoder.encode(name);
+    input(bytes);
+    return check(call(handleOf(object), code, placeCode, target, bytes.length));
   }
 
   class Document extends edits(changes) {
@@ -389,13 +421,8 @@ export function documents(engine, entry) {
       return new Document(created, check(handle));
     }
 
-    addLayer(name, kind = this.colorMode, where = undefined) {
-      const code = choose(LAYER_KINDS, kind, 'layer kind');
-      const [placeCode, target] = place(where);
-      const bytes = encoder.encode(name);
-      input(bytes);
-      check(lib().octo_document_add_layer(handleOf(this), code, placeCode, target, bytes.length));
-      return words(1)[0];
+    addLayer(name, kind = undefined, where = undefined) {
+      return words(addLayer(this, lib().octo_document_add_layer, name, kind, where))[0];
     }
 
     beginStep() {
@@ -424,6 +451,8 @@ export function documents(engine, entry) {
     }
   }
 
+  const makeDocument = (handle) => new Document(created, handle);
+
   class OctoInfo {
     #handle;
     #home = engine.current(); // the module that has the object
@@ -443,7 +472,12 @@ export function documents(engine, entry) {
 
     static {
       wrapInfo = (handle) => new OctoInfo(created, handle);
-      infoHandle = (info) => info.#id;
+      infoHandle = (info) => {
+        if (!isObject(info) || !(#handle in info)) {
+          foreign('an OctoInfo');
+        }
+        return info.#id;
+      };
     }
 
     get version() {
@@ -466,7 +500,7 @@ export function documents(engine, entry) {
     input(bytes);
     check(lib().octo_read(bytes.length, allowDraft));
     const [document, info] = words(2);
-    return { document: new Document(created, document), info: wrapInfo(info) };
+    return { document: makeDocument(document), info: wrapInfo(info) };
   }
 
   function writeOcto(document, info = undefined, options = undefined) {
@@ -483,5 +517,12 @@ export function documents(engine, entry) {
     return output(check(lib().octo_write(handle, infoCode, history))).slice();
   }
 
-  return { Document, OctoInfo, readOcto, writeOcto };
+  return {
+    Document,
+    OctoInfo,
+    readOcto,
+    writeOcto,
+    // For editor.js.
+    shared: { lib, output, words, check, changeList, handleOf, moveHandle, makeDocument, edits, addLayer, foreign },
+  };
 }

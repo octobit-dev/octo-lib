@@ -9,6 +9,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: `Recorder::record_document` records a step without the info of the file, and `Recorder::status` counts gaps and logs that started over.
 - `octobit-editor`: `Editor::start_recording` and `save_log` keep the history of a drawing for `.octo` files, with the tool or source of each step (feature `octo`, on by default).
 - `octobit-tools`: `ShapeKind::id` returns the stable id of a shape.
+- `@octobit-dev/lib/editor`: an `Editor` for pointer events, tools, selections and undo, in its own WebAssembly module.
 
 ### Fixed
 

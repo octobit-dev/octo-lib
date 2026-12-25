@@ -66,13 +66,13 @@ function lib() {
 
 const { memory, address, output, words, check, owned, input, wordInput } = bind(lib);
 
-// Writes an RGBA image and, after it, palette colors into the byte input. Returns the number
-// of colors.
+// Writes an RGBA image and, after it, palette colors into the byte input. Returns the width and
+// height of the image and the number of colors.
 function imageInput(image, palette = []) {
-  checkImage(image, 4);
+  const { width, height, data } = checkImage(image, 4);
   const colors = rgbaBytes(palette);
-  input(image.data, colors);
-  return colors.length / 4;
+  input(data, colors);
+  return [width, height, colors.length / 4];
 }
 
 const created = Symbol('created');
@@ -157,8 +157,8 @@ export class Canvas {
     const mode = choose(DITHER, dither, 'dither');
     integer(width, 'width');
     integer(height, 'height');
-    imageInput(image);
-    const handle = lib().octo_canvas_template(this.#id, image.width, image.height, width, height, mode);
+    const [fromWidth, fromHeight] = imageInput(image);
+    const handle = lib().octo_canvas_template(this.#id, fromWidth, fromHeight, width, height, mode);
     return new Canvas(created, check(handle));
   }
 
@@ -260,8 +260,8 @@ export function mask(width, height, shape) {
 }
 
 export function maskFromAlpha(image) {
-  imageInput(image);
-  return output(check(lib().octo_mask_from_alpha(image.width, image.height))).slice();
+  const [width, height] = imageInput(image);
+  return output(check(lib().octo_mask_from_alpha(width, height))).slice();
 }
 
 export function readPalette(text) {
@@ -298,26 +298,26 @@ export function line(x0, y0, x1, y1) {
 
 export function generatePalette(image, colors) {
   integer(colors, 'colors');
-  imageInput(image);
-  return output(check(lib().octo_generate_palette(image.width, image.height, colors))).slice();
+  const [width, height] = imageInput(image);
+  return output(check(lib().octo_generate_palette(width, height, colors))).slice();
 }
 
 export function offPalette(image, palette) {
-  const colors = imageInput(image, palette);
-  return words(check(lib().octo_rgba_lint(image.width, image.height, colors, OFF_PALETTE))).slice();
+  const [width, height, colors] = imageInput(image, palette);
+  return words(check(lib().octo_rgba_lint(width, height, colors, OFF_PALETTE))).slice();
 }
 
 export function semiTransparentPixels(image) {
-  imageInput(image);
-  return words(check(lib().octo_rgba_lint(image.width, image.height, 0, SEMI_TRANSPARENT_PIXEL))).slice();
+  const [width, height] = imageInput(image);
+  return words(check(lib().octo_rgba_lint(width, height, 0, SEMI_TRANSPARENT_PIXEL))).slice();
 }
 
 function fixRgba(image, palette, rule, findings) {
   // imageInput() can grow the memory, which detaches a view of it.
   const list = owned(findings);
-  const colors = imageInput(image, palette);
+  const [width, height, colors] = imageInput(image, palette);
   const count = wordInput(list, 2, 'findings');
-  return words(check(lib().octo_rgba_fix(image.width, image.height, colors, rule, count))).slice();
+  return words(check(lib().octo_rgba_fix(width, height, colors, rule, count))).slice();
 }
 
 export function fixOffPalette(image, palette, findings) {

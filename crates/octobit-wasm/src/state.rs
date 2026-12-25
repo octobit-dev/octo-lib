@@ -4,6 +4,8 @@
 mod canvas;
 #[cfg(feature = "document")]
 mod document;
+#[cfg(feature = "editor")]
+mod editor;
 
 #[cfg(feature = "canvas")]
 pub(crate) use canvas::Canvas;
@@ -23,11 +25,11 @@ pub(crate) struct State {
     #[cfg(feature = "canvas")]
     canvases: Table<Canvas>,
     #[cfg(feature = "document")]
-    documents: Table<octobit_core::Document>,
+    objects: Table<document::Object>,
     #[cfg(feature = "document")]
     infos: Table<document::OctoInfo>,
     /// The last composite, which JavaScript reads through a view, and the handle of the
-    /// document that made it.
+    /// document or editor that made it.
     #[cfg(feature = "document")]
     picture: Option<(i32, octobit_core::RgbaBuffer)>,
     input: Vec<u8>,
@@ -47,7 +49,7 @@ impl State {
             #[cfg(feature = "canvas")]
             canvases: Table::new(),
             #[cfg(feature = "document")]
-            documents: Table::new(),
+            objects: Table::new(),
             #[cfg(feature = "document")]
             infos: Table::new(),
             #[cfg(feature = "document")]

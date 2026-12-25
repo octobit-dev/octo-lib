@@ -81,7 +81,7 @@ History lives in the engine, so undo behaves the same everywhere. Raster operati
 | `octobit-pixel` | image to pixel art (downscaling, palette generation with k-means in OKLab, palette mapping), dithering (Bayer, Floyd-Steinberg), outline, upscaling for print |
 | `octobit-lint` | quality rules that return findings and optional fixes, shown as an editor overlay or as the CLI's JSON, SARIF or workflow commands |
 | `octobit-editor` | facade for UI shells: commands, input events, change events, state queries |
-| `octobit-wasm` | own WebAssembly bindings with a thin JavaScript layer and TypeScript types, npm package `@octobit-dev/lib`: two modules, canvases in the main entry and documents in `@octobit-dev/lib/document` |
+| `octobit-wasm` | own WebAssembly bindings with a thin JavaScript layer and TypeScript types, npm package `@octobit-dev/lib`: three modules, canvases in the main entry, documents in `@octobit-dev/lib/document`, and documents with the editor in `@octobit-dev/lib/editor` |
 | `octobit-py` | Python bindings (PyO3 + maturin), PyPI package `octobit`, returns NumPy arrays |
 | `octobit-cli` | the `octo` binary: lint with text, JSON, SARIF or GitHub Actions output, convert, export |
 
@@ -405,6 +405,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-24 | `sha2` (MIT OR Apache-2.0), without default features, hashes the history | the most used implementation, and `no_std` |
 | 2026-12-25 | A replay of `.octo` history ignores color locks and the layer flags 3 to 5, which state hashes of version 0 leave out | a file of a later version that keeps them must not lose its history in 0.8.0 |
 | 2026-12-25 | The editor records `.octo` history only when a program asks, and trouble with the log never stops the drawing | a log shows everything that was erased, and a stroke is worth more than its history |
+| 2026-12-25 | The npm editor ships as a third module, `@octobit-dev/lib/editor`, which holds documents too, with a limit of 320 KB gzipped | the editor adds over 70 KB gzipped, too much for pages that only read and write documents |
 
 ## Links
 
