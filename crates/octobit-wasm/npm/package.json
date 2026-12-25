@@ -33,6 +33,7 @@
     "index.d.ts",
     "internal.js",
     "document.js",
+    "documents.js",
     "document.d.ts",
     "octobit.wasm",
     "octobit-document.wasm",

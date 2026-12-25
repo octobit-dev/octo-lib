@@ -20,6 +20,14 @@ pub(crate) struct OctoInfo {
     info: Info,
 }
 
+/// An edit of a document. It owns what it needs, and one boxed type keeps the code that runs
+/// edits from being compiled once per edit.
+type Edit = Box<dyn FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError> + Send + Sync>;
+
+/// An [`Edit`] that also reads bytes from the byte input.
+type InputEdit =
+    Box<dyn FnOnce(&mut Document, &[u8]) -> Result<Vec<Change>, DocumentError> + Send + Sync>;
+
 /// A transparent index of `None` crosses the boundary as this number.
 const NO_TRANSPARENT_INDEX: u32 = 256;
 
@@ -203,7 +211,10 @@ impl State {
     }
 
     pub(crate) fn document_remove_layer(&mut self, document: i32, id: u32) -> Result<i32, Code> {
-        self.edit(document, |doc| doc.remove_layer(LayerId::new(id)))
+        self.edit(
+            document,
+            Box::new(move |doc| doc.remove_layer(LayerId::new(id))),
+        )
     }
 
     /// Renames a layer to the first `name_len` bytes of the byte input.
@@ -213,11 +224,18 @@ impl State {
         id: u32,
         name_len: u32,
     ) -> Result<i32, Code> {
-        let name = text(&self.input, name_len)?;
-        make_room_for_changes(&mut self.word_output)?;
-        let doc = self.documents.get_mut(document)?;
-        let renamed = doc.rename_layer(LayerId::new(id), name);
-        changes(&mut self.word_output, &mut self.output, renamed)
+        text(&self.input, name_len)?;
+        self.edit_with_input(
+            document,
+            name_len as usize,
+            Box::new(move |doc, name| {
+                // Checked above, so nothing is lost.
+                doc.rename_layer(
+                    LayerId::new(id),
+                    std::str::from_utf8(name).unwrap_or_default(),
+                )
+            }),
+        )
     }
 
     pub(crate) fn document_move_layer(
@@ -227,7 +245,10 @@ impl State {
         [place, at]: [u32; 2],
     ) -> Result<i32, Code> {
         let place = place_from(place, at)?;
-        self.edit(document, |doc| doc.move_layer(LayerId::new(id), place))
+        self.edit(
+            document,
+            Box::new(move |doc| doc.move_layer(LayerId::new(id), place)),
+        )
     }
 
     pub(crate) fn document_set_visible(
@@ -237,7 +258,10 @@ impl State {
         visible: u32,
     ) -> Result<i32, Code> {
         let visible = flag(visible)?;
-        self.edit(document, |doc| doc.set_visible(LayerId::new(id), visible))
+        self.edit(
+            document,
+            Box::new(move |doc| doc.set_visible(LayerId::new(id), visible)),
+        )
     }
 
     pub(crate) fn document_set_locked(
@@ -247,7 +271,10 @@ impl State {
         locked: u32,
     ) -> Result<i32, Code> {
         let locked = flag(locked)?;
-        self.edit(document, |doc| doc.set_locked(LayerId::new(id), locked))
+        self.edit(
+            document,
+            Box::new(move |doc| doc.set_locked(LayerId::new(id), locked)),
+        )
     }
 
     pub(crate) fn document_set_opacity(
@@ -257,7 +284,10 @@ impl State {
         opacity: u32,
     ) -> Result<i32, Code> {
         let opacity = u8::try_from(opacity).map_err(|_| Code::InvalidArgument)?;
-        self.edit(document, |doc| doc.set_opacity(LayerId::new(id), opacity))
+        self.edit(
+            document,
+            Box::new(move |doc| doc.set_opacity(LayerId::new(id), opacity)),
+        )
     }
 
     /// Sets the blend mode of a layer from its `.octo` number.
@@ -271,15 +301,21 @@ impl State {
             .ok()
             .and_then(BlendMode::from_octo)
             .ok_or(Code::InvalidArgument)?;
-        self.edit(document, |doc| doc.set_blend_mode(LayerId::new(id), mode))
+        self.edit(
+            document,
+            Box::new(move |doc| doc.set_blend_mode(LayerId::new(id), mode)),
+        )
     }
 
     pub(crate) fn document_add_frame(&mut self, document: i32, index: u32) -> Result<i32, Code> {
-        self.edit(document, |doc| doc.add_frame(index as usize))
+        self.edit(document, Box::new(move |doc| doc.add_frame(index as usize)))
     }
 
     pub(crate) fn document_remove_frame(&mut self, document: i32, index: u32) -> Result<i32, Code> {
-        self.edit(document, |doc| doc.remove_frame(index as usize))
+        self.edit(
+            document,
+            Box::new(move |doc| doc.remove_frame(index as usize)),
+        )
     }
 
     pub(crate) fn document_move_frame(
@@ -288,7 +324,10 @@ impl State {
         from: u32,
         to: u32,
     ) -> Result<i32, Code> {
-        self.edit(document, |doc| doc.move_frame(from as usize, to as usize))
+        self.edit(
+            document,
+            Box::new(move |doc| doc.move_frame(from as usize, to as usize)),
+        )
     }
 
     pub(crate) fn document_set_frame_duration(
@@ -297,9 +336,10 @@ impl State {
         frame: u32,
         duration: u32,
     ) -> Result<i32, Code> {
-        self.edit(document, |doc| {
-            doc.set_frame_duration(frame as usize, duration)
-        })
+        self.edit(
+            document,
+            Box::new(move |doc| doc.set_frame_duration(frame as usize, duration)),
+        )
     }
 
     /// Writes the pixels at the start of the byte input into a rectangle of a layer in one
@@ -315,28 +355,30 @@ impl State {
             .checked_mul(height as usize)
             .and_then(|len| len.checked_mul(format.bytes_per_pixel()))
             .ok_or(Code::InvalidArgument)?;
-        let pixels = self.input.get(..len).ok_or(Code::InvalidArgument)?;
-        let doc = self.documents.get_mut(document)?;
         let rect = Rect {
             x,
             y,
             width,
             height,
         };
-        make_room_for_changes(&mut self.word_output)?;
         let (layer, frame) = (LayerId::new(id), frame as usize);
-        let written = if format == PixelFormat::Indexed {
-            doc.write_indexed(layer, frame, rect, pixels, None)
-        } else {
-            doc.write_rgba(layer, frame, rect, pixels, None)
-        };
-        changes(&mut self.word_output, &mut self.output, written)
+        self.edit_with_input(
+            document,
+            len,
+            Box::new(move |doc, pixels| {
+                if format == PixelFormat::Indexed {
+                    doc.write_indexed(layer, frame, rect, pixels, None)
+                } else {
+                    doc.write_rgba(layer, frame, rect, pixels, None)
+                }
+            }),
+        )
     }
 
     /// Replaces the palette with the first `colors` RGBA colors of the byte input.
     pub(crate) fn document_set_palette(&mut self, document: i32, colors: u32) -> Result<i32, Code> {
         let palette: Palette = self.input_palette(colors)?;
-        self.edit(document, |doc| doc.set_palette(palette))
+        self.edit(document, Box::new(move |doc| doc.set_palette(palette)))
     }
 
     pub(crate) fn document_resize_canvas(
@@ -345,17 +387,18 @@ impl State {
         [width, height]: [u32; 2],
         [offset_x, offset_y]: [i32; 2],
     ) -> Result<i32, Code> {
-        self.edit(document, |doc| {
-            doc.resize_canvas(width, height, offset_x, offset_y)
-        })
+        self.edit(
+            document,
+            Box::new(move |doc| doc.resize_canvas(width, height, offset_x, offset_y)),
+        )
     }
 
     pub(crate) fn document_undo(&mut self, document: i32) -> Result<i32, Code> {
-        self.edit(document, Document::undo)
+        self.edit(document, Box::new(Document::undo))
     }
 
     pub(crate) fn document_redo(&mut self, document: i32) -> Result<i32, Code> {
-        self.edit(document, Document::redo)
+        self.edit(document, Box::new(Document::redo))
     }
 
     pub(crate) fn document_begin_step(&mut self, document: i32) -> Result<i32, Code> {
@@ -447,14 +490,19 @@ impl State {
     }
 
     /// Runs an edit on a document and puts its changes into the word output.
-    fn edit(
-        &mut self,
-        document: i32,
-        f: impl FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError>,
-    ) -> Result<i32, Code> {
+    fn edit(&mut self, document: i32, edit: Edit) -> Result<i32, Code> {
         make_room_for_changes(&mut self.word_output)?;
         let doc = self.documents.get_mut(document)?;
-        changes(&mut self.word_output, &mut self.output, f(doc))
+        changes(&mut self.word_output, &mut self.output, edit(doc))
+    }
+
+    /// Runs an edit with the first `len` bytes of the byte input on a document, as
+    /// [`Self::edit`] does.
+    fn edit_with_input(&mut self, document: i32, len: usize, edit: InputEdit) -> Result<i32, Code> {
+        let input = self.input.get(..len).ok_or(Code::InvalidArgument)?;
+        make_room_for_changes(&mut self.word_output)?;
+        let doc = self.documents.get_mut(document)?;
+        changes(&mut self.word_output, &mut self.output, edit(doc, input))
     }
 }
 
