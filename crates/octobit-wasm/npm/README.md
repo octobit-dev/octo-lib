@@ -112,7 +112,7 @@ await init(await readFile(new URL(import.meta.resolve('@octobit-dev/lib/octobit.
 
 ## Documents and .octo
 
-Layered documents and `.octo` files are in a second entry, `@octobit-dev/lib/document`, with its own module of about 220 KB gzipped, so pages that only draw on a canvas do not load it. It has its own `init`.
+Layered documents and `.octo` files are in a second entry, `@octobit-dev/lib/document`, with its own module of about 240 KB gzipped, so pages that only draw on a canvas do not load it. It has its own `init`.
 
 ```js
 import { readFile, writeFile } from 'node:fs/promises';

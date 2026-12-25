@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "clap",
  "gif",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "crc32fast",
  "criterion",
@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-editor"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "criterion",
  "octobit-core",
@@ -479,14 +479,14 @@ dependencies = [
 
 [[package]]
 name = "octobit-golden"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "octobit-core",
 ]
 
 [[package]]
 name = "octobit-lint"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "criterion",
  "octobit-core",
@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-pixel"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "criterion",
  "octobit-core",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-py"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "numpy",
  "octobit-core",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-tools"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "criterion",
  "octobit-core",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-wasm"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "octobit-core",
  "octobit-lint",

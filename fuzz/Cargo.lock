@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "octobit-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "crc32fast",
  "flate2",
