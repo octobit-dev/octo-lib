@@ -8,8 +8,9 @@ export type { ErrorCode, Rect, RgbaImage };
  * Loads `octobit-document.wasm`, as `init` of the main entry loads `octobit.wasm`. Call it once
  * and await it before anything else; later calls return the same promise. After a crash it starts
  * a new module, as for the main entry, and every `Document`, its undo history and every
- * `OctoInfo` are lost. The two modules are separate: each has its own `init` and crashes on its
- * own, and a `Canvas` cannot be passed to a `Document`.
+ * `OctoInfo` are lost. The modules of the entries are separate: each has its own `init` and
+ * crashes on its own, and objects do not pass between them. `@octobit-dev/lib/editor` has all
+ * of this entry too, so a page that edits imports only that one.
  *
  * Without an argument it fetches `octobit-document.wasm` next to this file. In Node, pass the
  * bytes:
@@ -106,6 +107,136 @@ export type Change =
   | { kind: 'layer'; layer: number }
   | { kind: 'layers' | 'frames' | 'canvas' | 'palette' | 'color-mode' };
 
+/** What can be read from a `Document`, and from an `Editor` of `@octobit-dev/lib/editor`. */
+export interface DocumentReader {
+  readonly width: number;
+  readonly height: number;
+  readonly colorMode: ColorMode;
+  /** The index that draws nothing, or `null`. */
+  readonly transparentIndex: number | null;
+  readonly frameCount: number;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+
+  /** The palette, 4 bytes (RGBA) per color. A copy. */
+  palette(): Uint8Array<ArrayBuffer>;
+
+  /** How long each frame shows, in milliseconds. A copy. */
+  frameDurations(): Uint32Array<ArrayBuffer>;
+
+  /**
+   * Every layer, depth first: each list bottom to top, a layer before its children.
+   *
+   * ```js
+   * for (const layer of document.layers()) console.log(layer.id, layer.name, layer.kind);
+   * ```
+   */
+  layers(): Layer[];
+
+  /** One layer. Throws `unknown-layer`. */
+  layer(id: number): Layer;
+
+  /**
+   * The cel of a layer in a frame, or `null` for no cel or a group. Throws `unknown-layer`
+   * and `frame-out-of-range`.
+   */
+  cel(layer: number, frame: number): Cel | null;
+
+  /**
+   * The composite of `frame`, 0 by default, inside `rect`, the whole canvas by default, as a
+   * view: RGBA bytes row by row, valid until the next call into this module. An empty
+   * rectangle or one outside the canvas throws `out-of-bounds`, a missing frame
+   * `frame-out-of-range`. On a large canvas, ask for tiles instead of the whole picture.
+   *
+   * ```js
+   * const rgba = doc.composite(0, rect);
+   * ctx.putImageData(new ImageData(rgba, rect.width), rect.x, rect.y);
+   * ```
+   */
+  composite(frame?: number, rect?: Rect): Uint8ClampedArray<ArrayBuffer>;
+
+  /**
+   * The pixels of a cel's whole image, `cel().width * cel().height` pixels, 1 byte each for an
+   * indexed layer and 4 for RGBA. A copy: change pixels with `writeIndexed` or `writeRgba`.
+   * `null` for no cel or a group.
+   */
+  celPixels(layer: number, frame: number): Uint8Array<ArrayBuffer> | null;
+
+  /** Same size, frames, palette, layers, cels, pixels and ids. History is not compared. */
+  equals(other: DocumentReader): boolean;
+}
+
+/**
+ * The edits of a document, each one undo step. They return the changes on a `Document` and
+ * `EditEvents` on an `Editor`.
+ */
+export interface DocumentEdits<Result> {
+  /** Removes a layer and its children. */
+  removeLayer(id: number): Result;
+
+  renameLayer(id: number, name: string): Result;
+
+  /** Throws `invalid-move` for a place relative to the layer itself or inside its own subtree. */
+  moveLayer(id: number, place?: Place): Result;
+
+  setVisible(id: number, visible: boolean): Result;
+
+  /** A locked layer refuses pixel writes with `locked`. */
+  setLocked(id: number, locked: boolean): Result;
+
+  /** @param opacity 0 to 255. */
+  setOpacity(id: number, opacity: number): Result;
+
+  /**
+   * Sets how the layer mixes with what is below it, as spec/octo.md section 5.3 defines. A
+   * layer clipped to a pixel layer mixes with that layer's pixels and never reaches outside
+   * them. A normal group draws its children onto the layers below it at every opacity; a
+   * group with another mode composites its children on their own first. An unknown mode
+   * throws `RangeError`.
+   */
+  setBlendMode(id: number, mode: BlendMode): Result;
+
+  /** Inserts a frame of 100 ms without cels at `index`, 0 to `frameCount`, the end by default. */
+  addFrame(index?: number): Result;
+
+  /** Removes a frame and its cels. Throws `last-frame` for the only one. */
+  removeFrame(index: number): Result;
+
+  moveFrame(from: number, to: number): Result;
+
+  /** @param duration 1 to 65535 milliseconds, or it throws `invalid-argument`. */
+  setFrameDuration(frame: number, duration: number): Result;
+
+  /**
+   * Writes palette indices with the top left at (`x`, `y`); the transparent index erases.
+   * Creates or grows the cel; linked cels change too. Throws `locked`, `not-pixel-layer` for a
+   * group, `format-mismatch` for an RGBA layer, `index-out-of-palette` and `out-of-bounds`
+   * for pixels outside the canvas.
+   *
+   * ```js
+   * doc.writeIndexed(ink, 0, 4, 4, { width: 2, height: 2, data: new Uint8Array([1, 1, 1, 1]) });
+   * ```
+   */
+  writeIndexed(layer: number, frame: number, x: number, y: number, image: IndexedImage): Result;
+
+  /**
+   * Writes RGBA pixels; alpha 0 erases. Otherwise as `writeIndexed`, with `format-mismatch`
+   * for an indexed layer.
+   */
+  writeRgba(layer: number, frame: number, x: number, y: number, image: RgbaImage): Result;
+
+  /**
+   * Replaces the palette, 1 to 256 colors of 4 bytes. Throws `index-out-of-palette` if a pixel
+   * uses an index the new palette lacks.
+   */
+  setPalette(palette: ArrayLike<number>): Result;
+
+  /** Resizes the canvas and moves every cel by the offset, which may be negative. */
+  resizeCanvas(width: number, height: number, offsetX?: number, offsetY?: number): Result;
+}
+
+export interface Document extends DocumentReader, DocumentEdits<Change[]> {}
+
 /**
  * A layered document with frames, a palette and undo history, stored in WebAssembly memory.
  * Free it with `free()` when done; JavaScript's garbage collector does not see that memory.
@@ -159,59 +290,6 @@ export class Document {
     transparentIndex: number | null,
   ): Document;
 
-  readonly width: number;
-  readonly height: number;
-  readonly colorMode: ColorMode;
-  /** The index that draws nothing, or `null`. */
-  readonly transparentIndex: number | null;
-  readonly frameCount: number;
-  readonly canUndo: boolean;
-  readonly canRedo: boolean;
-
-  /** The palette, 4 bytes (RGBA) per color. A copy. */
-  palette(): Uint8Array<ArrayBuffer>;
-
-  /** How long each frame shows, in milliseconds. A copy. */
-  frameDurations(): Uint32Array<ArrayBuffer>;
-
-  /**
-   * Every layer, depth first: each list bottom to top, a layer before its children.
-   *
-   * ```js
-   * for (const layer of doc.layers()) console.log(layer.id, layer.name, layer.kind);
-   * ```
-   */
-  layers(): Layer[];
-
-  /** One layer. Throws `unknown-layer`. */
-  layer(id: number): Layer;
-
-  /**
-   * The cel of a layer in a frame, or `null` for no cel or a group. Throws `unknown-layer`
-   * and `frame-out-of-range`.
-   */
-  cel(layer: number, frame: number): Cel | null;
-
-  /**
-   * The composite of `frame`, 0 by default, inside `rect`, the whole canvas by default, as a
-   * view: RGBA bytes row by row, valid until the next call into this module. An empty
-   * rectangle or one outside the canvas throws `out-of-bounds`, a missing frame
-   * `frame-out-of-range`. On a large canvas, ask for tiles instead of the whole picture.
-   *
-   * ```js
-   * const rgba = doc.composite(0, rect);
-   * ctx.putImageData(new ImageData(rgba, rect.width), rect.x, rect.y);
-   * ```
-   */
-  composite(frame?: number, rect?: Rect): Uint8ClampedArray<ArrayBuffer>;
-
-  /**
-   * The pixels of a cel's whole image, `cel().width * cel().height` pixels, 1 byte each for an
-   * indexed layer and 4 for RGBA. A copy: change pixels with `writeIndexed` or `writeRgba`.
-   * `null` for no cel or a group.
-   */
-  celPixels(layer: number, frame: number): Uint8Array<ArrayBuffer> | null;
-
   /**
    * Adds a layer of `kind`, the color mode by default, and returns its id. Its change is
    * `layers`. Throws `unknown-layer` for a place next to a missing layer and `too-deep` past
@@ -223,69 +301,6 @@ export class Document {
    * ```
    */
   addLayer(name: string, kind?: LayerKind, place?: Place): number;
-
-  /** Removes a layer and its children. */
-  removeLayer(id: number): Change[];
-
-  renameLayer(id: number, name: string): Change[];
-
-  /** Throws `invalid-move` for a place relative to the layer itself or inside its own subtree. */
-  moveLayer(id: number, place?: Place): Change[];
-
-  setVisible(id: number, visible: boolean): Change[];
-
-  /** A locked layer refuses pixel writes with `locked`. */
-  setLocked(id: number, locked: boolean): Change[];
-
-  /** @param opacity 0 to 255. */
-  setOpacity(id: number, opacity: number): Change[];
-
-  /**
-   * Sets how the layer mixes with what is below it, as spec/octo.md section 5.3 defines. A
-   * layer clipped to a pixel layer mixes with that layer's pixels and never reaches outside
-   * them. A normal group draws its children onto the layers below it at every opacity; a
-   * group with another mode composites its children on their own first. An unknown mode
-   * throws `RangeError`.
-   */
-  setBlendMode(id: number, mode: BlendMode): Change[];
-
-  /** Inserts a frame of 100 ms without cels at `index`, 0 to `frameCount`, the end by default. */
-  addFrame(index?: number): Change[];
-
-  /** Removes a frame and its cels. Throws `last-frame` for the only one. */
-  removeFrame(index: number): Change[];
-
-  moveFrame(from: number, to: number): Change[];
-
-  /** @param duration 1 to 65535 milliseconds, or it throws `invalid-argument`. */
-  setFrameDuration(frame: number, duration: number): Change[];
-
-  /**
-   * Writes palette indices with the top left at (`x`, `y`); the transparent index erases.
-   * Creates or grows the cel; linked cels change too. Throws `locked`, `not-pixel-layer` for a
-   * group, `format-mismatch` for an RGBA layer, `index-out-of-palette` and `out-of-bounds`
-   * for pixels outside the canvas.
-   *
-   * ```js
-   * doc.writeIndexed(ink, 0, 4, 4, { width: 2, height: 2, data: new Uint8Array([1, 1, 1, 1]) });
-   * ```
-   */
-  writeIndexed(layer: number, frame: number, x: number, y: number, image: IndexedImage): Change[];
-
-  /**
-   * Writes RGBA pixels; alpha 0 erases. Otherwise as `writeIndexed`, with `format-mismatch`
-   * for an indexed layer.
-   */
-  writeRgba(layer: number, frame: number, x: number, y: number, image: RgbaImage): Change[];
-
-  /**
-   * Replaces the palette, 1 to 256 colors of 4 bytes. Throws `index-out-of-palette` if a pixel
-   * uses an index the new palette lacks.
-   */
-  setPalette(palette: ArrayLike<number>): Change[];
-
-  /** Resizes the canvas and moves every cel by the offset, which may be negative. */
-  resizeCanvas(width: number, height: number, offsetX?: number, offsetY?: number): Change[];
 
   undo(): Change[];
   redo(): Change[];
@@ -308,9 +323,6 @@ export class Document {
    * ```
    */
   step<T>(fn: () => T): T;
-
-  /** Same size, frames, palette, layers, cels, pixels and ids. History is not compared. */
-  equals(other: Document): boolean;
 
   /** Frees the document. Later calls throw `invalid-handle`; `free()` again does nothing. */
   free(): void;

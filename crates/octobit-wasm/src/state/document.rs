@@ -1,8 +1,9 @@
-//! Documents and `.octo` files: the entry `@octobit-dev/lib/document`.
+//! Documents and `.octo` files: the entry `@octobit-dev/lib/document`. A function that reads a
+//! document or runs an edit also takes an editor, see `editor.rs`.
 //!
 //! Layer ids cross as `u32` words, never as return values, because ids go up to
 //! `u32::MAX - 1` and negative return values are error codes. Edits put their changes into
-//! the word output, seven words each (see [`put_changes`]).
+//! the word output, seven words each (see [`change_words`]).
 
 use octobit_core::octo::{self, Info, OctoError, OctoFile, ReadOptions};
 use octobit_core::png::PngError;
@@ -10,8 +11,43 @@ use octobit_core::{
     BlendMode, Change, Document, DocumentError, Layer, LayerId, Palette, PixelFormat, Place, Rect,
 };
 
+#[cfg(feature = "editor")]
+use super::editor::Session;
 use super::{State, address, output_len, put_palette, put_words, reserve, room};
 use crate::Code;
+
+/// What a handle stands for, besides an info.
+#[cfg_attr(
+    feature = "editor",
+    expect(
+        clippy::large_enum_variant,
+        reason = "most objects are documents, which this keeps to one place in memory"
+    )
+)]
+pub(crate) enum Object {
+    Document(Document),
+    #[cfg(feature = "editor")]
+    Editor(Box<Session>),
+}
+
+impl Object {
+    fn document(&self) -> &Document {
+        match self {
+            Self::Document(doc) => doc,
+            #[cfg(feature = "editor")]
+            Self::Editor(session) => session.editor.document(),
+        }
+    }
+
+    /// The document, unless an editor owns it: that would no longer know its history.
+    fn document_mut(&mut self) -> Result<&mut Document, Code> {
+        match self {
+            Self::Document(doc) => Ok(doc),
+            #[cfg(feature = "editor")]
+            Self::Editor(_) => Err(Code::InvalidHandle),
+        }
+    }
+}
 
 /// What `.octo` reading returns next to the document, for writing it back.
 pub(crate) struct OctoInfo {
@@ -22,7 +58,8 @@ pub(crate) struct OctoInfo {
 
 /// An edit of a document. It owns what it needs, and one boxed type keeps the code that runs
 /// edits from being compiled once per edit.
-type Edit = Box<dyn FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError> + Send + Sync>;
+pub(crate) type Edit =
+    Box<dyn FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError> + Send + Sync>;
 
 /// An [`Edit`] that also reads bytes from the byte input.
 type InputEdit =
@@ -34,8 +71,8 @@ const NO_TRANSPARENT_INDEX: u32 = 256;
 /// Words per layer in [`State::document_layers`] before the child ids.
 const LAYER_WORDS: usize = 8;
 
-/// Words per change in [`put_changes`].
-const CHANGE_WORDS: usize = 7;
+/// Words per change, see [`change_words`].
+pub(crate) const CHANGE_WORDS: usize = 7;
 
 impl State {
     /// Creates an empty document with one frame of 100 ms and a palette of one transparent
@@ -52,7 +89,7 @@ impl State {
             doc.set_color_mode(format);
             doc.clear_history();
         }
-        self.documents.insert(doc)
+        self.objects.insert(Object::Document(doc))
     }
 
     /// Creates an indexed document with the first `colors` RGBA colors of the byte input as
@@ -68,36 +105,57 @@ impl State {
         let transparent = transparent_from(transparent)?;
         let doc = Document::with_palette(width, height, palette, transparent)
             .map_err(|e| fail(&mut self.output, &e))?;
-        self.documents.insert(doc)
+        self.objects.insert(Object::Document(doc))
     }
 
-    /// Frees a document and, if it made the last composite, that too.
+    /// Frees a document or an editor and, if it made the last composite, that too.
     pub(crate) fn document_free(&mut self, document: i32) -> Result<i32, Code> {
-        self.documents.remove(document)?;
+        self.take_object(document).map(|_| 0)
+    }
+
+    /// Takes an object out of the table and frees the last composite if it made that.
+    pub(crate) fn take_object(&mut self, handle: i32) -> Result<Object, Code> {
+        let object = self.objects.remove(handle)?;
         if self
             .picture
             .as_ref()
-            .is_some_and(|(owner, _)| *owner == document)
+            .is_some_and(|(owner, _)| *owner == handle)
         {
             self.picture = None;
         }
-        Ok(0)
+        Ok(object)
     }
 
     pub(crate) fn document(&self, document: i32) -> Result<&Document, Code> {
-        self.documents.get(document)
+        self.objects.get(document).map(Object::document)
+    }
+
+    pub(crate) fn document_can_undo(&self, document: i32) -> Result<i32, Code> {
+        Ok(i32::from(match self.objects.get(document)? {
+            Object::Document(doc) => doc.can_undo(),
+            #[cfg(feature = "editor")]
+            Object::Editor(session) => session.editor.can_undo(),
+        }))
+    }
+
+    pub(crate) fn document_can_redo(&self, document: i32) -> Result<i32, Code> {
+        Ok(i32::from(match self.objects.get(document)? {
+            Object::Document(doc) => doc.can_redo(),
+            #[cfg(feature = "editor")]
+            Object::Editor(session) => session.editor.can_redo(),
+        }))
     }
 
     /// Puts the palette as RGBA bytes into the output and returns their length.
     pub(crate) fn document_palette(&mut self, document: i32) -> Result<i32, Code> {
-        let palette = self.documents.get(document)?.palette();
+        let palette = self.objects.get(document)?.document().palette();
         put_palette(&mut self.output, palette)
     }
 
     /// Puts the duration of every frame in milliseconds into the word output and returns the
     /// number of words.
     pub(crate) fn document_durations(&mut self, document: i32) -> Result<i32, Code> {
-        let doc = self.documents.get(document)?;
+        let doc = self.objects.get(document)?.document();
         let count = doc.frame_count();
         let durations = (0..count).map(|frame| doc.frame_duration(frame).unwrap_or(0));
         put_words(&mut self.word_output, durations, count)
@@ -110,7 +168,7 @@ impl State {
     /// child ids. The UTF-8 names go one after another into the output. Returns the number
     /// of words.
     pub(crate) fn document_layers(&mut self, document: i32) -> Result<i32, Code> {
-        let doc = self.documents.get(document)?;
+        let doc = self.objects.get(document)?.document();
         let mut order = Vec::new();
         let mut stack: Vec<LayerId> = Vec::new();
         reserve(&mut stack, doc.roots().len())?;
@@ -128,7 +186,7 @@ impl State {
     /// Puts one layer into the word output and its name into the output, as
     /// [`Self::document_layers`] does, and returns the number of words.
     pub(crate) fn document_layer(&mut self, document: i32, id: u32) -> Result<i32, Code> {
-        let doc = self.documents.get(document)?;
+        let doc = self.objects.get(document)?.document();
         let layer = layer(doc, id).map_err(|e| fail(&mut self.output, &e))?;
         put_layers(&mut self.word_output, &mut self.output, &[layer])
     }
@@ -137,7 +195,7 @@ impl State {
     /// height, opacity, bytes per pixel and the address of the image bytes, and returns 7.
     /// Returns 0 for a group or a frame without a cel.
     pub(crate) fn document_cel(&mut self, document: i32, id: u32, frame: u32) -> Result<i32, Code> {
-        let doc = self.documents.get(document)?;
+        let doc = self.objects.get(document)?.document();
         let layer = layer(doc, id).map_err(|e| fail(&mut self.output, &e))?;
         let frame = frame_in(doc, frame).map_err(|e| fail(&mut self.output, &e))?;
         let Some(cel) = layer.cel(frame) else {
@@ -168,7 +226,7 @@ impl State {
     ) -> Result<i32, Code> {
         // Free the last picture first, so two never live at once.
         self.picture = None;
-        let doc = self.documents.get(document)?;
+        let doc = self.objects.get(document)?.document();
         let rect = Rect {
             x,
             y,
@@ -199,7 +257,7 @@ impl State {
         let name = text(&self.input, name_len)?;
         // A layer that is there must not end in an error.
         make_room_for_changes(&mut self.word_output)?;
-        let doc = self.documents.get_mut(document)?;
+        let doc = self.objects.get_mut(document)?.document_mut()?;
         let added = match kind {
             0 => doc.add_layer(name, place, PixelFormat::Indexed),
             1 => doc.add_layer(name, place, PixelFormat::Rgba),
@@ -394,26 +452,26 @@ impl State {
     }
 
     pub(crate) fn document_undo(&mut self, document: i32) -> Result<i32, Code> {
-        self.edit(document, Box::new(Document::undo))
+        self.step(document, false)
     }
 
     pub(crate) fn document_redo(&mut self, document: i32) -> Result<i32, Code> {
-        self.edit(document, Box::new(Document::redo))
+        self.step(document, true)
     }
 
     pub(crate) fn document_begin_step(&mut self, document: i32) -> Result<i32, Code> {
-        self.documents.get_mut(document)?.begin_step();
+        self.objects.get_mut(document)?.document_mut()?.begin_step();
         Ok(0)
     }
 
     pub(crate) fn document_end_step(&mut self, document: i32) -> Result<i32, Code> {
-        self.documents.get_mut(document)?.end_step();
+        self.objects.get_mut(document)?.document_mut()?.end_step();
         Ok(0)
     }
 
     /// Returns 1 if two documents are equal, 0 if not.
     pub(crate) fn document_equals(&self, a: i32, b: i32) -> Result<i32, Code> {
-        let (a, b) = (self.documents.get(a)?, self.documents.get(b)?);
+        let (a, b) = (self.document(a)?, self.document(b)?);
         Ok(i32::from(a == b))
     }
 
@@ -436,12 +494,12 @@ impl State {
         // Version 1 turns up to 65535 recent colors into a new list.
         room(1 << 20)?;
         let (doc, info) = file.into_parts();
-        let document = self.documents.insert(doc)?;
+        let document = self.objects.insert(Object::Document(doc))?;
         let info = match self.infos.insert(OctoInfo { version, info }) {
             Ok(info) => info,
             Err(code) => {
                 // Leave nothing behind for a call that fails.
-                let _ = self.documents.remove(document);
+                let _ = self.objects.remove(document);
                 return Err(code);
             }
         };
@@ -454,14 +512,19 @@ impl State {
 
     /// Writes a document as a version 2 `.octo` file into the output and returns its
     /// length. `info` is the handle from [`Self::octo_read`], or 0 for none. `history` is 0
-    /// to leave the history log out and 1 to keep it.
+    /// to leave the history log out and 1 to keep it. Fails on an editor during a stroke, whose
+    /// document holds a preview.
     pub(crate) fn octo_write(
         &mut self,
         document: i32,
         info: i32,
         history: u32,
     ) -> Result<i32, Code> {
-        let doc = self.documents.get(document)?;
+        #[cfg(feature = "editor")]
+        if self.is_editor(document) {
+            self.idle(document)?;
+        }
+        let doc = self.objects.get(document)?.document();
         let keep = flag(history)?;
         let empty = Info::default();
         let result = if info == 0 {
@@ -489,25 +552,47 @@ impl State {
         self.infos.remove(info).map(|_| 0)
     }
 
-    /// Runs an edit on a document and puts its changes into the word output.
+    /// Undoes a step, or redoes one if `forward`.
+    fn step(&mut self, document: i32, forward: bool) -> Result<i32, Code> {
+        make_room_for_changes(&mut self.word_output)?;
+        #[cfg(feature = "editor")]
+        if self.is_editor(document) {
+            return self.editor_step(document, forward);
+        }
+        let doc = self.objects.get_mut(document)?.document_mut()?;
+        let result = if forward { doc.redo() } else { doc.undo() };
+        changes(&mut self.word_output, &mut self.output, result)
+    }
+
+    /// Runs an edit on a document and puts its changes into the word output. On an editor it is
+    /// [`State::editor_edit`].
     fn edit(&mut self, document: i32, edit: Edit) -> Result<i32, Code> {
         make_room_for_changes(&mut self.word_output)?;
-        let doc = self.documents.get_mut(document)?;
+        #[cfg(feature = "editor")]
+        if self.is_editor(document) {
+            return self.editor_edit(document, edit);
+        }
+        let doc = self.objects.get_mut(document)?.document_mut()?;
         changes(&mut self.word_output, &mut self.output, edit(doc))
     }
 
-    /// Runs an edit with the first `len` bytes of the byte input on a document, as
-    /// [`Self::edit`] does.
+    /// Runs an edit with the first `len` bytes of the byte input, as [`Self::edit`] does. For
+    /// an editor the edit takes the input with it, because it may have to wait.
     fn edit_with_input(&mut self, document: i32, len: usize, edit: InputEdit) -> Result<i32, Code> {
+        #[cfg(feature = "editor")]
+        if self.is_editor(document) {
+            let input = self.take_input(len)?;
+            return self.editor_edit(document, Box::new(move |doc| edit(doc, &input)));
+        }
         let input = self.input.get(..len).ok_or(Code::InvalidArgument)?;
         make_room_for_changes(&mut self.word_output)?;
-        let doc = self.documents.get_mut(document)?;
+        let doc = self.objects.get_mut(document)?.document_mut()?;
         changes(&mut self.word_output, &mut self.output, edit(doc, input))
     }
 }
 
 /// The changes of an edit that may have changed everything.
-const EVERYTHING: [Change; 5] = [
+pub(crate) const EVERYTHING: [Change; 5] = [
     Change::Layers,
     Change::Frames,
     Change::Canvas,
@@ -536,13 +621,18 @@ fn changes(
     }
 }
 
-/// Replaces `words` with seven words per change: kind, layer, frame, x, y, width and height,
-/// 0 where a kind has no such field. Kinds are 0 pixels, 1 cel, 2 layer, 3 layers, 4 frames,
-/// 5 canvas, 6 palette and 7 color mode. Returns the number of words.
+/// Replaces `words` with the [`change_words`] of every change and returns the number of words.
 fn put_changes(words: &mut Vec<u32>, changes: &[Change]) -> Result<i32, Code> {
-    let frame_word = |frame: usize| u32::try_from(frame).unwrap_or(u32::MAX);
     let len = changes.len().saturating_mul(CHANGE_WORDS);
-    let rows = changes.iter().flat_map(|change| match *change {
+    put_words(words, changes.iter().flat_map(change_words), len)
+}
+
+/// The seven words of a change: kind, layer, frame, x, y, width and height, 0 where a kind has
+/// no such field. Kinds are 0 pixels, 1 cel, 2 layer, 3 layers, 4 frames, 5 canvas, 6 palette
+/// and 7 color mode.
+pub(crate) fn change_words(change: &Change) -> [u32; CHANGE_WORDS] {
+    let frame_word = |frame: usize| u32::try_from(frame).unwrap_or(u32::MAX);
+    match *change {
         Change::Pixels { layer, frame, rect } => [
             0,
             layer.get(),
@@ -560,8 +650,7 @@ fn put_changes(words: &mut Vec<u32>, changes: &[Change]) -> Result<i32, Code> {
         Change::ColorMode => [7, 0, 0, 0, 0, 0, 0],
         // `Layers` and any kind a later core adds: redraw everything.
         _ => [3, 0, 0, 0, 0, 0, 0],
-    });
-    put_words(words, rows, len)
+    }
 }
 
 /// Replaces `words` and `bytes` with the layers in the format of
@@ -625,13 +714,13 @@ fn frame_in(doc: &Document, frame: u32) -> Result<usize, DocumentError> {
 }
 
 /// The first `len` bytes of `input` as UTF-8 text.
-fn text(input: &[u8], len: u32) -> Result<&str, Code> {
+pub(crate) fn text(input: &[u8], len: u32) -> Result<&str, Code> {
     let bytes = input.get(..len as usize).ok_or(Code::InvalidArgument)?;
     std::str::from_utf8(bytes).map_err(|_| Code::InvalidArgument)
 }
 
 /// 0 for false, 1 for true.
-fn flag(value: u32) -> Result<bool, Code> {
+pub(crate) fn flag(value: u32) -> Result<bool, Code> {
     match value {
         0 => Ok(false),
         1 => Ok(true),
@@ -660,7 +749,7 @@ fn transparent_from(index: u32) -> Result<Option<u8>, Code> {
 
 /// Where a layer goes: 0 on top of the root list, 1 above, 2 below and 3 inside the layer
 /// `id`, which 0 ignores.
-fn place_from(code: u32, id: u32) -> Result<Place, Code> {
+pub(crate) fn place_from(code: u32, id: u32) -> Result<Place, Code> {
     let id = LayerId::new(id);
     match code {
         0 => Ok(Place::Top),
@@ -683,15 +772,24 @@ fn octo_fail(output: &mut Vec<u8>, error: &OctoError) -> Code {
     with_message(output, octo_code(error), error)
 }
 
-fn with_message(output: &mut Vec<u8>, code: Code, error: &dyn std::fmt::Display) -> Code {
-    if (code as i32) <= Code::UnknownLayer as i32 {
-        *output = error.to_string().into_bytes();
+pub(crate) fn with_message(
+    output: &mut Vec<u8>,
+    code: Code,
+    error: &dyn std::fmt::Display,
+) -> Code {
+    if let Some(text) = message(code, error) {
+        *output = text.into_bytes();
     }
     code
 }
 
+/// The message of an error, for the codes from -9 down that carry one.
+pub(crate) fn message(code: Code, error: &dyn std::fmt::Display) -> Option<String> {
+    ((code as i32) <= Code::UnknownLayer as i32).then(|| error.to_string())
+}
+
 /// The code of a document error (section 4 of the bindings spec).
-fn document_code(error: &DocumentError) -> Code {
+pub(crate) fn document_code(error: &DocumentError) -> Code {
     match error {
         DocumentError::UnknownLayer(_) => Code::UnknownLayer,
         DocumentError::NotPixelLayer(_) => Code::NotPixelLayer,

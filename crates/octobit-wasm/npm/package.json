@@ -1,7 +1,7 @@
 {
   "name": "@octobit-dev/lib",
   "version": "0.8.0",
-  "description": "octo-lib, a deterministic pixel art engine, in WebAssembly: canvas buffers, PNG, photo to template, template progress, palette files, lint rules and fixes, layered documents and .octo files",
+  "description": "octo-lib, a deterministic pixel art engine, in WebAssembly: canvas buffers, PNG, photo to template, template progress, palette files, lint rules and fixes, layered documents, .octo files and an editor",
   "keywords": [
     "pixel-art",
     "palette",
@@ -25,18 +25,26 @@
       "types": "./document.d.ts",
       "default": "./document.js"
     },
+    "./editor": {
+      "types": "./editor.d.ts",
+      "default": "./editor.js"
+    },
     "./octobit.wasm": "./octobit.wasm",
-    "./octobit-document.wasm": "./octobit-document.wasm"
+    "./octobit-document.wasm": "./octobit-document.wasm",
+    "./octobit-editor.wasm": "./octobit-editor.wasm"
   },
   "files": [
     "index.js",
     "index.d.ts",
     "internal.js",
     "document.js",
-    "documents.js",
     "document.d.ts",
+    "documents.js",
+    "editor.js",
+    "editor.d.ts",
     "octobit.wasm",
     "octobit-document.wasm",
+    "octobit-editor.wasm",
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "README.md"

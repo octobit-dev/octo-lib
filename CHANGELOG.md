@@ -4,6 +4,10 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Added
+
+- `@octobit-dev/lib/editor`: an `Editor` over a `Document`, driven by pointer events and commands, with tools, selections, undo and the rectangle to redraw, in a WebAssembly module of its own that has all of `@octobit-dev/lib/document` too.
+
 ### Fixed
 
 - `octobit-editor`, `octobit-tools`: a large fill, selection, shape preview or list of undo steps that does not fit in memory returns an error instead of ending the program, and the same event can be sent again.
