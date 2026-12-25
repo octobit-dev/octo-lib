@@ -585,7 +585,7 @@ test('pixel data must be bytes, and options may be null', () => {
 });
 
 test('document module stays under 240 KB gzipped', () => {
-  const size = ['octobit-document.wasm', 'document.js', 'internal.js'].reduce(
+  const size = ['octobit-document.wasm', 'document.js', 'documents.js', 'internal.js'].reduce(
     (sum, name) => sum + gzipSync(readFileSync(new URL(name, npm)), { level: 9 }).length,
     0,
   );

@@ -1,4 +1,4 @@
-// Helpers shared by index.js and document.js. Not part of the public API.
+// Helpers shared by index.js and documents.js. Not part of the public API.
 //
 // Each entry loads its own WebAssembly module, so the helpers that touch memory come from
 // bind(), which takes a function that returns the instance's exports. This file keeps no state
