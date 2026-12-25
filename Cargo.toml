@@ -3,17 +3,17 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/octobit-dev/octo-lib"
 
 [workspace.dependencies]
-octobit-core = { path = "crates/octobit-core", version = "0.6.0", default-features = false }
-octobit-pixel = { path = "crates/octobit-pixel", version = "0.6.0" }
-octobit-lint = { path = "crates/octobit-lint", version = "0.6.0" }
-octobit-tools = { path = "crates/octobit-tools", version = "0.6.0" }
+octobit-core = { path = "crates/octobit-core", version = "0.7.0", default-features = false }
+octobit-pixel = { path = "crates/octobit-pixel", version = "0.7.0" }
+octobit-lint = { path = "crates/octobit-lint", version = "0.7.0" }
+octobit-tools = { path = "crates/octobit-tools", version = "0.7.0" }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # The WebAssembly module of the npm package: small rather than fast to build.

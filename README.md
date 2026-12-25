@@ -1,5 +1,10 @@
 # octo-lib
 
+[![crates.io](https://img.shields.io/crates/v/octobit-core?label=crates.io)](https://crates.io/crates/octobit-core)
+[![npm](https://img.shields.io/npm/v/@octobit-dev/lib)](https://www.npmjs.com/package/@octobit-dev/lib)
+[![PyPI](https://img.shields.io/pypi/v/octobit)](https://pypi.org/project/octobit/)
+[![docs.rs](https://img.shields.io/docsrs/octobit-core?label=docs.rs)](https://docs.rs/octobit-core)
+
 A deterministic pixel art engine in Rust. One codebase for the browser (WebAssembly), Python, native apps and the `octo` command-line tool.
 
 Status: early development, milestone M2. The design document, roadmap and decision log are in [docs.md](docs.md), and changes in [CHANGELOG.md](CHANGELOG.md).
@@ -8,14 +13,14 @@ Status: early development, milestone M2. The design document, roadmap and decisi
 
 | Crate | What it holds |
 | --- | --- |
-| `octobit-core` | document, pixel buffers, palettes, color, history, files |
-| `octobit-tools` | drawing tools as state machines over a document: pencil, eraser, shapes, flood fill, selections |
-| `octobit-editor` | the facade a UI shell drives: pointer events, commands, undo for pixels and selections, rectangles to redraw |
-| `octobit-pixel` | image to pixel art: downscaling, palette generation and mapping, dithering, outline, upscaling for print |
-| `octobit-lint` | lint rules for pixel art: orphan pixels, off-palette colors |
-| `octobit-cli` | the `octo` command line tool: lint, convert and export |
-| `octobit-wasm` | WebAssembly bindings, built into the npm package `@octobit-dev/lib`; not published as a crate |
-| `octobit-py` | Python bindings, built into the PyPI package `octobit`; not published as a crate |
+| [`octobit-core`](https://crates.io/crates/octobit-core) | document, pixel buffers, palettes, color, history, files |
+| [`octobit-tools`](https://crates.io/crates/octobit-tools) | drawing tools as state machines over a document: pencil, eraser, shapes, flood fill, selections |
+| [`octobit-editor`](https://crates.io/crates/octobit-editor) | the facade a UI shell drives: pointer events, commands, undo for pixels and selections, rectangles to redraw |
+| [`octobit-pixel`](https://crates.io/crates/octobit-pixel) | image to pixel art: downscaling, palette generation and mapping, dithering, outline, upscaling for print |
+| [`octobit-lint`](https://crates.io/crates/octobit-lint) | lint rules for pixel art: orphan pixels, off-palette colors |
+| [`octobit-cli`](https://crates.io/crates/octobit-cli) | the `octo` command line tool: lint, convert and export |
+| `octobit-wasm` | WebAssembly bindings, built into the npm package [`@octobit-dev/lib`](https://www.npmjs.com/package/@octobit-dev/lib); not published as a crate |
+| `octobit-py` | Python bindings, built into the PyPI package [`octobit`](https://pypi.org/project/octobit/); not published as a crate |
 
 Other crates join the workspace when they have real code.
 
