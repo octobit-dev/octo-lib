@@ -2,10 +2,10 @@
 
 use std::borrow::Cow;
 
+use super::change::Changes;
 use super::model::at;
 use super::{
-    CelData, Change, Document, DocumentError, LayerId, Touched, change, crop_grid, is_empty,
-    position,
+    CelData, Change, Document, DocumentError, LayerId, Touched, crop_grid, is_empty, position,
 };
 use crate::history::{Buffer, Edit};
 use crate::image::{self, Area};
@@ -329,7 +329,7 @@ impl Document {
         let id = ImageId::new(self.new_id()?);
         let cel = CelData::new(self.new_id()?, id, x, y);
         self.check_room(0, 0)?;
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         self.history.begin();
         let set = Edit::SetCel {
             layer: write.layer,
@@ -345,7 +345,7 @@ impl Document {
         };
         self.touched.insert((write.layer, id), touched);
         self.close_step();
-        Ok(change::merge(changes))
+        Ok(changes.into_vec())
     }
 
     /// Writes into the image of an existing cel, growing it if needed.
@@ -408,7 +408,7 @@ impl Document {
         };
 
         self.check_room(0, 0)?;
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         self.history.begin();
         let mut touched = before;
         if let Some((grown, blank)) = grow {
@@ -451,7 +451,7 @@ impl Document {
         }
         self.touched.insert((layer, cel.image), touched);
         self.close_step();
-        Ok(change::merge(changes))
+        Ok(changes.into_vec())
     }
 
     /// Plans the growth of an image at `bounds` on the canvas to take in `content`. Returns

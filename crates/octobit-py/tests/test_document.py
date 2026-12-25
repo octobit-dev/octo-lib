@@ -128,6 +128,36 @@ def test_canonical_rewrite(name):
     assert write_octo(doc, info) == (OCTO / f"{name}.octo").read_bytes()
 
 
+def test_history():
+    data = (OCTO / "history.octo").read_bytes()
+
+    def log(data):
+        return [chunk for chunk in chunks(data) if chunk[0][:1] == b"h"]
+
+    def tags(data):
+        return [tag for tag, _ in log(data)]
+
+    doc, info = read("history")
+    assert write_octo(doc, info) == write_octo(doc, info, history=True) == data
+    assert tags(data) == [b"hKEY", b"hIST", b"hKEY", b"hIST"]
+    bare = write_octo(doc, info, history=False)
+    assert tags(bare) == tags(write_octo(doc)) == []
+    assert write_octo(doc, history=False) == write_octo(doc)
+    with pytest.raises(TypeError):
+        write_octo(doc, info, False)
+
+    # An edit that is not in the log.
+    doc.set_opacity(doc.layers()[0].id, 9)
+    changed = write_octo(doc, info)
+    assert tags(changed) == [*tags(data), b"hIST", b"hKEY"]
+    assert log(changed)[:4] == log(data)
+    again, marked = read_octo(changed, allow_draft=True)
+    assert again == doc
+    # A gap right after a gap replaces it.
+    again.set_opacity(again.layers()[0].id, 10)
+    assert tags(write_octo(again, marked)) == tags(changed)
+
+
 def test_unknown_chunks():
     doc, info = read("unknown-chunks")
     kept = write_octo(doc, info)

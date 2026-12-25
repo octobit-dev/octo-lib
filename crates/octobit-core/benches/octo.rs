@@ -2,9 +2,12 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use octobit_core::octo::history::{Recorder, Source};
 use octobit_core::octo::{self, Info, ReadOptions};
-use octobit_core::{Document, Palette, PixelFormat, Place, Rect, Rgba8};
+use octobit_core::{
+    Document, LayerId, Palette, PixelFormat, Place, Rect, Rgba8, Span, Style, ellipse,
+};
 
 const SIZE: u32 = 2048;
 
@@ -174,5 +177,155 @@ fn octo_v2(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, octo_v2);
+/// Edits that draw a stroke of 2x2 dots along a random walk, about 10x10 pixels.
+fn stroke(doc: &mut Document, layer: LayerId, next: &mut impl FnMut() -> u8) {
+    let (mut x, mut y) = (u32::from(next()) % 63, u32::from(next()) % 63);
+    // Steps to one side and down or up, as a hand does.
+    let (right, down) = (next() < 128, next() < 128);
+    let color = 1 + next() % 15;
+    doc.begin_step();
+    for _ in 0..14 {
+        let dot = Rect {
+            x,
+            y,
+            width: 2,
+            height: 2,
+        };
+        doc.write_indexed(layer, 0, dot, &[color; 4], None).unwrap();
+        let direction = next();
+        if direction < 171 {
+            x = if right {
+                (x + 1).min(62)
+            } else {
+                x.saturating_sub(1)
+            };
+        }
+        if direction >= 85 {
+            y = if down {
+                (y + 1).min(62)
+            } else {
+                y.saturating_sub(1)
+            };
+        }
+    }
+    doc.end_step();
+}
+
+/// Draws 3000 strokes on a 64x64 indexed canvas, with an undo after every tenth, and saves
+/// after every 300. Records them if `record` is set.
+fn drawing(record: bool) -> (Document, Info) {
+    let mut next = bytes(3);
+    let colors = (1..16u8).map(|i| Rgba8::opaque(i * 16, 255 - i * 16, 128));
+    let palette = Palette::new(std::iter::once(Rgba8::TRANSPARENT).chain(colors).collect());
+    let mut doc = Document::with_palette(64, 64, palette.unwrap(), Some(0)).unwrap();
+    let mut info = Info::default();
+    let mut recorder = Recorder::new(&doc, &info).unwrap();
+    let layer = doc
+        .add_layer("ink", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    for i in 1..=3000 {
+        stroke(&mut doc, layer, &mut next);
+        if record {
+            recorder
+                .record(&mut doc, &info, Source::Tool, "pencil")
+                .unwrap();
+        }
+        if i % 10 == 0 {
+            doc.undo().unwrap();
+            if record {
+                recorder.record(&mut doc, &info, Source::Tool, "").unwrap();
+            }
+        }
+        if record && i % 300 == 0 {
+            recorder.save(&mut doc, &mut info).unwrap();
+        }
+    }
+    (doc, info)
+}
+
+fn history(c: &mut Criterion) {
+    let (mut doc, info) = drawing(true);
+    let log = info.history.clone().unwrap();
+    log.verify(&doc, &info).unwrap();
+    let file = octo::write(&doc, &info).unwrap();
+    let mut bare = info.clone();
+    bare.history = None;
+    println!(
+        "64x64, 3000 strokes: file {} bytes, {} without history",
+        file.len(),
+        octo::write(&doc, &bare).unwrap().len()
+    );
+
+    let mut options = ReadOptions::default();
+    options.allow_draft = true;
+    let mut group = c.benchmark_group("history");
+    group.sample_size(20);
+    group.bench_function("draw 3000 strokes", |b| b.iter(|| drawing(false)));
+    group.bench_function("draw and record 3000 strokes", |b| b.iter(|| drawing(true)));
+    group.bench_function("verify 3000 strokes", |b| {
+        b.iter(|| log.verify(black_box(&doc), &info).unwrap())
+    });
+    group.bench_function("write a file with 3000 strokes", |b| {
+        b.iter(|| octo::write(black_box(&doc), &info).unwrap())
+    });
+    group.bench_function("read a file with 3000 strokes", |b| {
+        b.iter(|| octo::read(black_box(&file), &options).unwrap())
+    });
+    let layer = doc.roots()[0];
+    let recorder = Recorder::new(&doc, &bare).unwrap();
+    stroke(&mut doc, layer, &mut bytes(5));
+    group.bench_function("record one stroke", |b| {
+        b.iter_batched(
+            || recorder.clone(),
+            |mut r| {
+                r.record(black_box(&mut doc), &bare, Source::Tool, "pencil")
+                    .unwrap();
+                r
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    group.finish();
+}
+
+/// A filled RGBA ellipse of 4096x4096 pixels, one step of 4096 rows: drawing it and recording
+/// it.
+fn large_fill(c: &mut Criterion) {
+    const SIDE: u32 = 4096;
+    let mut doc = Document::new(SIDE, SIDE).unwrap();
+    let ink = doc.add_layer("ink", Place::Top, PixelFormat::Rgba).unwrap();
+    let end = SIDE.cast_signed() - 1;
+    let spans: Vec<Span> = ellipse((0, 0), (end, end), Style::Fill).collect();
+    let count: usize = spans.iter().map(|s| (s.right - s.left + 1) as usize).sum();
+    // The cel is there before, so that recording compares pixels and not only copies them.
+    doc.write_spans(ink, 0, &spans, &[1, 2, 3, 255].repeat(count))
+        .unwrap();
+    let pixels = [200, 10, 90, 255].repeat(count);
+    let mut group = c.benchmark_group("large fill");
+    group.sample_size(10);
+    group.bench_function("draw", |b| {
+        b.iter(|| {
+            doc.write_spans(ink, 0, &spans, &pixels).unwrap();
+            doc.undo().unwrap();
+        })
+    });
+    let info = Info::default();
+    let recorder = Recorder::new(&doc, &info).unwrap();
+    doc.write_spans(ink, 0, &spans, &pixels).unwrap();
+    // This includes compressing the segment, which a step of this size fills at once.
+    group.bench_function("record", |b| {
+        b.iter_batched(
+            || recorder.clone(),
+            |mut r| {
+                r.record(black_box(&mut doc), &info, Source::Tool, "fill")
+                    .unwrap();
+                r
+            },
+            BatchSize::PerIteration,
+        )
+    });
+    group.finish();
+}
+
+criterion_group!(benches, octo_v2, history, large_fill);
 criterion_main!(benches);

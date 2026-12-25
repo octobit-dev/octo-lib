@@ -16,6 +16,7 @@ gif = { version = "0.14.2", optional = true, default-features = false, features 
 png = { version = "0.18.1", optional = true }
 serde = { version = "1.0.228", optional = true, features = ["derive"] }
 serde_json = { version = "1.0.145", optional = true, features = ["float_roundtrip"] }
+sha2 = { version = "0.11.3", optional = true, default-features = false }
 
 [dev-dependencies]
 octobit-golden = { path = "../octobit-golden" }
@@ -28,7 +29,7 @@ gif = ["dep:gif"]
 # JSON data for sprite sheets, as Aseprite writes it.
 json = ["dep:serde", "dep:serde_json"]
 # .octo files: version 2, and version 1 from the legacy Studio, read and write.
-octo = ["png", "dep:crc32fast", "dep:flate2", "dep:serde", "dep:serde_json"]
+octo = ["png", "dep:crc32fast", "dep:flate2", "dep:serde", "dep:serde_json", "dep:sha2"]
 # PNG read and write, indexed and RGBA.
 png = ["dep:png"]
 

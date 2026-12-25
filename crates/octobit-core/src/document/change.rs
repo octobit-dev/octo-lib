@@ -52,32 +52,39 @@ pub enum Change {
     ColorMode,
 }
 
-/// Merges changes so each kind comes once per layer and frame, at its first place, with the
-/// rectangles of one layer and frame joined into one.
-pub(crate) fn merge(changes: Vec<Change>) -> Vec<Change> {
-    if changes.len() < 2 {
-        return changes;
-    }
-    let mut out: Vec<Change> = Vec::with_capacity(changes.len());
-    let mut seen: BTreeMap<(u8, u32, usize), usize> = BTreeMap::new();
-    for change in changes {
-        let key = match change {
-            Change::Pixels { layer, frame, .. } => (0, layer.get(), frame),
-            Change::Cel { layer, frame } => (1, layer.get(), frame),
-            Change::Layer(layer) => (2, layer.get(), 0),
-            Change::Layers => (3, 0, 0),
-            Change::Frames => (4, 0, 0),
-            Change::Canvas => (5, 0, 0),
-            Change::Palette => (6, 0, 0),
-            Change::ColorMode => (7, 0, 0),
+/// The changes of one call, merged as they come: each kind once per layer and frame, at its
+/// first place, with the rectangles of one layer and frame joined into one. So the changes of
+/// a step take memory by what it changed and not by how many edits it has.
+#[derive(Debug, Default)]
+pub(crate) struct Changes {
+    list: Vec<Change>,
+    /// Where each kind, layer and frame is in `list`.
+    seen: BTreeMap<(u8, u32, usize), usize>,
+    /// The place after the last change. Edits of one image report the same cels in the same
+    /// order, so the next change is often there, which saves the search.
+    next: usize,
+}
+
+impl Changes {
+    pub(crate) fn push(&mut self, change: Change) {
+        let key = key(change);
+        let index = if self
+            .list
+            .get(self.next)
+            .is_some_and(|c| self::key(*c) == key)
+        {
+            self.next
+        } else if let Some(&index) = self.seen.get(&key) {
+            index
+        } else {
+            self.seen.insert(key, self.list.len());
+            self.list.push(change);
+            self.next = self.list.len();
+            return;
         };
-        let Some(&index) = seen.get(&key) else {
-            seen.insert(key, out.len());
-            out.push(change);
-            continue;
-        };
+        self.next = index + 1;
         if let (Some(Change::Pixels { rect, .. }), Change::Pixels { rect: more, .. }) =
-            (out.get_mut(index), change)
+            (self.list.get_mut(index), change)
         {
             let joined = Area::from_rect(*rect).union(Area::from_rect(more));
             if let Some(joined) = joined.to_rect() {
@@ -85,7 +92,30 @@ pub(crate) fn merge(changes: Vec<Change>) -> Vec<Change> {
             }
         }
     }
-    out
+
+    pub(crate) fn into_vec(self) -> Vec<Change> {
+        self.list
+    }
+}
+
+impl Extend<Change> for Changes {
+    fn extend<T: IntoIterator<Item = Change>>(&mut self, changes: T) {
+        changes.into_iter().for_each(|change| self.push(change));
+    }
+}
+
+/// Returns what two changes must share to be merged.
+fn key(change: Change) -> (u8, u32, usize) {
+    match change {
+        Change::Pixels { layer, frame, .. } => (0, layer.get(), frame),
+        Change::Cel { layer, frame } => (1, layer.get(), frame),
+        Change::Layer(layer) => (2, layer.get(), 0),
+        Change::Layers => (3, 0, 0),
+        Change::Frames => (4, 0, 0),
+        Change::Canvas => (5, 0, 0),
+        Change::Palette => (6, 0, 0),
+        Change::ColorMode => (7, 0, 0),
+    }
 }
 
 #[cfg(test)]
@@ -130,8 +160,10 @@ mod tests {
             Change::Layers,
             Change::Layers,
         ];
+        let mut merged = Changes::default();
+        merged.extend(changes);
         assert_eq!(
-            merge(changes),
+            merged.into_vec(),
             vec![
                 Change::Pixels {
                     layer: a,
@@ -152,5 +184,23 @@ mod tests {
                 Change::Layers,
             ]
         );
+    }
+
+    /// Many edits of an image that many cels show take the memory of one.
+    #[test]
+    fn repeated_changes_take_no_memory() {
+        let mut changes = Changes::default();
+        for i in 0..1000 {
+            for frame in 0..50 {
+                let layer = LayerId::new(1);
+                changes.push(Change::Cel { layer, frame });
+                let rect = rect(i % 7, 0, 1, 1);
+                changes.push(Change::Pixels { layer, frame, rect });
+            }
+        }
+        assert_eq!((changes.list.len(), changes.seen.len()), (100, 100));
+        assert!(changes.list.capacity() < 256);
+        let last = changes.into_vec().pop();
+        assert!(matches!(last, Some(Change::Pixels { rect, .. }) if rect.width == 7));
     }
 }

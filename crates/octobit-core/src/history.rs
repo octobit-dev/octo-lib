@@ -12,9 +12,12 @@
 //! that does not fit in memory is not applied at all.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::document::{CelData, Change, Content, Layer, LayerId, Model, Pixels, Props};
+use crate::document::{CelData, Change, Changes, Content, Layer, LayerId, Model, Pixels, Props};
 use crate::image::Area;
+#[cfg(feature = "octo")]
+use crate::memory::OutOfMemory;
 use crate::{BufferError, Image, ImageId, Palette, PixelFormat, Rect};
 
 /// Number of steps history keeps unless the caller sets another limit, as in Studio.
@@ -117,11 +120,38 @@ pub(crate) enum Edit {
 }
 
 impl Edit {
+    /// Returns the bytes of the images that the edit holds, which left the document.
+    #[cfg(feature = "octo")]
+    pub(crate) fn image_bytes(&self) -> u64 {
+        let len = |image: &Option<(ImageId, Image)>| match image {
+            Some((_, image)) => image.bytes().len() as u64,
+            None => 0,
+        };
+        match self {
+            Self::SetCel { image, .. } => len(image),
+            Self::InsertFrame { cels, .. } => cels.iter().map(|(_, _, image)| len(image)).sum(),
+            Self::Attach { nodes, .. } => {
+                let images = nodes.iter().filter_map(|layer| match &layer.content {
+                    Content::Pixel(pixels) => Some(pixels.images.values()),
+                    Content::Group => None,
+                });
+                images.flatten().map(|i| i.bytes().len() as u64).sum()
+            }
+            _ => 0,
+        }
+    }
+
     /// Applies the edit, adds what changed to `changes` and returns the inverse.
     ///
     /// History is linear, so the model always has the state the edit was made for, and the
     /// lookups below always succeed. Should one fail anyway, the edit changes nothing.
-    pub(crate) fn apply(self, m: &mut Model, changes: &mut Vec<Change>) -> Edit {
+    pub(crate) fn apply(self, m: &mut Model, changes: &mut Changes) -> Edit {
+        self.apply_with(m, changes, false)
+    }
+
+    /// Applies the edit as [`apply`](Self::apply) does. With `keep`, the inverse of a
+    /// resize that has a buffer keeps the image from before as its own buffer.
+    fn apply_with(self, m: &mut Model, changes: &mut Changes, keep: bool) -> Edit {
         let canvas = m.canvas();
         match self {
             Edit::Nothing => Edit::Nothing,
@@ -213,6 +243,7 @@ impl Edit {
                 let visible = visible && format == PixelFormat::Indexed;
                 let old_size = old.area_at(0, 0);
                 let previous = old_size.offset(-area.x, -area.y);
+                let mut kept = None;
                 match buffer {
                     Buffer::Crop => {
                         if !old.crop(area) {
@@ -220,9 +251,11 @@ impl Edit {
                         }
                     }
                     Buffer::Blank(mut new) => {
+                        #[cfg(test)]
+                        blank::remove(&new);
                         new.clear(empty);
                         new.paste(old, area);
-                        *old = new;
+                        kept = keep.then_some(std::mem::replace(old, new));
                     }
                     Buffer::Missing(_) => return Edit::Nothing,
                 }
@@ -243,10 +276,10 @@ impl Edit {
                     layer,
                     image,
                     area: previous,
-                    buffer: if size.contains(previous) {
-                        Buffer::Crop
-                    } else {
-                        Buffer::Missing(format)
+                    buffer: match kept {
+                        Some(old) => Buffer::Blank(old),
+                        None if size.contains(previous) => Buffer::Crop,
+                        None => Buffer::Missing(format),
                     },
                 }
             }
@@ -489,11 +522,82 @@ fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
     }
 }
 
-/// Undo and redo stacks of steps. A step is a list of inverse edits, applied last to first.
+/// Returns a number that no other state of any document has. The recorder of a log compares
+/// them to find out how a document got from one state to another, so clones that went
+/// different ways must not share numbers. They are never stored or shown.
+fn new_state() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A closed step.
+#[derive(Debug, Clone)]
+pub(crate) struct Step {
+    /// The number of the state after the step.
+    pub(crate) state: u64,
+    /// Inverse edits, applied last to first.
+    pub(crate) edits: Vec<Edit>,
+}
+
+impl Step {
+    /// Applies the edits, which must be prepared, keeps those that reverse it and returns
+    /// what changed.
+    pub(crate) fn reverse(&mut self, m: &mut Model) -> Changes {
+        let (inverse, changes) = apply_step(std::mem::take(&mut self.edits), m);
+        self.edits = inverse;
+        changes
+    }
+
+    /// Reverses the step like [`reverse`](Self::reverse), without preparing it first, and
+    /// keeps the buffers that reversing it again needs, so that cannot fail. If memory runs
+    /// out, nothing changes.
+    #[cfg(feature = "octo")]
+    pub(crate) fn take_back(&mut self, m: &mut Model) -> Result<(), BufferError> {
+        let mut ignored = Changes::default();
+        let mut failed = None;
+        for (at, slot) in self.edits.iter_mut().enumerate().rev() {
+            if let Edit::Resize {
+                layer,
+                image,
+                area,
+                buffer,
+            } = slot
+                && !matches!(buffer, Buffer::Blank(_))
+                && let Some(old) = m.pixels(*layer).and_then(|p| p.images.get(image))
+            {
+                let new = area
+                    .size()
+                    .and_then(|(w, h)| Image::filled(old.format(), w, h, 0));
+                match new {
+                    Ok(new) => *buffer = Buffer::Blank(new),
+                    Err(error) => {
+                        failed = Some((at, error));
+                        break;
+                    }
+                }
+            }
+            let edit = std::mem::replace(slot, Edit::Nothing);
+            *slot = edit.apply_with(m, &mut ignored, true);
+        }
+        if let Some((at, error)) = failed {
+            for slot in self.edits.iter_mut().skip(at + 1) {
+                let edit = std::mem::replace(slot, Edit::Nothing);
+                *slot = edit.apply(m, &mut ignored);
+            }
+            return Err(error);
+        }
+        self.edits.reverse();
+        Ok(())
+    }
+}
+
+/// Undo and redo stacks of steps.
 #[derive(Debug, Clone)]
 pub(crate) struct History {
-    undo: VecDeque<Vec<Edit>>,
-    redo: Vec<Vec<Edit>>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
+    /// The number of the state before the first step in `undo`.
+    base: u64,
     open: Vec<Edit>,
     depth: usize,
     /// The length of `open` when each nested step began, innermost last. The outermost step
@@ -522,6 +626,7 @@ impl Default for History {
         Self {
             undo: VecDeque::new(),
             redo: Vec::new(),
+            base: new_state(),
             open: Vec::new(),
             depth: 0,
             starts: Vec::new(),
@@ -608,8 +713,10 @@ impl History {
         if self.open.is_empty() {
             return;
         }
-        let step = std::mem::take(&mut self.open);
-        self.undo.push_back(step);
+        self.undo.push_back(Step {
+            state: new_state(),
+            edits: std::mem::take(&mut self.open),
+        });
         self.redo.clear();
         // 2^64 steps are never recorded, so the count does not repeat.
         self.recorded = self.recorded.wrapping_add(1);
@@ -629,29 +736,36 @@ impl History {
         }
     }
 
-    pub(crate) fn pop_undo(&mut self) -> Option<Vec<Edit>> {
+    pub(crate) fn pop_undo(&mut self) -> Option<Step> {
         self.close();
         self.undo.pop_back()
     }
 
     /// Puts back a step from [`pop_undo`](Self::pop_undo) that could not be applied.
-    pub(crate) fn unpop_undo(&mut self, step: Vec<Edit>) {
+    pub(crate) fn unpop_undo(&mut self, step: Step) {
         self.undo.push_back(step);
     }
 
-    pub(crate) fn push_redo(&mut self, step: Vec<Edit>) {
+    pub(crate) fn push_redo(&mut self, step: Step) {
         self.redo.push(step);
     }
 
-    pub(crate) fn pop_redo(&mut self) -> Option<Vec<Edit>> {
+    pub(crate) fn pop_redo(&mut self) -> Option<Step> {
         self.close();
         self.redo.pop()
     }
 
     /// Stores a step that redo applied. Unlike a new step, it keeps the redo stack.
-    pub(crate) fn push_undo(&mut self, step: Vec<Edit>) {
+    pub(crate) fn push_undo(&mut self, step: Step) {
         self.undo.push_back(step);
         self.trim();
+    }
+
+    /// Makes room for one more step to undo and to redo.
+    #[cfg(feature = "octo")]
+    pub(crate) fn reserve(&mut self) -> Result<(), OutOfMemory> {
+        self.undo.try_reserve(1).map_err(|_| OutOfMemory)?;
+        self.redo.try_reserve(1).map_err(|_| OutOfMemory)
     }
 
     /// Returns how many edits the open step makes room for when it takes a few more.
@@ -678,6 +792,27 @@ impl History {
         self.limit
     }
 
+    #[cfg(feature = "octo")]
+    pub(crate) fn last_undo(&self) -> Option<&Step> {
+        self.undo.back()
+    }
+
+    #[cfg(feature = "octo")]
+    pub(crate) fn last_redo(&self) -> Option<&Step> {
+        self.redo.last()
+    }
+
+    /// Returns how many edits the newest `count` undo steps hold together, or the newest redo
+    /// steps.
+    #[cfg(feature = "octo")]
+    pub(crate) fn edits(&self, redo: bool, count: usize) -> usize {
+        let len = |step: &Step| step.edits.len();
+        match redo {
+            true => self.redo.iter().rev().take(count).map(len).sum(),
+            false => self.undo.iter().rev().take(count).map(len).sum(),
+        }
+    }
+
     /// Returns the number of closed steps that undo can take back.
     #[cfg(test)]
     pub(crate) fn undo_len(&self) -> usize {
@@ -691,6 +826,10 @@ impl History {
 
     /// Forgets every step. An open step ends, so its marks no longer roll anything back.
     pub(crate) fn clear(&mut self) {
+        self.base = match self.open.is_empty() {
+            true => self.state(),
+            false => new_state(),
+        };
         self.undo.clear();
         self.redo.clear();
         self.open.clear();
@@ -700,9 +839,53 @@ impl History {
         self.closed += 1;
     }
 
+    /// Returns the number of the state after the last closed step that is not undone.
+    pub(crate) fn state(&self) -> u64 {
+        self.undo.back().map_or(self.base, |step| step.state)
+    }
+
+    /// Returns the numbers of the states that undo and redo reach.
+    #[cfg(feature = "octo")]
+    pub(crate) fn states(&self) -> impl Iterator<Item = u64> + '_ {
+        let steps = self.undo.iter().chain(&self.redo);
+        std::iter::once(self.base).chain(steps.map(|step| step.state))
+    }
+
+    /// Returns the highest number of those states.
+    #[cfg(feature = "octo")]
+    pub(crate) fn newest(&self) -> u64 {
+        // A step gets its number when it is made, so the last one that can be redone has the
+        // highest.
+        self.redo.first().map_or(self.state(), |step| step.state)
+    }
+
+    /// Returns how many redos lead to a state, less than 0 for undos, or `None` if neither
+    /// does.
+    #[cfg(feature = "octo")]
+    pub(crate) fn offset_of(&self, state: u64) -> Option<isize> {
+        let mut undo = self.undo.iter().rev().map(|step| step.state);
+        let mut redo = self.redo.iter().rev().map(|step| step.state);
+        let undos = undo.position(|other| other == state);
+        let undos = undos.or((self.base == state).then_some(self.undo.len()));
+        // Fewer steps than bytes in memory, so they fit.
+        match undos {
+            Some(undos) => Some(-undos.cast_signed()),
+            None => Some((redo.position(|other| other == state)? + 1).cast_signed()),
+        }
+    }
+
+    /// Gives the current state a new number, after a change that is in no step.
+    #[cfg(feature = "octo")]
+    pub(crate) fn lose_track(&mut self) {
+        self.clear();
+        self.base = new_state();
+    }
+
     fn trim(&mut self) {
-        while self.undo.len() > self.limit {
-            self.undo.pop_front();
+        while self.undo.len() > self.limit
+            && let Some(step) = self.undo.pop_front()
+        {
+            self.base = step.state;
         }
     }
 }
@@ -721,7 +904,11 @@ pub(crate) fn prepare(step: &mut [Edit]) -> Result<(), BufferError> {
             .size()
             .and_then(|(w, h)| Image::filled(format, w, h, 0))
         {
-            Ok(image) => *buffer = Buffer::Blank(image),
+            Ok(image) => {
+                #[cfg(test)]
+                blank::add(&image);
+                *buffer = Buffer::Blank(image);
+            }
             Err(error) => {
                 release(step.get_mut(..i).unwrap_or_default());
                 return Err(error);
@@ -744,11 +931,44 @@ pub(crate) fn release(step: &mut [Edit]) {
 
 /// Applies a step, last edit first, and returns the step that reverses it and the changes.
 /// The step must be prepared.
-pub(crate) fn apply_step(step: Vec<Edit>, m: &mut Model) -> (Vec<Edit>, Vec<Change>) {
+pub(crate) fn apply_step(step: Vec<Edit>, m: &mut Model) -> (Vec<Edit>, Changes) {
     let mut inverse = Vec::with_capacity(step.len());
-    let mut changes = Vec::with_capacity(step.len());
+    let mut changes = Changes::default();
     for edit in step.into_iter().rev() {
         inverse.push(edit.apply(m, &mut changes));
     }
     (inverse, changes)
+}
+
+/// Counts the pixels in buffers of [`prepare`] that no edit has used yet, for tests of the
+/// memory an undo takes.
+#[cfg(test)]
+pub(crate) mod blank {
+    use std::cell::Cell;
+
+    use crate::Image;
+
+    thread_local! {
+        static LIVE: Cell<u64> = const { Cell::new(0) };
+        static PEAK: Cell<u64> = const { Cell::new(0) };
+    }
+
+    fn pixels(image: &Image) -> u64 {
+        u64::from(image.width()) * u64::from(image.height())
+    }
+
+    pub(super) fn add(image: &Image) {
+        LIVE.set(LIVE.get() + pixels(image));
+        PEAK.set(PEAK.get().max(LIVE.get()));
+    }
+
+    pub(super) fn remove(image: &Image) {
+        LIVE.set(LIVE.get().saturating_sub(pixels(image)));
+    }
+
+    /// Returns the most pixels held at once since the last call.
+    pub(crate) fn take_peak() -> u64 {
+        LIVE.set(0);
+        PEAK.replace(0)
+    }
 }

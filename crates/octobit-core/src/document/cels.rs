@@ -1,7 +1,8 @@
 //! Editing cels: position, opacity, removal, cropping, links and flips.
 
+use super::change::Changes;
 use super::model::at;
-use super::{CelData, Change, Document, DocumentError, Flip, LayerId, change, crop_grid, position};
+use super::{CelData, Change, Document, DocumentError, Flip, LayerId, crop_grid, position};
 use crate::history::{Buffer, Edit};
 use crate::image::{Area, diff_bounds};
 use crate::{BufferError, ImageId};
@@ -114,7 +115,7 @@ impl Document {
         self.check_room(0, 0)?;
         let frames: Vec<(usize, CelData)> = pixels.showing(cel.image).collect();
         let Some(content) = image.content(self.model.transparent) else {
-            let mut changes = Vec::new();
+            let mut changes = Changes::default();
             self.history.begin();
             for (frame, _) in frames {
                 let remove = Edit::SetCel {
@@ -126,7 +127,7 @@ impl Document {
                 self.record(remove, &mut changes);
             }
             self.close_step();
-            return Ok(change::merge(changes));
+            return Ok(changes.into_vec());
         };
         if content == image.area_at(0, 0) {
             return Ok(Vec::new());
@@ -249,7 +250,7 @@ impl Document {
         }
 
         self.check_room(0, 0)?;
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         self.history.begin();
         if let Some((changed, bytes)) = patch
             && let Some(rect) = changed.to_rect()
@@ -272,7 +273,7 @@ impl Document {
             self.record(edit, &mut changes);
         }
         self.close_step();
-        Ok(change::merge(changes))
+        Ok(changes.into_vec())
     }
 }
 

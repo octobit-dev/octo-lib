@@ -469,7 +469,7 @@ fn drops_ancillary_chunks_that_are_unsafe_to_copy() {
     let expected = read(&bytes).unwrap();
     // Unsafe to copy, of a later milestone, or with a lowercase third letter, which 2.x
     // reserves.
-    for tag in [b"zZZZ", b"tAGS", b"hIST", b"pRVW", b"aBcd"] {
+    for tag in [b"zZZZ", b"tAGS", b"pRVW", b"aBcd"] {
         let result = read_edited(&bytes, |chunks| {
             chunks.insert(5, RawChunk::new(tag, b"anything"));
             let mut unknown_codec = RawChunk::new(tag, b"");

@@ -4,6 +4,17 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Added
+
+- `octobit-core`: `octo::history` records, checks and replays the history log of `.octo` files, kept in `octo::Info::history`.
+- `octobit-cli`: `octo convert --no-history` writes a `.octo` file without its history.
+- `octobit-core`: `Cel::id` and its type `CelId`.
+- `@octobit-dev/lib/document` and `octobit` on PyPI: saving a `.octo` file with the info it was read with keeps its history, and `history: false` and `history=False` leave it out.
+
+### Changed
+
+- All packages: `.octo` version 2 files hold at most 1 Mi history and unknown chunks together (`Limit::Chunks`).
+
 ## [0.7.0] - 2026-12-25
 
 ### Added

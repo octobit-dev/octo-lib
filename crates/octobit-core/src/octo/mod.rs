@@ -62,10 +62,15 @@
 //!
 //! It drops what does not change the picture and has no place in a document yet: palette
 //! ramps, the locked flag of palette colors, layer flags 3 to 5, `mETa` values that are not
-//! text, the ancillary chunks of later milestones (history, tags, slices, user data, the
-//! color profile and the preview) and unknown ancillary chunks that are unsafe to copy.
+//! text, the ancillary chunks of later milestones (tags, slices, user data, the color
+//! profile and the preview) and unknown ancillary chunks that are unsafe to copy.
 //! Unknown ancillary chunks that are safe to copy are kept in [`Info::unknown_chunks`] and
 //! written back, as section 3.5 asks of an editor.
+//!
+//! The history log of a file is kept in [`Info::history`] as stored. A broken log never
+//! keeps the document from opening; the [`history`] module reads, checks and replays it.
+//! Writing puts it back, with a marked gap if the document changed without a record in it.
+//! A log without room for a gap starts over at the document.
 //!
 //! A version 1 document saved as version 2 keeps the Studio state that version 2 has room
 //! for: [`OctoFile::into_parts`] turns it into an [`Info`].
@@ -143,7 +148,7 @@ mod v2;
 
 pub use error::{Limit, OctoError};
 pub use v1::{DocumentPalette, Swatch, V1Info, write_v1};
-pub use v2::{Grid, Info, View};
+pub use v2::{Grid, Info, View, history};
 
 use crate::Document;
 
@@ -265,6 +270,10 @@ pub fn read(bytes: &[u8], options: &ReadOptions) -> Result<OctoFile, OctoError> 
 /// document's ids are kept, so [`read`] gives back a document with the same layer, image
 /// and cel ids. A [`View::active_layer`] that the document does not have is written as no
 /// layer. [`Info::unknown_chunks`] go last, before `OEND`.
+///
+/// The log in [`Info::history`] goes in as it is if it ends at the document. If not, the file
+/// gets a marked gap after it, and a log without room for the gap starts over at the
+/// document.
 ///
 /// # Errors
 ///

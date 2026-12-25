@@ -106,7 +106,7 @@ assert again == doc
 print([(layer.id, layer.name, layer.kind) for layer in again.layers()])
 ```
 
-Every edit returns a list of `Change` that tells a UI what to redraw. A layer's `children` are the layers of a group or the layers clipped to a pixel layer, and `remove_layer` removes them with it. `cel`, `cel_pixels`, `composite` and the `write_` methods raise `OctoError` with the code `frame-out-of-range` for a frame the document lacks. Version 2 files are drafts until the format is frozen, so `read_octo` opens them only with `allow_draft=True`. Pass the `info` from `read_octo` back to `write_octo` to keep the file's name, metadata and editor state.
+Every edit returns a list of `Change` that tells a UI what to redraw. A layer's `children` are the layers of a group or the layers clipped to a pixel layer, and `remove_layer` removes them with it. `cel`, `cel_pixels`, `composite` and the `write_` methods raise `OctoError` with the code `frame-out-of-range` for a frame the document lacks. Version 2 files are drafts until the format is frozen, so `read_octo` opens them only with `allow_draft=True`. Pass the `info` from `read_octo` back to `write_octo` to keep the file's name, metadata, editor state and history. The history of a file holds everything that was ever drawn while it was recorded, also what was erased since; `write_octo(doc, info, history=False)` leaves it out.
 
 ## Errors
 

@@ -10,6 +10,7 @@ mod octo_support;
 use std::sync::OnceLock;
 
 use octo_support::{RawChunk, join, split};
+use octobit_core::octo::history::{Recorder, Source};
 use octobit_core::octo::{self, Info, OctoFile, ReadOptions, View};
 use octobit_core::{Document, Palette, PixelFormat, Place, Rect, Rgba8};
 use proptest::prelude::*;
@@ -100,7 +101,48 @@ fn seeds() -> Vec<Vec<u8>> {
         .write_indexed(layer, 0, rect(0, 0, 260, 2), &[1; 520], None)
         .unwrap();
     let third = octo::write(&opaque, &Info::default()).unwrap();
-    vec![first, second, third]
+    vec![first, second, third, with_history()]
+}
+
+/// A file with a log of three recorders, a keyframe, a reopened entry, undo entries and a gap
+/// at the end. The history chunks are stored, so that changed bytes reach the entries.
+fn with_history() -> Vec<u8> {
+    let palette = Palette::new(vec![Rgba8::TRANSPARENT, Rgba8::opaque(9, 90, 200)]).unwrap();
+    let mut doc = Document::with_palette(8, 6, palette, Some(0)).unwrap();
+    let mut info = Info::default();
+    let mut r = Recorder::new(&doc, &info).unwrap();
+    let ink = doc
+        .add_layer("ink", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    for session in 0..3 {
+        for i in 0..3 {
+            doc.write_indexed(ink, 0, rect(i, i + session, 2, 1), &[1, 1], None)
+                .unwrap();
+        }
+        doc.add_frame(1).unwrap();
+        r.record(&mut doc, &info, Source::Tool, "pencil").unwrap();
+        doc.undo().unwrap();
+        r.record(&mut doc, &info, Source::Tool, "").unwrap();
+        doc.redo().unwrap();
+        if session == 1 {
+            // The empty margin makes the next recorder start with a keyframe.
+            doc.write_indexed(ink, 0, rect(0, 0, 2, 1), &[0, 0], None)
+                .unwrap();
+        }
+        r.save(&mut doc, &mut info).unwrap();
+        r = Recorder::new(&doc, &info).unwrap();
+    }
+    let log = info.history.as_ref().unwrap();
+    log.verify(&doc, &info).unwrap();
+    // `octo::write` adds the gap.
+    doc.add_group("unrecorded", Place::Top).unwrap();
+    let (header, mut chunks) = split(&octo::write(&doc, &info).unwrap());
+    for chunk in chunks.iter_mut().filter(|chunk| chunk.tag[0] == b'h') {
+        let payload = chunk.payload();
+        chunk.codec = 0;
+        chunk.set_payload(&payload);
+    }
+    join(&header, &chunks)
 }
 
 /// One change to a file.
@@ -246,9 +288,30 @@ fn try_split(bytes: &[u8]) -> Option<([u8; 16], Vec<RawChunk>)> {
 }
 
 /// Reads a file and checks that an accepted file writes and reads back with the same frames.
+/// Its log may be broken, which its methods report.
 fn check(bytes: &[u8]) -> Result<(), TestCaseError> {
     let result = octo::read(bytes, &drafts());
     if let Ok(OctoFile::V2(doc, info)) = result {
+        if let Some(log) = &info.history {
+            let _ = log.verify(&doc, &info);
+            for segment in log.segments().flatten() {
+                segment.entries().for_each(drop);
+            }
+            if let Ok(mut replay) = log.replay() {
+                let _ = replay.seek(u64::MAX);
+                let _ = replay.seek(3);
+            }
+            // What a recorder adds keeps a sound log sound.
+            if let Ok(mut recorder) = Recorder::new(&doc, &info) {
+                let sound = log.verify(&doc, &info).is_ok();
+                let (mut doc, mut info) = (doc.clone(), info.clone());
+                let _ = doc.add_group("more", Place::Top);
+                if recorder.save(&mut doc, &mut info).is_ok() && sound {
+                    let log = info.history.as_ref().unwrap();
+                    prop_assert_eq!(log.verify(&doc, &info), Ok(()));
+                }
+            }
+        }
         let again = octo::write(&doc, &info);
         prop_assert!(again.is_ok(), "{:?}", again);
         let (read, _) = match octo::read(&again.unwrap(), &drafts()) {
@@ -271,11 +334,15 @@ fn check(bytes: &[u8]) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1024))]
+    #![proptest_config(ProptestConfig {
+        // `PROPTEST_CASES` sets another number.
+        cases: ProptestConfig::default().cases.max(1024),
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn mutated_files_never_panic(
-        seed in 0..3usize,
+        seed in 0..4usize,
         mutations in proptest::collection::vec(mutation(), 1..4),
     ) {
         let mut bytes = SEEDS.get_or_init(seeds)[seed].clone();

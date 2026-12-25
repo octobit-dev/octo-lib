@@ -8,7 +8,7 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 use super::super::{Limit, OctoError};
 use super::{MAX_NAME, MAX_TEXT};
 use crate::Rgba8;
-use crate::memory::{OutOfMemory, room};
+use crate::memory::{self, OutOfMemory, room};
 
 pub(super) type Tag = [u8; 4];
 
@@ -16,7 +16,7 @@ pub(super) type Tag = [u8; 4];
 const SIGNATURE: [u8; 9] = *b"\x89OCTO\r\n\x1a\n";
 const MAJOR: u8 = 2;
 /// The minor version this library writes.
-const MINOR: u16 = 0;
+pub(super) const MINOR: u16 = 0;
 /// Header flag bit 0: the file is a draft.
 const FLAG_DRAFT: u32 = 1;
 pub(super) const HEADER_LEN: usize = 16;
@@ -35,6 +35,9 @@ const DEFLATER: usize = 384 << 10;
 /// Deflate expands data at most about 1032 times, so a payload this many times its stored
 /// length is reserved up front, and never more than its raw length.
 const MAX_RATIO: usize = 1032;
+
+/// Why a payload that is too short is malformed.
+const ENDS_EARLY: &str = "the payload ends before its fields";
 
 /// Returns whether a chunk is critical: its first letter is uppercase.
 pub(super) fn is_critical(tag: Tag) -> bool {
@@ -90,15 +93,57 @@ impl<'a> Chunk<'a> {
         }
     }
 
+    /// Returns the first bytes of the raw payload without inflating the rest. Only
+    /// [`payload`](Self::payload) checks that the rest is sound.
+    pub(super) fn start<const N: usize>(&self) -> Result<[u8; N], OctoError> {
+        let mut out = [0; N];
+        let short = OctoError::Malformed {
+            chunk: self.tag,
+            reason: ENDS_EARLY,
+        };
+        match self.codec {
+            CODEC_STORED => {
+                out = *self.stored.first_chunk().ok_or(short)?;
+            }
+            CODEC_ZLIB => {
+                room(&[])?;
+                let mut inflater = Decompress::new(true);
+                let mut filled = 0;
+                while filled < N {
+                    let (read, room) = (inflater.total_in() as usize, out.get_mut(filled..));
+                    let input = self.stored.get(read..).unwrap_or_default();
+                    let status =
+                        inflater.decompress(input, room.unwrap_or_default(), FlushDecompress::None);
+                    let now = inflater.total_out() as usize;
+                    // No input is left, or the stream ends or breaks early.
+                    if status.is_err() || now == filled {
+                        return Err(short);
+                    }
+                    filled = now;
+                }
+            }
+            _ => {
+                self.payload()?;
+            }
+        }
+        Ok(out)
+    }
+
     /// Returns the payload as fields to read. Strings have no room until
     /// [`Fields::with_strings`] gives them some, so a caller that forgets it fails on the
     /// first string that is not empty instead of reading strings that count nowhere.
     pub(super) fn fields<'b>(&self, payload: &'b [u8]) -> Fields<'b> {
-        Fields {
+        Fields::new(self.tag, payload)
+    }
+
+    /// Returns a copy of the chunk as it is stored.
+    pub(super) fn to_stored(self) -> Result<OutChunk, OutOfMemory> {
+        Ok(OutChunk {
             tag: self.tag,
-            bytes: payload,
-            strings: 0,
-        }
+            codec: self.codec,
+            raw_len: self.raw_len,
+            stored: memory::copy(self.stored)?,
+        })
     }
 }
 
@@ -143,6 +188,18 @@ impl<'a> Chunks<'a> {
             max,
             draft: flags & FLAG_DRAFT != 0,
         })
+    }
+
+    /// Returns the chunks of a stream without a file header, as a history keyframe holds, at
+    /// most `max` of them.
+    pub(super) fn nested(bytes: &'a [u8], max: usize) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            count: 0,
+            max,
+            draft: false,
+        }
     }
 
     /// Returns the next chunk after checking its type and CRC, or [`OctoError::Truncated`]
@@ -192,14 +249,14 @@ impl<'a> Chunks<'a> {
         })
     }
 
-    /// Returns the number of chunks read so far.
-    pub(super) fn count(&self) -> usize {
-        self.count
+    /// Returns whether no data is left.
+    pub(super) fn is_at_end(&self) -> bool {
+        self.at == self.bytes.len()
     }
 
     /// Checks that nothing follows the last chunk read.
     pub(super) fn finish(&self) -> Result<(), OctoError> {
-        if self.at == self.bytes.len() {
+        if self.is_at_end() {
             Ok(())
         } else {
             Err(OctoError::Malformed {
@@ -264,6 +321,14 @@ pub(super) struct Fields<'a> {
 }
 
 impl<'a> Fields<'a> {
+    pub(super) fn new(tag: Tag, bytes: &'a [u8]) -> Self {
+        Self {
+            tag,
+            bytes,
+            strings: 0,
+        }
+    }
+
     /// Limits the strings read from here on to `left` bytes together.
     pub(super) fn with_strings(mut self, left: usize) -> Self {
         self.strings = left;
@@ -292,7 +357,7 @@ impl<'a> Fields<'a> {
 
     pub(super) fn take(&mut self, len: usize) -> Result<&'a [u8], OctoError> {
         if len > self.bytes.len() {
-            return Err(self.error("the payload ends before its fields"));
+            return Err(self.error(ENDS_EARLY));
         }
         let (head, rest) = self.bytes.split_at(len);
         self.bytes = rest;
@@ -301,7 +366,7 @@ impl<'a> Fields<'a> {
 
     pub(super) fn array<const N: usize>(&mut self) -> Result<[u8; N], OctoError> {
         let bytes = self.take(N)?;
-        <[u8; N]>::try_from(bytes).map_err(|_| self.error("the payload ends before its fields"))
+        <[u8; N]>::try_from(bytes).map_err(|_| self.error(ENDS_EARLY))
     }
 
     pub(super) fn u8(&mut self) -> Result<u8, OctoError> {
@@ -318,6 +383,10 @@ impl<'a> Fields<'a> {
 
     pub(super) fn u32(&mut self) -> Result<u32, OctoError> {
         self.array().map(u32::from_le_bytes)
+    }
+
+    pub(super) fn u64(&mut self) -> Result<u64, OctoError> {
+        self.array().map(u64::from_le_bytes)
     }
 
     pub(super) fn i32(&mut self) -> Result<i32, OctoError> {
@@ -396,12 +465,19 @@ impl<'a> Fields<'a> {
 }
 
 /// A payload being written, little-endian.
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Out {
     pub(super) bytes: Vec<u8>,
 }
 
 impl Out {
+    /// Makes room for `len` more bytes and for 64 bytes of fixed fields after them, which the
+    /// methods for numbers do not check. Strings do this for themselves.
+    pub(super) fn reserve(&mut self, len: usize) -> Result<(), OutOfMemory> {
+        const FIXED: usize = 64;
+        memory::reserve(&mut self.bytes, len.saturating_add(FIXED))
+    }
+
     pub(super) fn u8(&mut self, value: u8) {
         self.bytes.push(value);
     }
@@ -446,8 +522,26 @@ impl Out {
         if text.len() > max {
             return Err(OctoError::Limit(limit));
         }
+        self.reserve(text.len() + 4)?;
         self.count(text.len())?;
         self.bytes.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+
+    /// Writes what `f` writes with its `u32` length in front.
+    pub(super) fn framed(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<(), OctoError>,
+    ) -> Result<(), OctoError> {
+        let at = self.bytes.len();
+        self.u32(0);
+        let start = self.bytes.len();
+        f(self)?;
+        let len = u32::try_from(self.bytes.len() - start);
+        let len = len.map_err(|_| OctoError::Limit(Limit::Length))?;
+        if let Some(slot) = self.bytes.get_mut(at..start) {
+            slot.copy_from_slice(&len.to_le_bytes());
+        }
         Ok(())
     }
 
@@ -458,7 +552,8 @@ impl Out {
     }
 }
 
-/// A chunk ready to be written.
+/// A chunk ready to be written, or kept as a file stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct OutChunk {
     pub(super) tag: Tag,
     codec: u8,
@@ -483,11 +578,7 @@ impl OutChunk {
         parts: &[&[u8]],
         deflater: &mut Deflater,
     ) -> Result<Self, OctoError> {
-        let len = parts
-            .iter()
-            .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
-            .ok_or(OctoError::Limit(Limit::ChunkLength))?;
-        let raw_len = raw_len(len)?;
+        let raw_len = raw_len(parts_len(parts)?)?;
         let stored = deflater.deflate(parts).ok_or(OutOfMemory)?;
         Ok(Self {
             tag,
@@ -497,6 +588,16 @@ impl OutChunk {
         })
     }
 
+    /// Returns the chunk to read it.
+    pub(super) fn as_chunk(&self) -> Chunk<'_> {
+        Chunk {
+            tag: self.tag,
+            codec: self.codec,
+            raw_len: self.raw_len,
+            stored: &self.stored,
+        }
+    }
+
     /// Returns the bytes of the whole chunk in the file.
     pub(super) fn size(&self) -> usize {
         self.stored.len() + CHUNK_OVERHEAD
@@ -504,18 +605,44 @@ impl OutChunk {
 
     /// Appends the chunk to a file.
     pub(super) fn append_to(&self, out: &mut Vec<u8>) -> Result<(), OctoError> {
-        let length =
-            u32::try_from(self.stored.len()).map_err(|_| OctoError::Limit(Limit::Length))?;
-        out.extend_from_slice(&length.to_le_bytes());
-        let start = out.len();
-        out.extend_from_slice(&self.tag);
-        out.extend_from_slice(&[self.codec, 0, 0, 0]);
-        out.extend_from_slice(&self.raw_len.to_le_bytes());
-        out.extend_from_slice(&self.stored);
-        let crc = crc32(out.get(start..).unwrap_or_default());
-        out.extend_from_slice(&crc.to_le_bytes());
-        Ok(())
+        append(out, self.tag, self.codec, self.raw_len, &[&self.stored])
     }
+}
+
+/// Appends a chunk whose payload is `parts` one after the other, without compression.
+pub(super) fn append_stored(out: &mut Vec<u8>, tag: Tag, parts: &[&[u8]]) -> Result<(), OctoError> {
+    let len = parts_len(parts)?;
+    memory::reserve(out, len.saturating_add(CHUNK_OVERHEAD))?;
+    append(out, tag, CODEC_STORED, raw_len(len)?, parts)
+}
+
+fn append(
+    out: &mut Vec<u8>,
+    tag: Tag,
+    codec: u8,
+    raw_len: u32,
+    parts: &[&[u8]],
+) -> Result<(), OctoError> {
+    let length = u32::try_from(parts_len(parts)?).map_err(|_| OctoError::Limit(Limit::Length))?;
+    out.extend_from_slice(&length.to_le_bytes());
+    let start = out.len();
+    out.extend_from_slice(&tag);
+    out.extend_from_slice(&[codec, 0, 0, 0]);
+    out.extend_from_slice(&raw_len.to_le_bytes());
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+    let crc = crc32(out.get(start..).unwrap_or_default());
+    out.extend_from_slice(&crc.to_le_bytes());
+    Ok(())
+}
+
+/// Returns the length of a payload given in parts, checked against the cap of a chunk.
+pub(super) fn parts_len(parts: &[&[u8]]) -> Result<usize, OctoError> {
+    parts
+        .iter()
+        .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
+        .ok_or(OctoError::Limit(Limit::ChunkLength))
 }
 
 /// A zlib compressor at the level of codec 1, reused across chunks, so a file with many
@@ -590,7 +717,8 @@ fn reserve(out: &mut Vec<u8>) -> Option<()> {
     Some(())
 }
 
-fn raw_len(len: usize) -> Result<u32, OctoError> {
+/// Checks a raw length against the cap of a chunk.
+pub(super) fn raw_len(len: usize) -> Result<u32, OctoError> {
     if len > MAX_RAW {
         return Err(OctoError::Limit(Limit::ChunkLength));
     }

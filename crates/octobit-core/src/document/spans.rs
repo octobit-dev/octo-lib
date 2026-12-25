@@ -1,7 +1,8 @@
 //! Writing pixels into spans of rows, so that scattered pixels cost only themselves.
 
+use super::change::Changes;
 use super::model::at;
-use super::{CelData, Change, Document, DocumentError, LayerId, Touched, change, position};
+use super::{CelData, Change, Document, DocumentError, LayerId, Touched, position};
 use crate::history::Edit;
 use crate::image::{self, Area};
 use crate::{BufferError, Image, ImageId, PixelFormat, Rect, Span};
@@ -184,7 +185,7 @@ impl Document {
         let id = ImageId::new(self.new_id()?);
         let cel = CelData::new(self.new_id()?, id, x, y);
         self.check_room(0, 0)?;
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         self.history.begin();
         let set = Edit::SetCel {
             layer: write.layer,
@@ -200,7 +201,7 @@ impl Document {
         };
         self.touched.insert((write.layer, id), touched);
         self.close_step();
-        Ok(change::merge(changes))
+        Ok(changes.into_vec())
     }
 
     /// Writes spans into the image of an existing cel, growing it if needed. Only the part
@@ -315,7 +316,7 @@ impl Document {
         }
 
         self.check_room(0, 0)?;
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         self.history.begin();
         let mut touched = before;
         if let Some((grown, blank)) = grow {
@@ -356,7 +357,7 @@ impl Document {
         }
         self.touched.insert((layer, cel.image), touched);
         self.close_step();
-        Ok(change::merge(changes))
+        Ok(changes.into_vec())
     }
 }
 

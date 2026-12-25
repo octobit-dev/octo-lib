@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use super::change::Changes;
 use super::{
     Change, Content, Document, DocumentError, Layer, LayerId, MAX_DEPTH, Pixels, Place, Props,
 };
@@ -256,7 +257,7 @@ impl Document {
 
         let group = LayerId(self.new_id()?);
         let top = self.model.list(parent).map_or(0, Vec::len);
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         self.history.begin();
         let node = Layer {
             id: group,

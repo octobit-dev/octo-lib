@@ -182,8 +182,8 @@ impl PyCel {
     }
 }
 
-/// What a `.octo` file keeps next to the document: its name, metadata, editor state and
-/// unknown chunks that are safe to copy. `read_octo` returns it and `write_octo` takes it
+/// What a `.octo` file keeps next to the document: its name, metadata, editor state,
+/// history log and unknown chunks that are safe to copy. `read_octo` returns it and `write_octo` takes it
 /// back. Only the version of the file can be read.
 #[pyclass(name = "OctoInfo", module = "octobit", frozen)]
 pub struct PyOctoInfo {
@@ -947,15 +947,28 @@ pub fn read_octo(
 }
 
 /// Writes a version 2 `.octo` file, the same bytes for the same document and info on every
-/// platform. Without `info` the file has no name, metadata or editor state.
+/// platform. Without `info` the file has no name, metadata, editor state or history, and
+/// `history = False` leaves out only the history.
 #[pyfunction]
-#[pyo3(signature = (document, info = None))]
+#[pyo3(signature = (document, info = None, *, history = true))]
 pub fn write_octo<'py>(
     document: &Bound<'py, PyDocument>,
     info: Option<PyRef<'_, PyOctoInfo>>,
+    history: bool,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let default = Info::default();
-    let info = info.as_ref().map_or(&default, |i| &i.info);
+    let mut changed = Info::default();
+    let info = match &info {
+        Some(info) if !history && info.info.history.is_some() => {
+            // The unknown chunks can hold 256 MiB, and a clone cannot fail with an error.
+            let chunks = info.info.unknown_chunks.iter();
+            arrays::try_vec::<u8>(chunks.map(|(_, payload)| payload.len()).sum())?;
+            changed.clone_from(&info.info);
+            changed.history = None;
+            &changed
+        }
+        Some(info) => &info.info,
+        None => &changed,
+    };
     let bytes = read(document, |doc| octo::write(doc, info))?.map_err(octo_error)?;
     arrays::bytes(document.py(), &bytes)
 }

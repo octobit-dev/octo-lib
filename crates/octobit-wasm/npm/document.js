@@ -462,8 +462,9 @@ export function readOcto(data, options = undefined) {
   return { document: wrapDocument(document), info: wrapInfo(info) };
 }
 
-export function writeOcto(document, info = undefined) {
+export function writeOcto(document, info = undefined, options = undefined) {
   const handle = documentHandle(document);
+  const history = boolean(options?.history ?? true, 'history');
   // 0 means no info. A freed info has handle 0 too, so check it first.
   let infoCode = 0;
   if (info !== undefined && info !== null) {
@@ -472,5 +473,5 @@ export function writeOcto(document, info = undefined) {
       throw new OctoError(-1);
     }
   }
-  return output(check(lib().octo_write(handle, infoCode))).slice();
+  return output(check(lib().octo_write(handle, infoCode, history))).slice();
 }

@@ -166,6 +166,17 @@ pub enum Limit {
     /// Unknown chunks that are safe to copy, which reading keeps and writing puts back, hold
     /// more than 256 MiB together.
     UnknownChunks,
+    /// A segment of the history log is longer than 256 MiB, for example because one step
+    /// changes more pixels than that.
+    HistorySegment,
+    /// The history log, keyframes included, is longer than 4 GiB.
+    History,
+    /// A step of the history log has more than 1 Mi edits.
+    StepEdits,
+    /// A step of the history log is more work for a replay than one step may be, 512 Mi. The
+    /// work is counted from the pixels, layers, cels and frames that its edits touch, as
+    /// spec/octo.md, section 6.5 says.
+    StepPixels,
     /// The metadata of a version 1 file is larger than 16 MiB once decompressed.
     Metadata,
     /// The metadata of a version 1 file has more than 1 Mi values, counted as 1 plus each
@@ -204,6 +215,10 @@ impl fmt::Display for Limit {
             Self::Nesting => write!(f, "the metadata nests deeper than 16 levels"),
             Self::RecentColors => write!(f, "there are more than 65535 recent colors"),
             Self::UnknownChunks => write!(f, "the unknown chunks hold more than 256 MiB"),
+            Self::HistorySegment => write!(f, "a history segment is longer than 256 MiB"),
+            Self::History => write!(f, "the history is longer than 4 GiB"),
+            Self::StepEdits => write!(f, "a history step has more than 1 Mi edits"),
+            Self::StepPixels => write!(f, "a history step takes more than 512 Mi of work"),
             Self::Metadata => write!(f, "the metadata is larger than {MAX_METADATA} bytes"),
             Self::MetadataValues => {
                 write!(f, "the metadata has more than {MAX_VALUES} values")
@@ -311,6 +326,18 @@ impl std::error::Error for OctoError {
             Self::Document(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+impl OctoError {
+    /// Returns whether memory ran out, which says nothing about the file or the document.
+    pub(super) fn is_out_of_memory(&self) -> bool {
+        // Images are within their limits before they are allocated.
+        let too_large = matches!(
+            self,
+            Self::Document(DocumentError::Buffer(BufferError::TooLarge { .. }))
+        );
+        too_large || *self == Self::OutOfMemory
     }
 }
 

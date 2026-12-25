@@ -230,6 +230,34 @@ test('unknown chunks that are safe to copy survive with the info', () => {
   for (const object of [document, info, again, againInfo]) object.free();
 });
 
+test('the history log stays with the info, gets a gap, or is left out', () => {
+  const bytes = file('history.octo');
+  const log = (data) => chunks(data).filter(([type]) => type.startsWith('h'));
+  const types = (data) => log(data).map(([type]) => type);
+  const { document, info } = readOcto(bytes, draft);
+  assert.deepEqual(writeOcto(document, info), bytes);
+  assert.deepEqual(writeOcto(document, info, { history: true }), bytes);
+  assert.deepEqual(types(bytes), ['hKEY', 'hIST', 'hKEY', 'hIST']);
+  const bare = writeOcto(document, info, { history: false });
+  assert.deepEqual(types(bare), []);
+  assert.deepEqual(types(writeOcto(document)), []);
+  assert.throws(() => writeOcto(document, info, { history: 'no' }), RangeError);
+
+  // An edit that is not in the log.
+  document.setOpacity(document.layers()[0].id, 9);
+  const changed = writeOcto(document, info);
+  assert.deepEqual(types(changed), [...types(bytes), 'hIST', 'hKEY']);
+  assert.deepEqual(log(changed).slice(0, 4), log(bytes));
+  // The same info writes the same log again.
+  assert.deepEqual(writeOcto(document, info), changed);
+  const { document: again, info: marked } = readOcto(changed, draft);
+  assert.ok(document.equals(again));
+  // A gap right after a gap replaces it.
+  again.setOpacity(again.layers()[0].id, 10);
+  assert.deepEqual(types(writeOcto(again, marked)), types(changed));
+  for (const object of [document, info, again, marked]) object.free();
+});
+
 test('bad files throw their codes', () => {
   for (const [name, code] of [
     ['crc', 'invalid-octo'],
@@ -556,10 +584,10 @@ test('pixel data must be bytes, and options may be null', () => {
   for (const object of [doc, document, info]) object.free();
 });
 
-test('document module stays under 224 KB gzipped', () => {
+test('document module stays under 240 KB gzipped', () => {
   const size = ['octobit-document.wasm', 'document.js', 'internal.js'].reduce(
     (sum, name) => sum + gzipSync(readFileSync(new URL(name, npm)), { level: 9 }).length,
     0,
   );
-  assert.ok(size < 224 * 1024, `${size} bytes`);
+  assert.ok(size < 240 * 1024, `${size} bytes`);
 });

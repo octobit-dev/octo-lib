@@ -337,10 +337,11 @@ pub extern "C" fn octo_read(len: u32, allow_draft: u32) -> i32 {
 }
 
 /// Puts a document as a version 2 `.octo` file into the output and returns its length.
-/// `info` is a handle from `octo_read`, or 0 for none.
+/// `info` is a handle from `octo_read`, or 0 for none. `history` is 0 to leave the history
+/// log out and 1 to keep it.
 #[unsafe(no_mangle)]
-pub extern "C" fn octo_write(document: i32, info: i32) -> i32 {
-    code(with(|state| state.octo_write(document, info)))
+pub extern "C" fn octo_write(document: i32, info: i32, history: u32) -> i32 {
+    code(with(|state| state.octo_write(document, info, history)))
 }
 
 /// Returns the version of the file an info was read from, 1 or 2.

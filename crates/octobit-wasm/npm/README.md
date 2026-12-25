@@ -142,7 +142,7 @@ document.free();
 info.free();
 ```
 
-A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers come from `layers()` depth first, each list bottom to top, with ids that stay the same across undo, redo and saving. Pass the `info` from `readOcto` to `writeOcto` to keep the file's name, metadata and unknown chunks. The two modules do not share objects: a `Canvas` cannot go into a `Document`. They also crash and restart on their own, each with its own `init`. A crash of this one takes every `Document` with its undo history and every `OctoInfo`, so keep the bytes of the last `writeOcto`.
+A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers come from `layers()` depth first, each list bottom to top, with ids that stay the same across undo, redo and saving. Pass the `info` from `readOcto` to `writeOcto` to keep the file's name, metadata, history and unknown chunks. The history of a file holds everything that was ever drawn while it was recorded, also what was erased since; `writeOcto(doc, info, { history: false })` leaves it out. The two modules do not share objects: a `Canvas` cannot go into a `Document`. They also crash and restart on their own, each with its own `init`. A crash of this one takes every `Document` with its undo history and every `OctoInfo`, so keep the bytes of the last `writeOcto`.
 
 `document.d.ts` documents every function.
 
