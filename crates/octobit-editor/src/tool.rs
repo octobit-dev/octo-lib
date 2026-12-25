@@ -26,6 +26,19 @@ pub enum AnyTool {
 }
 
 impl AnyTool {
+    /// Returns the id of the tool for the history log. The ids are in files, so they never
+    /// change, and spec/octo.md lists them. Selection tools make no step in the log.
+    pub(crate) fn id(&self) -> &'static str {
+        match self {
+            Self::Pencil(_) => "pencil",
+            Self::Eraser(_) => "eraser",
+            Self::Shape(tool) => tool.kind.id(),
+            Self::FloodFill(_) => "fill",
+            Self::Select(_) => "select",
+            Self::MagicWand(_) => "magic-wand",
+        }
+    }
+
     pub(crate) fn as_tool(&mut self) -> &mut dyn Tool {
         match self {
             Self::Pencil(tool) => tool,

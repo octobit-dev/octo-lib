@@ -53,6 +53,15 @@ pub struct Events {
     /// each with the id [`edit`](crate::Editor::edit) returned for it. Each was taken back
     /// and left nothing behind.
     pub failed: Vec<(u64, DocumentError)>,
+    /// What went wrong with the history log while the editor records, see
+    /// [`start_recording`](crate::Editor::start_recording). The call did everything else.
+    ///
+    /// `None` means that nothing new went wrong, not that the log is complete:
+    /// [`recording`](crate::Editor::recording) tells that. What went wrong in a call that
+    /// failed, and the second of two things in one call, comes with a later call or with
+    /// [`save_log`](crate::Editor::save_log), which returns its own trouble.
+    #[cfg(feature = "octo")]
+    pub log_trouble: Option<crate::LogTrouble>,
     /// The index of the new active frame if [`frame`](Self::frame) is set.
     pub(crate) active: Option<usize>,
 }

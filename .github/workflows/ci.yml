@@ -27,6 +27,11 @@ jobs:
         run: |
           cargo clippy -p octobit-wasm --no-default-features --features document --all-targets -- -D warnings
           cargo clippy -p octobit-wasm --no-default-features --features canvas --all-targets -- -D warnings
+      # Everything else builds the editor with its default feature octo.
+      - name: Check the editor without octo
+        run: |
+          cargo clippy -p octobit-editor --no-default-features --all-targets -- -D warnings
+          cargo test -p octobit-editor --no-default-features
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24

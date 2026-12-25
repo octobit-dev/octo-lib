@@ -17,6 +17,11 @@ octobit-tools.workspace = true
 octobit-golden = { path = "../octobit-golden" }
 proptest.workspace = true
 
+[features]
+default = ["octo"]
+# Recording the history log of .octo files.
+octo = ["octobit-core/octo"]
+
 # Benchmarks run on native targets only.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }

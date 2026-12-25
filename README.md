@@ -38,7 +38,7 @@ It holds colors with sRGB, linear RGB, OKLab and OKLCH conversions, palettes, in
 
 `octobit-tools` holds the drawing tools an editor drives with pointer events: pencil and eraser with a pixel-perfect mode, line, rectangle and ellipse with a preview in the document, flood fill, and rectangle, ellipse, lasso and magic wand selections. Each stroke is one undo step: `cargo add octobit-tools`.
 
-`octobit-editor` puts the document, the tools, the color, the active layer and frame and the selection behind one `Editor`. A shell forwards pointer events and commands such as undo or select all, and redraws the rectangles each call returns. Selection changes are undo steps too: `cargo add octobit-editor`.
+`octobit-editor` puts the document, the tools, the color, the active layer and frame and the selection behind one `Editor`. A shell forwards pointer events and commands such as undo or select all, and redraws the rectangles each call returns. Selection changes are undo steps too. If a program asks for it, the editor records every step for the history in `.octo` files: `cargo add octobit-editor`.
 
 The `octo` command line tool lints PNG files with text, JSON, SARIF or GitHub Actions output, converts PNG, palette and `.octo` files, and exports upscaled images, sprite sheets and GIFs: `cargo install octobit-cli`. See [its README](crates/octobit-cli/README.md).
 

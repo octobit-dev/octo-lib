@@ -404,6 +404,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-24 | A `.octo` file holds at most 1 Mi history and unknown chunks together | a file that opens can also be saved after an edit |
 | 2026-12-24 | `sha2` (MIT OR Apache-2.0), without default features, hashes the history | the most used implementation, and `no_std` |
 | 2026-12-25 | A replay of `.octo` history ignores color locks and the layer flags 3 to 5, which state hashes of version 0 leave out | a file of a later version that keeps them must not lose its history in 0.8.0 |
+| 2026-12-25 | The editor records `.octo` history only when a program asks, and trouble with the log never stops the drawing | a log shows everything that was erased, and a stroke is worth more than its history |
 
 ## Links
 

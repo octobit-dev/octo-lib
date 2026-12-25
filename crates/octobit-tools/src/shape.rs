@@ -20,6 +20,26 @@ pub enum ShapeKind {
     Ellipse,
 }
 
+impl ShapeKind {
+    /// Returns the stable id of the shape: `line`, `rectangle` or `ellipse`. The history log of
+    /// `.octo` files keeps it as the tool of a step.
+    ///
+    /// ```
+    /// use octobit_tools::ShapeKind;
+    ///
+    /// assert_eq!(ShapeKind::Ellipse.id(), "ellipse");
+    /// ```
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        // The ids are in files, so they never change. A new one goes into spec/octo.md too.
+        match self {
+            Self::Line => "line",
+            Self::Rectangle => "rectangle",
+            Self::Ellipse => "ellipse",
+        }
+    }
+}
+
 /// Draws a line, a rectangle or an ellipse from a drag, in the color of the [`Context`].
 ///
 /// The shape spans from the pointer down point to the pointer, both corners included, and
