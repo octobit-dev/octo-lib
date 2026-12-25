@@ -177,7 +177,7 @@ impl Active {
         }
         self.note(before, result.err());
         // Of two troubles the caller gets the one that matters for the file it writes next.
-        if self.trouble.gone == Some(LogTrouble::Gap)
+        if matches!(self.trouble.gone, Some(LogTrouble::Gap))
             && let Some(error) = self.trouble.late.take()
         {
             return Some(LogTrouble::Behind(error));
