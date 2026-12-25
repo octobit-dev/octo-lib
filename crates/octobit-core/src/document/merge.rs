@@ -96,7 +96,7 @@ impl Document {
             cels.push((frame, cel));
         }
 
-        self.check_room(lists, 4 * size_of::<Edit>())?;
+        self.make_room(lists, lists, 4 * size_of::<Edit>())?;
         let mut changes = Changes::default();
         self.history.begin();
         for (frame, (cel, image)) in cels {

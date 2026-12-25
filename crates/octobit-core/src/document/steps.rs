@@ -3,15 +3,15 @@
 #[cfg(feature = "octo")]
 use super::Model;
 use super::change::Changes;
-use super::{Change, Content, Document, DocumentError, Layer, TouchedImages, position};
-use crate::BufferError;
-use crate::history::{self, Buffer, Edit, Mark};
+use super::{Change, Content, Document, DocumentError, Layer, LayerId, Touched, position};
+use crate::history::{self, Buffer, Edit};
 #[cfg(feature = "octo")]
 use crate::history::{History, Step};
 use crate::image::Area;
 #[cfg(feature = "octo")]
 use crate::memory::OutOfMemory;
 use crate::memory::{self, Room};
+use crate::{BufferError, ImageId};
 
 /// Which edits [`Document::visit_last`] visits.
 #[cfg(feature = "octo")]
@@ -84,6 +84,9 @@ pub(crate) struct Removed {
     pub(crate) taken_back: u64,
 }
 
+/// Bytes of one entry of [`TouchedImages`](super::TouchedImages).
+const TOUCHED: usize = size_of::<((LayerId, ImageId), Touched)>();
+
 /// Names one open step of a [`Document`], from [`Document::step_token`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StepToken(u64);
@@ -97,7 +100,8 @@ impl Document {
     /// A step that is never ended swallows every later change into one undo step, so a
     /// tool that fails or is cancelled must still call `end_step`. Bindings that cannot
     /// pass a closure use this pair; [`is_step_open`](Self::is_step_open) tells whether a
-    /// step was left open.
+    /// step was left open. Steps more than 8 levels deep need memory, and without it the
+    /// program ends.
     ///
     /// While a step is open, a cel that a write grows may be larger than its pixels need,
     /// so that a long stroke does not copy its image for every pixel, and
@@ -108,11 +112,10 @@ impl Document {
     /// [`Change`](super::Change), so read cel positions and sizes again after the step.
     pub fn begin_step(&mut self) {
         self.history.begin();
-        self.save_touched();
     }
 
     /// Ends a step started with [`begin_step`](Self::begin_step). Without an open step it
-    /// does nothing.
+    /// does nothing. It needs no memory: the edits of the step reserved what it takes.
     pub fn end_step(&mut self) {
         if self.history.depth() > 0 {
             self.close_step();
@@ -148,22 +151,11 @@ impl Document {
     /// # Ok::<(), octobit_core::DocumentError>(())
     /// ```
     pub fn cancel_step(&mut self) -> Result<Vec<Change>, DocumentError> {
-        let Some(mut edits) = self
-            .history
-            .start()
-            .and_then(|mark| self.history.take_since(mark))
-        else {
+        if self.history.depth() == 0 {
             return Ok(Vec::new());
-        };
-        if let Err(error) = self.prepare(&mut edits) {
-            self.history.put_back(edits);
-            return Err(error.into());
         }
-        let (_, changes) = history::apply_step(edits, &mut self.model);
-        let depth = self.history.depth();
-        if let Some((_, touched)) = self.saved.pop_if(|(at, _)| *at == depth) {
-            self.touched = touched;
-        }
+        let mut changes = Changes::default();
+        self.take_back(&mut changes)?;
         self.close_step();
         Ok(changes.into_vec())
     }
@@ -207,8 +199,9 @@ impl Document {
     /// step is recorded for them; the changes they reported should then be redrawn. Ids
     /// handed out to objects of those edits are not handed out again. Nothing is undone if
     /// `f` ended the step itself, with [`undo`](Self::undo), [`redo`](Self::redo),
-    /// [`clear_history`](Self::clear_history) or an extra [`end_step`](Self::end_step),
-    /// and should memory run out while undoing, the edits stay as part of the step.
+    /// [`clear_history`](Self::clear_history) or an extra [`end_step`](Self::end_step) or
+    /// [`cancel_step`](Self::cancel_step), and should memory run out while undoing, the edits
+    /// stay as part of the step.
     ///
     /// ```
     /// use octobit_core::{Document, DocumentError, PixelFormat, Place, Rect};
@@ -238,13 +231,17 @@ impl Document {
     /// ```
     pub fn step<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
         let depth = self.history.depth();
-        let mark = self.history.mark();
-        let touched = self.touched.clone();
         self.history.begin();
-        self.save_touched();
+        let number = self.history.number();
         let result = f(self);
         if result.is_err() {
-            self.roll_back(mark, touched);
+            while self.history.depth() > depth + 1 {
+                self.close_step();
+            }
+            if self.history.number() == number {
+                // Without the memory for it, the edits stay.
+                let _ = self.take_back(&mut Changes::ignored());
+            }
         }
         while self.history.depth() > depth {
             self.close_step();
@@ -252,22 +249,28 @@ impl Document {
         result
     }
 
-    /// Undoes the edits recorded since `mark`, if its step is still open.
-    fn roll_back(&mut self, mark: Mark, touched: TouchedImages) {
-        let Some(mut edits) = self.history.take_since(mark) else {
-            return;
-        };
-        if self.prepare(&mut edits).is_err() {
-            self.history.put_back(edits);
-            return;
+    /// Takes back the edits of the innermost open step, which stays open. If memory runs out,
+    /// nothing changes.
+    fn take_back(&mut self, changes: &mut Changes) -> Result<(), BufferError> {
+        history::prepare(self.history.innermost())?;
+        let count = self.history.innermost().len();
+        if let Err(error) = self.check_edits(count) {
+            history::release(self.history.innermost());
+            return Err(error);
         }
-        history::apply_step(edits, &mut self.model);
-        self.touched = touched;
+        while let Some(edit) = self.history.pop_edit() {
+            edit.apply(&mut self.model, changes);
+        }
+        if let Some(touched) = self.history.take_touched() {
+            self.touched = touched;
+        }
+        Ok(())
     }
 
-    /// Allocates what applying a step needs, as [`history::prepare`] does, and checks that its
-    /// lists fit too.
-    fn prepare(&self, step: &mut [Edit]) -> Result<(), BufferError> {
+    /// Allocates what undoing or redoing a step needs, as [`history::prepare`] does, with a
+    /// place for the step on the other stack, and checks that its lists fit too.
+    fn prepare_step(&mut self, step: &mut [Edit]) -> Result<(), BufferError> {
+        self.history.reserve().map_err(|_| self.too_large())?;
         history::prepare(step)?;
         self.check_edits(step.len())
             .inspect_err(|_| history::release(step))
@@ -285,7 +288,7 @@ impl Document {
         let Some(mut step) = self.history.pop_undo() else {
             return Ok(Vec::new());
         };
-        if let Err(error) = self.prepare(&mut step.edits) {
+        if let Err(error) = self.prepare_step(&mut step.edits) {
             self.history.unpop_undo(step);
             return Err(error.into());
         }
@@ -306,7 +309,7 @@ impl Document {
         let Some(mut step) = self.history.pop_redo() else {
             return Ok(Vec::new());
         };
-        if let Err(error) = self.prepare(&mut step.edits) {
+        if let Err(error) = self.prepare_step(&mut step.edits) {
             self.history.push_redo(step);
             return Err(error.into());
         }
@@ -344,7 +347,7 @@ impl Document {
         // Added up once: a step can have many edits, and a document many layers and cels.
         let before = self.small_parts(step.edits.len(), 8 * size_of::<Edit>());
         let check = || memory::room(&before).and_then(|()| memory::room(&after));
-        let mut ignored = Changes::default();
+        let mut ignored = Changes::ignored();
         let mut result = Ok(());
         for slot in step.edits.iter_mut().rev() {
             let edit = std::mem::replace(slot, Edit::Nothing);
@@ -467,7 +470,6 @@ impl Document {
     pub fn clear_history(&mut self) {
         self.settle();
         self.history.clear();
-        self.saved.clear();
     }
 
     /// Ends one level of steps; the outermost one crops the images it wrote first.
@@ -476,8 +478,25 @@ impl Document {
             self.settle();
         }
         self.history.end();
-        let depth = self.history.depth();
-        while self.saved.pop_if(|(at, _)| *at > depth).is_some() {}
+    }
+
+    /// Starts a step for the edits of a write, unless one is open, and returns whether it did.
+    /// The write changes `touched`, so cancelling an open step needs a copy, for which
+    /// [`make_room`](Self::make_room) has checked the memory.
+    pub(super) fn begin_write(&mut self) -> bool {
+        self.history.save_touched(|| self.touched.clone());
+        let own = self.history.depth() == 0;
+        if own {
+            self.history.begin();
+        }
+        own
+    }
+
+    /// Ends the step of [`begin_write`](Self::begin_write).
+    pub(super) fn end_write(&mut self, own: bool) {
+        if own {
+            self.close_step();
+        }
     }
 
     /// Ends every open step.
@@ -486,13 +505,6 @@ impl Document {
             self.settle();
             self.history.close();
         }
-        self.saved.clear();
-    }
-
-    /// Keeps `touched` for the step that just began, so cancelling it can restore it.
-    fn save_touched(&mut self) {
-        self.saved
-            .push((self.history.depth(), self.touched.clone()));
     }
 
     /// Applies an edit, adds what changed to `changes` and keeps its inverse in history.
@@ -503,10 +515,24 @@ impl Document {
         }
     }
 
-    /// Checks that the small lists and map nodes of an edit fit in memory: the changes, the
-    /// step, and the cels, layers and frames that move, and besides them `count` items of
-    /// `size` bytes. Call it after the pixels of the edit are allocated and before the document
-    /// changes.
+    /// Makes room to record `edits` edits, so that neither they nor the end of the step can run
+    /// out of memory, and checks the small parts with [`check_room`](Self::check_room).
+    pub(super) fn make_room(
+        &mut self,
+        edits: usize,
+        count: usize,
+        size: usize,
+    ) -> Result<(), BufferError> {
+        // A write touches at most one more image.
+        self.history
+            .reserve_edits(edits, self.touched.len() + 1)
+            .map_err(|_| self.too_large())?;
+        self.check_room(count, size)
+    }
+
+    /// Checks that the small lists and map nodes of an edit fit in memory: the changes, and the
+    /// cels, layers and frames that move, and besides them `count` items of `size` bytes. Call
+    /// it after the pixels of the edit are allocated and before the document changes.
     pub(crate) fn check_room(&self, count: usize, size: usize) -> Result<(), BufferError> {
         self.hold_room(count, size).map(drop)
     }
@@ -534,7 +560,8 @@ impl Document {
             (self.model.layers.len(), 3 * size_of::<Layer>()),
             (cels, 256),
             (self.model.durations.len(), 36),
-            (self.history.growth(), size_of::<Edit>()),
+            // A copy of the map and a new node.
+            (self.touched.len(), 4 * TOUCHED),
         ]
     }
 
@@ -542,7 +569,7 @@ impl Document {
     /// changes nothing.
     #[cfg_attr(target_family = "wasm", inline(never))]
     pub(super) fn try_record_one(&mut self, edit: Edit) -> Result<Vec<Change>, DocumentError> {
-        self.check_room(0, 0)?;
+        self.make_room(1, 0, 0)?;
         Ok(self.record_one(edit))
     }
 
@@ -554,11 +581,15 @@ impl Document {
     }
 
     /// Crops every image written in the open step to the area a write without a step gives
-    /// it. Crops happen in place and change no pixel, so nothing is reported.
+    /// it. Crops happen in place and change no pixel, so nothing is reported. It cannot
+    /// fail and allocates nothing: [`make_room`](Self::make_room) reserved the edits.
     pub(super) fn settle(&mut self) {
+        if self.touched.is_empty() {
+            return;
+        }
         let touched = std::mem::take(&mut self.touched);
-        let mut ignored = Changes::default();
-        for ((layer, image), written) in touched {
+        let mut ignored = Changes::ignored();
+        for (&(layer, image), &written) in &touched {
             let target = written.target();
             let Some(pixels) = self.model.pixels(layer) else {
                 continue;
@@ -591,5 +622,6 @@ impl Document {
                 self.record(crop, &mut ignored);
             }
         }
+        self.history.save_touched(|| touched);
     }
 }

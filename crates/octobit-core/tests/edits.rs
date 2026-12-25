@@ -250,6 +250,32 @@ fn a_failed_step_that_clears_history_keeps_every_pixel() {
     );
 }
 
+/// An extra `end_step` ends the step, so nothing is taken back, in a nested step as in an
+/// outer one, and the crop at the end keeps every pixel.
+#[test]
+fn a_failed_step_that_ends_itself_keeps_its_edits() {
+    for nested in [false, true] {
+        let mut doc = Document::new(32, 4).unwrap();
+        let paint = doc.add_layer("p", Place::Top, PixelFormat::Rgba).unwrap();
+        if nested {
+            doc.begin_step();
+        }
+        doc.write_rgba(paint, 0, rect(10, 0, 1, 1), &RED, None)
+            .unwrap();
+        let result: Result<(), DocumentError> = doc.step(|d| {
+            d.write_rgba(paint, 0, rect(5, 0, 1, 1), &RED, None)?;
+            d.end_step();
+            d.begin_step();
+            Err(DocumentError::NothingBelow(paint))
+        });
+        assert!(result.is_err());
+        assert_eq!(doc.is_step_open(), nested);
+        doc.end_step();
+        let cel = doc.layer(paint).unwrap().cel(0).unwrap();
+        assert_eq!((cel.x(), cel.width()), (5, 6));
+    }
+}
+
 #[test]
 fn frame_durations_stay_in_the_file_range() {
     let (mut doc, _, _) = document();

@@ -51,7 +51,7 @@ impl Document {
         if self.model.depth(parent) + 1 > MAX_DEPTH {
             return Err(DocumentError::TooDeep);
         }
-        self.check_room(name.len(), 1)?;
+        self.make_room(1, name.len(), 1)?;
         let id = LayerId(self.new_id()?);
         let layer = Layer {
             id,
@@ -235,7 +235,7 @@ impl Document {
     pub fn group_layers(&mut self, ids: &[LayerId], name: &str) -> Result<LayerId, DocumentError> {
         self.settle();
         // The name goes into the group once, and every layer takes two edits.
-        self.check_room(ids.len() + name.len(), 4 * size_of::<Edit>())?;
+        self.make_room(ids.len() + 2, ids.len() + name.len(), 4 * size_of::<Edit>())?;
         let selected = self.selection(ids)?;
         let first = *selected.first().ok_or(DocumentError::InvalidSelection)?;
         let (parent, index) = self

@@ -19,6 +19,7 @@ serde_json = { version = "1.0.145", optional = true, features = ["float_roundtri
 sha2 = { version = "0.11.3", optional = true, default-features = false }
 
 [dev-dependencies]
+cap.workspace = true
 octobit-golden = { path = "../octobit-golden" }
 proptest.workspace = true
 

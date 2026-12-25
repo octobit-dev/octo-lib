@@ -63,10 +63,23 @@ pub(crate) struct Changes {
     /// The place after the last change. Edits of one image report the same cels in the same
     /// order, so the next change is often there, which saves the search.
     next: usize,
+    /// Whether to drop every change.
+    ignore: bool,
 }
 
 impl Changes {
+    /// Returns a list that stays empty and takes no memory, for edits nobody asks about.
+    pub(crate) fn ignored() -> Self {
+        Self {
+            ignore: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn push(&mut self, change: Change) {
+        if self.ignore {
+            return;
+        }
         let key = key(change);
         let index = if self
             .list

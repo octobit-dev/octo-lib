@@ -405,6 +405,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-24 | `sha2` (MIT OR Apache-2.0), without default features, hashes the history | the most used implementation, and `no_std` |
 | 2026-12-25 | A replay of `.octo` history ignores color locks and the layer flags 3 to 5, which state hashes of version 0 leave out | a file of a later version that keeps them must not lose its history in 0.8.0 |
 | 2026-12-25 | The editor records `.octo` history only when a program asks, and trouble with the log never stops the drawing | a log shows everything that was erased, and a stroke is worth more than its history |
+| 2026-12-25 | An edit reserves what ending its step takes, and fails if that does not fit | `end_step` returns no error, and an abort takes the whole WebAssembly module with it |
 
 ## Links
 

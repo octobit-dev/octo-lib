@@ -118,6 +118,7 @@ use octobit_tools::{Context, Tool, ToolError, Update};
 
 use clear::Clear;
 pub use events::Events;
+use events::Pending;
 use recording::{EditorLog, Label};
 #[cfg(feature = "octo")]
 pub use recording::{LogTrouble, Recording};
@@ -520,7 +521,7 @@ impl Editor {
                     let _ = ed.forward(events, |tool, ctx| tool.cancel(ctx));
                 }
                 // Nothing was queued yet, so ending the stroke here loses no edit.
-                ed.end_stroke(events);
+                ed.end_stroke(events, None);
             }
             result
         })
@@ -530,8 +531,9 @@ impl Editor {
     ///
     /// # Errors
     ///
-    /// Returns [`EditorError::Tool`] when the tool's edit fails. The stroke stays, and the
-    /// queued edits wait for the call that ends it.
+    /// Returns [`EditorError::Tool`] when the tool's edit fails, and [`EditorError::Buffer`]
+    /// when a list of the editor does not fit in memory. The stroke stays, and the queued
+    /// edits wait for the call that ends it.
     pub fn pointer_move(
         &mut self,
         point: Point,
@@ -547,8 +549,9 @@ impl Editor {
     ///
     /// # Errors
     ///
-    /// Returns [`EditorError::Tool`] when the tool's edit fails; the stroke stays and the
-    /// queued edits wait. A later pointer event or cancel ends it.
+    /// Returns [`EditorError::Tool`] when the tool's edit fails, and [`EditorError::Buffer`]
+    /// when a list of the editor does not fit in memory; the stroke stays and the queued
+    /// edits wait. A later pointer event or cancel ends it.
     pub fn pointer_up(
         &mut self,
         point: Point,
@@ -565,7 +568,8 @@ impl Editor {
     /// # Errors
     ///
     /// Returns [`EditorError::Tool`] when the document cannot allocate what it needs to
-    /// take the stroke back; the stroke stays and the queued edits wait.
+    /// take the stroke back, and [`EditorError::Buffer`] when a list of the editor does not
+    /// fit in memory; the stroke stays and the queued edits wait.
     pub fn cancel(&mut self) -> Result<Events, EditorError> {
         self.track(|ed, events| ed.forward(events, |tool, ctx| tool.cancel(ctx)))
     }
@@ -868,7 +872,9 @@ impl Editor {
     /// During a stroke the edit waits in a queue, and the call returns no events. The call
     /// that ends the stroke applies the queue in order, each edit as its own step after the
     /// stroke's, and reports what the edits changed, and in [`Events::failed`] the ids and
-    /// errors of those that failed.
+    /// errors of those that failed. If memory runs out for the list of changes, the events
+    /// report the canvas, frames, layers, palette and color mode as changed, so that all is
+    /// redrawn.
     ///
     /// When the edit adds, removes or moves frames, the active frame follows its frame. If
     /// that frame is removed, the frame that takes its index becomes active, or the last
@@ -954,7 +960,7 @@ impl Editor {
 
     /// Runs `f` and fills in the flags of what it changed. `f` reports changes that are
     /// already merged and fit the document: those of one tool event, or what
-    /// [`events::valid`] and [`events::resolve`] return.
+    /// [`events::valid`] and [`Pending::finish`] return.
     ///
     /// Fails before `f` runs if the lists of steps cannot grow, because a step that is done
     /// can no longer fail.
@@ -1016,6 +1022,17 @@ impl Editor {
         else {
             return Ok(());
         };
+        // The event may end the stroke, and then nothing about the queue can fail.
+        let mut pending = None;
+        if !self.queue.is_empty() {
+            let too_large = |_| BufferError::TooLarge {
+                width: u32::MAX,
+                height: 1,
+            };
+            pending = Some(Pending::new().map_err(too_large)?);
+            let edits = self.queue.len();
+            events.failed.try_reserve_exact(edits).map_err(too_large)?;
+        }
         let mut ctx = Context::new(&mut self.document, layer, frame, color, &mut self.selection);
         let update = f(self.tool.as_tool(), &mut ctx)?;
         events.changes = update.changes;
@@ -1023,7 +1040,7 @@ impl Editor {
             self.show_selection(events);
         }
         if !self.tool.is_active() {
-            self.end_stroke(events);
+            self.end_stroke(events, pending);
         }
         Ok(())
     }
@@ -1048,8 +1065,9 @@ impl Editor {
         }
     }
 
-    /// Records the step of the stroke that just ended and applies the queued edits.
-    fn end_stroke(&mut self, events: &mut Events) {
+    /// Records the step of the stroke that just ended and applies the queued edits, if there
+    /// are any and with them `pending`.
+    fn end_stroke(&mut self, events: &mut Events, pending: Option<Pending>) {
         let Some(stroke) = self.stroke.take() else {
             return;
         };
@@ -1074,24 +1092,26 @@ impl Editor {
             ..Restore::default()
         };
         self.record(steps, restore, Label::tool(self.tool.id()));
-        if self.queue.is_empty() {
+        let Some(mut pending) = pending else {
             return;
-        }
+        };
         // Each edit reports frames by their index right after it, and the edits behind it
         // may move them, so the changes wait with the keys of their frames.
-        let mut keyed = Vec::new();
-        events::add_keyed(
-            &mut keyed,
-            &self.document,
-            std::mem::take(&mut events.changes),
-        );
+        pending.add(&self.document, std::mem::take(&mut events.changes));
         while let Some((id, label, edit)) = self.queue.pop_front() {
+            let before = self.document.recorded_steps();
             match self.apply(label, edit) {
-                Ok(changes) => events::add_keyed(&mut keyed, &self.document, changes),
-                Err(error) => events.failed.push((id, error)),
+                Ok(changes) => pending.add(&self.document, changes),
+                Err(error) => {
+                    events.failed.push((id, error));
+                    // There was no memory to take the edit back.
+                    if self.document.recorded_steps() != before {
+                        pending.lose();
+                    }
+                }
             }
         }
-        events.changes = events::resolve(&self.document, keyed);
+        events.changes = pending.finish(&self.document);
     }
 
     /// Applies one edit as a document step and records it, with the active layer and frame

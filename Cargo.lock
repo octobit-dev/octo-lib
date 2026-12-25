@@ -460,6 +460,7 @@ dependencies = [
 name = "octobit-core"
 version = "0.8.0"
 dependencies = [
+ "cap",
  "crc32fast",
  "criterion",
  "flate2",

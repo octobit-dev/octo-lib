@@ -10,13 +10,17 @@
 //! Applying an edit never fails and never allocates pixels. An image that grows needs a
 //! larger buffer, so [`prepare`] allocates every such buffer of a step first, and a step
 //! that does not fit in memory is not applied at all.
+//!
+//! Ending a step cannot fail, so it must not allocate: an edit that is recorded has the room
+//! that ending its step takes reserved, see [`History::reserve_edits`].
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::document::{CelData, Change, Changes, Content, Layer, LayerId, Model, Pixels, Props};
+use crate::document::{
+    CelData, Change, Changes, Content, Layer, LayerId, Model, Pixels, Props, TouchedImages,
+};
 use crate::image::Area;
-#[cfg(feature = "octo")]
 use crate::memory::OutOfMemory;
 use crate::{BufferError, Image, ImageId, Palette, PixelFormat, Rect};
 
@@ -543,8 +547,12 @@ impl Step {
     /// Applies the edits, which must be prepared, keeps those that reverse it and returns
     /// what changed.
     pub(crate) fn reverse(&mut self, m: &mut Model) -> Changes {
-        let (inverse, changes) = apply_step(std::mem::take(&mut self.edits), m);
-        self.edits = inverse;
+        let mut changes = Changes::default();
+        for slot in self.edits.iter_mut().rev() {
+            let edit = std::mem::replace(slot, Edit::Nothing);
+            *slot = edit.apply(m, &mut changes);
+        }
+        self.edits.reverse();
         changes
     }
 
@@ -553,7 +561,7 @@ impl Step {
     /// out, nothing changes.
     #[cfg(feature = "octo")]
     pub(crate) fn take_back(&mut self, m: &mut Model) -> Result<(), BufferError> {
-        let mut ignored = Changes::default();
+        let mut ignored = Changes::ignored();
         let mut failed = None;
         for (at, slot) in self.edits.iter_mut().enumerate().rev() {
             if let Edit::Resize {
@@ -591,34 +599,55 @@ impl Step {
     }
 }
 
-/// Undo and redo stacks of steps.
+/// An open step.
 #[derive(Debug, Clone)]
+struct Level {
+    /// Steps are numbered as they begin.
+    number: u64,
+    /// The length of `open` when the step began.
+    start: usize,
+    /// What the open steps had written into each image when this one began, if that has
+    /// changed since. A copy at the beginning would need memory, and beginning cannot fail.
+    touched: Option<TouchedImages>,
+}
+
+/// How many steps can be open at once before beginning one allocates.
+const LEVELS: usize = 8;
+
+/// Undo and redo stacks of steps.
+#[derive(Debug)]
 pub(crate) struct History {
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     /// The number of the state before the first step in `undo`.
     base: u64,
     open: Vec<Edit>,
-    depth: usize,
-    /// The length of `open` when each nested step began, innermost last. The outermost step
-    /// begins at 0 and is not listed.
-    starts: Vec<usize>,
-    /// The number of each open step, innermost last. Steps are numbered as they begin.
-    numbers: Vec<u64>,
+    /// The open steps, innermost last.
+    levels: Vec<Level>,
     /// How many steps have begun.
     begun: u64,
     limit: usize,
-    /// How often an open step was closed, so a [`Mark`] can tell that its step is gone.
-    closed: u64,
     /// How many steps were recorded, trimmed ones included.
     recorded: u64,
 }
 
-/// A position in the open step, to roll back to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Mark {
-    closed: u64,
-    len: usize,
+/// Copies the reserved room too, so that the copy of an open step can end without memory.
+impl Clone for History {
+    fn clone(&self) -> Self {
+        let mut undo = VecDeque::with_capacity(self.undo.len() + 1);
+        undo.extend(self.undo.iter().cloned());
+        let mut open = Vec::with_capacity(self.open.capacity());
+        open.extend_from_slice(&self.open);
+        let mut levels = Vec::with_capacity(self.levels.capacity());
+        levels.extend_from_slice(&self.levels);
+        Self {
+            undo,
+            redo: self.redo.clone(),
+            open,
+            levels,
+            ..*self
+        }
+    }
 }
 
 impl Default for History {
@@ -628,12 +657,9 @@ impl Default for History {
             redo: Vec::new(),
             base: new_state(),
             open: Vec::new(),
-            depth: 0,
-            starts: Vec::new(),
-            numbers: Vec::new(),
+            levels: Vec::with_capacity(LEVELS),
             begun: 0,
             limit: DEFAULT_LIMIT,
-            closed: 0,
             recorded: 0,
         }
     }
@@ -642,77 +668,94 @@ impl Default for History {
 impl History {
     /// Starts a step, or a nested one inside an open step.
     pub(crate) fn begin(&mut self) {
-        if self.depth > 0 {
-            self.starts.push(self.open.len());
-        }
-        self.depth = self.depth.saturating_add(1);
         // 2^64 steps never begin, so numbers do not repeat.
         self.begun = self.begun.wrapping_add(1);
-        self.numbers.push(self.begun);
+        self.levels.push(Level {
+            number: self.begun,
+            start: self.open.len(),
+            touched: None,
+        });
     }
 
     /// Ends a step. When the outermost step ends, its edits become one undo step.
     pub(crate) fn end(&mut self) {
-        match self.depth {
-            0 => {}
-            1 => self.close(),
-            _ => {
-                self.depth -= 1;
-                self.starts.pop();
-                self.numbers.pop();
-            }
+        if self.levels.len() < 2 {
+            self.close();
+            return;
+        }
+        // If the outer step has no copy, nothing changed between the two beginnings.
+        if let Some(Level {
+            touched: Some(touched),
+            ..
+        }) = self.levels.pop()
+        {
+            self.save_touched(|| touched);
         }
     }
 
     /// Returns how many steps are open, nested ones included.
     pub(crate) fn depth(&self) -> usize {
-        self.depth
+        self.levels.len()
     }
 
     /// Returns the number of the innermost open step, or `None` without an open step.
     pub(crate) fn number(&self) -> Option<u64> {
-        self.numbers.last().copied()
+        self.levels.last().map(|level| level.number)
     }
 
-    /// Returns the current position in the open step.
-    pub(crate) fn mark(&self) -> Mark {
-        Mark {
-            closed: self.closed,
-            len: self.open.len(),
+    /// Keeps what the open steps have written into each image for
+    /// [`take_touched`](Self::take_touched), if the innermost one has no copy yet. Call it
+    /// before that changes.
+    pub(crate) fn save_touched(&mut self, touched: impl FnOnce() -> TouchedImages) {
+        if let Some(level) = self.levels.last_mut() {
+            level.touched.get_or_insert_with(touched);
         }
     }
 
-    /// Returns where the innermost open step began, or `None` without an open step.
-    pub(crate) fn start(&self) -> Option<Mark> {
-        (self.depth > 0).then(|| Mark {
-            closed: self.closed,
-            len: self.starts.last().copied().unwrap_or(0),
-        })
+    /// Returns what the open steps had written into each image when the innermost one began,
+    /// or `None` if that has not changed.
+    pub(crate) fn take_touched(&mut self) -> Option<TouchedImages> {
+        self.levels.last_mut()?.touched.take()
     }
 
-    /// Takes the edits recorded since `mark`, oldest first, or `None` if the step of `mark`
-    /// has been closed since.
-    pub(crate) fn take_since(&mut self, mark: Mark) -> Option<Vec<Edit>> {
-        if mark.closed != self.closed || mark.len > self.open.len() {
-            return None;
-        }
-        Some(self.open.split_off(mark.len))
+    /// Returns the edits of the innermost open step, oldest first.
+    pub(crate) fn innermost(&mut self) -> &mut [Edit] {
+        let start = self.levels.last().map_or(0, |level| level.start);
+        self.open.get_mut(start..).unwrap_or_default()
     }
 
-    /// Puts back edits from [`take_since`](Self::take_since).
-    pub(crate) fn put_back(&mut self, edits: Vec<Edit>) {
-        self.open.extend(edits);
+    /// Takes the newest edit of the innermost open step.
+    pub(crate) fn pop_edit(&mut self) -> Option<Edit> {
+        let start = self.levels.last()?.start;
+        (self.open.len() > start).then(|| self.open.pop()).flatten()
+    }
+
+    /// Makes room for `edits` more edits, for the crops of `images` images when the step
+    /// ends, and for the step itself, so that none of them allocates.
+    pub(crate) fn reserve_edits(&mut self, edits: usize, images: usize) -> Result<(), OutOfMemory> {
+        self.open
+            .try_reserve(edits.saturating_add(images))
+            .map_err(|_| OutOfMemory)?;
+        self.levels.try_reserve(1).map_err(|_| OutOfMemory)?;
+        self.undo.try_reserve(1).map_err(|_| OutOfMemory)
+    }
+
+    /// Makes room for one edit and its undo step, or ends the program without memory.
+    pub(crate) fn reserve_step(&mut self) {
+        self.open.reserve(1);
+        self.undo.reserve(1);
     }
 
     /// Ends every open step.
     pub(crate) fn close(&mut self) {
-        self.depth = 0;
-        self.starts.clear();
-        self.numbers.clear();
-        self.closed += 1;
+        self.levels.clear();
         if self.open.is_empty() {
             return;
         }
+        debug_assert!(
+            self.undo.len() < self.undo.capacity(),
+            "a step without room"
+        );
         self.undo.push_back(Step {
             state: new_state(),
             edits: std::mem::take(&mut self.open),
@@ -728,10 +771,15 @@ impl History {
         self.recorded
     }
 
-    /// Stores the inverse of an applied edit in the open step, or as its own step.
+    /// Stores the inverse of an applied edit in the open step, or as its own step. The room
+    /// must be reserved: debug builds stop here if an edit forgot it.
     pub(crate) fn record(&mut self, inverse: Edit) {
+        debug_assert!(
+            self.open.len() < self.open.capacity(),
+            "an edit without room"
+        );
         self.open.push(inverse);
-        if self.depth == 0 {
+        if self.levels.is_empty() {
             self.close();
         }
     }
@@ -762,18 +810,9 @@ impl History {
     }
 
     /// Makes room for one more step to undo and to redo.
-    #[cfg(feature = "octo")]
     pub(crate) fn reserve(&mut self) -> Result<(), OutOfMemory> {
         self.undo.try_reserve(1).map_err(|_| OutOfMemory)?;
         self.redo.try_reserve(1).map_err(|_| OutOfMemory)
-    }
-
-    /// Returns how many edits the open step makes room for when it takes a few more.
-    pub(crate) fn growth(&self) -> usize {
-        if self.open.capacity() - self.open.len() > 4 {
-            return 0;
-        }
-        self.open.capacity() * 2
     }
 
     /// Returns whether [`pop_undo`](Self::pop_undo) returns a step. Closing an open step
@@ -824,7 +863,7 @@ impl History {
         self.trim();
     }
 
-    /// Forgets every step. An open step ends, so its marks no longer roll anything back.
+    /// Forgets every step. An open step ends.
     pub(crate) fn clear(&mut self) {
         self.base = match self.open.is_empty() {
             true => self.state(),
@@ -833,10 +872,7 @@ impl History {
         self.undo.clear();
         self.redo.clear();
         self.open.clear();
-        self.depth = 0;
-        self.starts.clear();
-        self.numbers.clear();
-        self.closed += 1;
+        self.levels.clear();
     }
 
     /// Returns the number of the state after the last closed step that is not undone.
@@ -927,17 +963,6 @@ pub(crate) fn release(step: &mut [Edit]) {
             *buffer = Buffer::Missing(image.format());
         }
     }
-}
-
-/// Applies a step, last edit first, and returns the step that reverses it and the changes.
-/// The step must be prepared.
-pub(crate) fn apply_step(step: Vec<Edit>, m: &mut Model) -> (Vec<Edit>, Changes) {
-    let mut inverse = Vec::with_capacity(step.len());
-    let mut changes = Changes::default();
-    for edit in step.into_iter().rev() {
-        inverse.push(edit.apply(m, &mut changes));
-    }
-    (inverse, changes)
 }
 
 /// Counts the pixels in buffers of [`prepare`] that no edit has used yet, for tests of the

@@ -109,10 +109,15 @@ impl Document {
         self.check_writable(layer)?;
         self.check_frame(frame)?;
         let pixels = self.pixels(layer)?;
+        let Some((cel, _)) = pixels.cel(frame) else {
+            return Ok(Vec::new());
+        };
+        let linked = pixels.showing(cel.image).count();
+        self.make_room(linked, 0, 0)?;
+        let pixels = self.pixels(layer)?;
         let Some((cel, image)) = pixels.cel(frame) else {
             return Ok(Vec::new());
         };
-        self.check_room(0, 0)?;
         let frames: Vec<(usize, CelData)> = pixels.showing(cel.image).collect();
         let Some(content) = image.content(self.model.transparent) else {
             let mut changes = Changes::default();
@@ -249,7 +254,7 @@ impl Document {
             return Ok(Vec::new());
         }
 
-        self.check_room(0, 0)?;
+        self.make_room(2, 0, 0)?;
         let mut changes = Changes::default();
         self.history.begin();
         if let Some((changed, bytes)) = patch

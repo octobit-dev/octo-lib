@@ -8,25 +8,18 @@ use octobit_core::octo::history::{Entry, Session, Source};
 use octobit_core::{BufferError, Document, DocumentError, PixelFormat, Place, Rect};
 use octobit_editor::{Editor, EditorError, LogTrouble, Modifiers};
 
-/// Takes all memory except one hole of `free` bytes and many of 1 KiB while `f` runs. Ending a
-/// stroke makes small allocations that it cannot check, with a log or without.
+/// Takes all memory except one hole of `free` bytes while `f` runs.
 fn with_free<T>(free: usize, f: impl FnOnce() -> T) -> T {
     let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(1 << 16);
     let hole = vec![0u8; free];
-    let mut small = Vec::with_capacity(256);
-    for _ in 0..256 {
-        small.push(vec![0u8; 1024]);
-        // Keeps the holes apart.
-        blocks.push(vec![0u8; 16]);
-    }
-    for shift in (4..30).rev() {
+    for shift in (0..30).rev() {
         let mut block = Vec::new();
         while blocks.len() < blocks.capacity() && block.try_reserve_exact(1 << shift).is_ok() {
             blocks.push(std::mem::take(&mut block));
         }
     }
     assert!(blocks.len() < blocks.capacity(), "memory is not full");
-    drop(std::hint::black_box((hole, small)));
+    drop(std::hint::black_box(hole));
     let out = f();
     drop(std::hint::black_box(blocks));
     out
@@ -88,7 +81,8 @@ fn a_recording_survives_full_memory() {
             match up {
                 Ok(events) => break events,
                 Err(error) => {
-                    assert!(matches!(error, EditorError::Tool(_)), "{error:?}");
+                    let known = matches!(error, EditorError::Tool(_) | EditorError::Buffer(_));
+                    assert!(known, "{error:?}");
                     more += 1 << 16;
                 }
             }

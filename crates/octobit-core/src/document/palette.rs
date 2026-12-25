@@ -40,12 +40,11 @@ impl Document {
         index: u8,
         color: Rgba8,
     ) -> Result<Vec<Change>, DocumentError> {
+        let colors = self.model.palette.colors().len();
+        self.check_room(colors, size_of::<Rgba8>())?;
         let mut palette = self.model.palette.clone();
         if !palette.set(index, color) {
-            return Err(DocumentError::IndexOutOfPalette {
-                index,
-                colors: palette.colors().len(),
-            });
+            return Err(DocumentError::IndexOutOfPalette { index, colors });
         }
         self.set_palette(palette)
     }
@@ -81,11 +80,14 @@ impl Document {
 
     /// Sets the color mode, the format a UI offers for new layers and for export. Existing
     /// layers keep their format.
+    ///
+    /// It takes a little memory and returns no error, so without it the program ends.
     pub fn set_color_mode(&mut self, format: PixelFormat) -> Vec<Change> {
         self.settle();
         if format == self.model.color_mode {
             return Vec::new();
         }
+        self.history.reserve_step();
         self.record_one(Edit::ColorMode { format })
     }
 }

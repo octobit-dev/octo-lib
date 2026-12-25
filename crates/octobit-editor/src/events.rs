@@ -1,6 +1,6 @@
 //! What one editor call changed.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, TryReserveError};
 
 use octobit_core::{Change, Document, DocumentError, Rect};
 
@@ -51,7 +51,8 @@ pub struct Events {
     pub color: bool,
     /// Queued edits that failed when they were applied after the stroke, in queue order,
     /// each with the id [`edit`](crate::Editor::edit) returned for it. Each was taken back
-    /// and left nothing behind.
+    /// and left nothing behind, unless memory ran out for that: then what it did stays, as a
+    /// step, and the changes of these events name everything.
     pub failed: Vec<(u64, DocumentError)>,
     /// What went wrong with the history log while the editor records, see
     /// [`start_recording`](crate::Editor::start_recording). The call did everything else.
@@ -140,6 +141,80 @@ pub(crate) struct Keyed {
     key: Option<u64>,
 }
 
+/// What the queued edits after a stroke changed, collected while more of them run. The
+/// document has changed by the time a list must grow, so a lack of memory is no error here:
+/// then the changes give way to [`WHOLE`].
+#[derive(Debug)]
+pub(crate) struct Pending {
+    list: Vec<Keyed>,
+    /// Set aside for what [`resolve`] allocates.
+    held: Vec<u8>,
+    /// Empty, with room for [`WHOLE`].
+    whole: Vec<Change>,
+    lost: bool,
+}
+
+/// Changes that say that everything may look different.
+const WHOLE: [Change; 5] = [
+    Change::Canvas,
+    Change::Frames,
+    Change::Layers,
+    Change::Palette,
+    Change::ColorMode,
+];
+
+impl Pending {
+    /// Allocates what a lack of memory takes later. Call it before the document changes.
+    pub(crate) fn new() -> Result<Self, TryReserveError> {
+        let mut whole = Vec::new();
+        whole.try_reserve_exact(WHOLE.len())?;
+        Ok(Self {
+            list: Vec::new(),
+            held: Vec::new(),
+            whole,
+            lost: false,
+        })
+    }
+
+    /// Adds `changes`, which `doc` just reported.
+    pub(crate) fn add(&mut self, doc: &Document, changes: Vec<Change>) {
+        if self.lost {
+            return;
+        }
+        // Above what the lists, maps and sets of `resolve` take for each frame and change.
+        let bytes = (self.list.len().saturating_add(changes.len()))
+            .saturating_mul(256)
+            .saturating_add(doc.frame_count().saturating_mul(96))
+            .saturating_add(4096);
+        if self.list.try_reserve(changes.len()).is_err()
+            || self.held.try_reserve_exact(bytes).is_err()
+        {
+            self.lose();
+            return;
+        }
+        // Without this the compiler may remove the allocation.
+        std::hint::black_box(&mut self.held);
+        add_keyed(&mut self.list, doc, changes);
+    }
+
+    /// Gives up on the single changes.
+    pub(crate) fn lose(&mut self) {
+        self.lost = true;
+        self.list = Vec::new();
+        self.held = Vec::new();
+    }
+
+    /// Returns the changes as they are in `doc` now.
+    pub(crate) fn finish(mut self, doc: &Document) -> Vec<Change> {
+        if self.lost {
+            self.whole.extend(WHOLE);
+            return self.whole;
+        }
+        drop(self.held);
+        resolve(doc, self.list)
+    }
+}
+
 /// Returns the frame a change names.
 fn frame_of(change: &mut Change) -> Option<&mut usize> {
     match change {
@@ -150,7 +225,7 @@ fn frame_of(change: &mut Change) -> Option<&mut usize> {
 
 /// Adds `changes`, which `doc` just reported, to `out` with the keys of their frames.
 /// Changes of a frame that does not exist any more are left out.
-pub(crate) fn add_keyed(out: &mut Vec<Keyed>, doc: &Document, changes: Vec<Change>) {
+fn add_keyed(out: &mut Vec<Keyed>, doc: &Document, changes: Vec<Change>) {
     for mut change in changes {
         let key = match frame_of(&mut change) {
             Some(&mut frame) => match doc.frame_key(frame) {
@@ -164,7 +239,7 @@ pub(crate) fn add_keyed(out: &mut Vec<Keyed>, doc: &Document, changes: Vec<Chang
 }
 
 /// Returns the changes with the frames where they are in `doc` now, as [`valid`] does.
-pub(crate) fn resolve(doc: &Document, keyed: Vec<Keyed>) -> Vec<Change> {
+fn resolve(doc: &Document, keyed: Vec<Keyed>) -> Vec<Change> {
     let frames: BTreeMap<u64, usize> = (0..doc.frame_count())
         .filter_map(|frame| Some((doc.frame_key(frame)?, frame)))
         .collect();

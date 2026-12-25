@@ -328,9 +328,9 @@ impl Document {
         let (x, y) = position(content)?;
         let id = ImageId::new(self.new_id()?);
         let cel = CelData::new(self.new_id()?, id, x, y);
-        self.check_room(0, 0)?;
+        self.make_room(1, 0, 0)?;
         let mut changes = Changes::default();
-        self.history.begin();
+        let own = self.begin_write();
         let set = Edit::SetCel {
             layer: write.layer,
             frame: write.frame,
@@ -344,7 +344,7 @@ impl Document {
             written: full,
         };
         self.touched.insert((write.layer, id), touched);
-        self.close_step();
+        self.end_write(own);
         Ok(changes.into_vec())
     }
 
@@ -407,9 +407,9 @@ impl Document {
             None => None,
         };
 
-        self.check_room(0, 0)?;
+        self.make_room(2, 0, 0)?;
         let mut changes = Changes::default();
-        self.history.begin();
+        let own = self.begin_write();
         let mut touched = before;
         if let Some((grown, blank)) = grow {
             let relative = grown.offset(-bounds.x, -bounds.y);
@@ -450,7 +450,7 @@ impl Document {
             touched = after;
         }
         self.touched.insert((layer, cel.image), touched);
-        self.close_step();
+        self.end_write(own);
         Ok(changes.into_vec())
     }
 

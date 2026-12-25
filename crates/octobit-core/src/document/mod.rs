@@ -297,9 +297,6 @@ pub struct Document {
     history: History,
     /// Images written in the open step.
     touched: TouchedImages,
-    /// `touched` as it was when each step opened by `begin_step` or `step` began, with the
-    /// depth of that step, innermost last, so cancelling a nested step restores it.
-    saved: Vec<(usize, TouchedImages)>,
 }
 
 impl PartialEq for Document {
@@ -357,7 +354,6 @@ impl Document {
             next_id,
             history: History::default(),
             touched: BTreeMap::new(),
-            saved: Vec::new(),
         }
     }
 
