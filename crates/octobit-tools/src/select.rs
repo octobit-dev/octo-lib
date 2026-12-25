@@ -1,9 +1,11 @@
 //! Rectangle, ellipse, lasso and magic wand selections.
 
-use octobit_core::{BufferError, Connectivity, Selection, Style, ellipse, polygon, rectangle};
+use octobit_core::{
+    BufferError, Connectivity, Mask, Rect, Selection, Style, ellipse, polygon, rectangle,
+};
 
 use crate::fill::area;
-use crate::paint::{canvas, on_canvas, pixel_format};
+use crate::paint::{canvas, copy, on_canvas, pixel_format};
 use crate::shape::corners;
 use crate::{Context, Modifiers, Point, Tool, ToolError, Update};
 
@@ -120,6 +122,14 @@ impl SelectTool {
     }
 }
 
+/// Returns a copy of `selection`, or an error if it does not fit in memory.
+fn copied(selection: &Selection) -> Result<Selection, BufferError> {
+    let mask = selection.mask();
+    let bytes = copy(mask.as_bytes())?;
+    let mask = Mask::from_bytes(mask.width(), mask.height(), bytes)?;
+    Selection::from_mask(mask, selection.x(), selection.y())
+}
+
 /// Combines `base` and `new` by `mode`. An empty result is `None`.
 fn combine(
     base: Option<&Selection>,
@@ -130,18 +140,18 @@ fn combine(
         (SelectionMode::Replace, _) | (SelectionMode::Add, None) => new,
         (SelectionMode::Subtract | SelectionMode::Intersect, None) => return Ok(None),
         (SelectionMode::Add, Some(base)) => {
-            let mut out = base.clone();
-            out.union(&new)?;
+            let mut out = new;
+            out.union(base)?;
             out
         }
         (SelectionMode::Subtract, Some(base)) => {
-            let mut out = base.clone();
+            let mut out = copied(base)?;
             out.subtract(&new)?;
             out
         }
         (SelectionMode::Intersect, Some(base)) => {
-            let mut out = base.clone();
-            out.intersect(&new)?;
+            let mut out = new;
+            out.intersect(base)?;
             out
         }
     };
@@ -161,22 +171,12 @@ impl Drag {
         let Some(&from) = self.points.first() else {
             return Ok(false);
         };
-        let area = canvas(ctx.document);
-        let new = match self.shape {
+        let ends = match self.shape {
             SelectShape::Rectangle | SelectShape::Ellipse => {
                 if self.applied.is_none() && point == from {
                     return Ok(false);
                 }
-                let (a, b) = corners(from, point, modifiers, true);
-                if self.applied == Some((a, b)) {
-                    return Ok(false);
-                }
-                self.applied = Some((a, b));
-                if self.shape == SelectShape::Rectangle {
-                    Selection::from_spans(rectangle(a, b, Style::Fill).clip(area))?
-                } else {
-                    Selection::from_spans(ellipse(a, b, Style::Fill).clip(area))?
-                }
+                corners(from, point, modifiers, true)
             }
             SelectShape::Lasso => {
                 if self.points.last() == Some(&point) {
@@ -189,14 +189,42 @@ impl Drag {
                         height: 1,
                     })?;
                 self.points.push(point);
-                self.applied = Some((from, point));
-                // The polygon is built again from every point on each move, so a drag of
-                // n moves costs O(n^2). A lasso of thousands of moves takes seconds.
+                (from, point)
+            }
+        };
+        if self.shape != SelectShape::Lasso && self.applied == Some(ends) {
+            return Ok(false);
+        }
+        match self.select(ends, canvas(ctx.document)) {
+            Ok(selection) => {
+                *ctx.selection = selection;
+                self.applied = Some(ends);
+                Ok(true)
+            }
+            Err(error) => {
+                // The next event at this point tries again.
+                if self.shape == SelectShape::Lasso {
+                    self.points.pop();
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Returns the base combined with the shape between two corners, or with the lasso.
+    fn select(&self, (a, b): (Point, Point), area: Rect) -> Result<Option<Selection>, BufferError> {
+        let new = match self.shape {
+            SelectShape::Rectangle => {
+                Selection::from_spans(rectangle(a, b, Style::Fill).clip(area))?
+            }
+            SelectShape::Ellipse => Selection::from_spans(ellipse(a, b, Style::Fill).clip(area))?,
+            // The polygon is built again from every point on each move, so a drag of n moves
+            // costs O(n^2). A lasso of thousands of moves takes seconds.
+            SelectShape::Lasso => {
                 Selection::from_spans(polygon(&self.points, Style::Fill)?.clip(area))?
             }
         };
-        *ctx.selection = combine(self.base.as_ref(), new, self.mode)?;
-        Ok(true)
+        combine(self.base.as_ref(), new, self.mode)
     }
 }
 
@@ -219,7 +247,7 @@ impl Tool for SelectTool {
         self.drag = Some(Drag {
             shape: self.shape,
             mode: self.mode,
-            base: ctx.selection.clone(),
+            base: ctx.selection.as_ref().map(copied).transpose()?,
             points,
             applied: None,
         });
@@ -345,7 +373,7 @@ impl Tool for MagicWand {
         } else {
             Selection::empty()
         };
-        let base = ctx.selection.clone();
+        let base = ctx.selection.as_ref().map(copied).transpose()?;
         *ctx.selection = combine(base.as_ref(), new, self.mode)?;
         self.base = Some(base);
         Ok(Update::selection_changed())

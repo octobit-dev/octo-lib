@@ -206,7 +206,7 @@ pub enum EditorError {
     /// The document refused a command, for example [`DocumentError::UnknownLayer`] for
     /// [`Editor::set_layer`], or an undo step did not fit in memory.
     Document(DocumentError),
-    /// A selection or the edit queue did not fit in memory.
+    /// A selection, the edit queue or the list of steps did not fit in memory.
     Buffer(BufferError),
     /// The command cannot run during a stroke. Finish the stroke with pointer up or take it
     /// back with [`Editor::cancel`] first.
@@ -441,10 +441,11 @@ impl Editor {
             (None, AnyTool::Select(_)) => LayerId::new(0),
             (None, _) => return Err(EditorError::NoLayer),
         };
-        let before = if self.tool.selects() {
-            Some(saved::save(self.selection.as_ref())?)
+        let (before, shown) = if self.tool.selects() {
+            let save = || saved::save(self.selection.as_ref());
+            (Some(save()?), Some(save()?))
         } else {
-            None
+            (None, None)
         };
         self.track(|ed, events| {
             ed.stroke = Some(Stroke {
@@ -452,8 +453,8 @@ impl Editor {
                 frame: ed.frame,
                 color: ed.color(),
                 recorded: ed.document.recorded_steps(),
-                shown: before.clone(),
                 before,
+                shown,
             });
             let result = ed.forward(events, |tool, ctx| tool.pointer_down(ctx, point, modifiers));
             if result.is_err() {
@@ -667,8 +668,8 @@ impl Editor {
         let inverted = match &self.selection {
             None => Some(self.whole_canvas()?),
             Some(selection) => {
-                let mut inverted = selection.clone();
-                inverted.invert(self.canvas())?;
+                let mut inverted = self.whole_canvas()?;
+                inverted.subtract(selection)?;
                 (!inverted.is_empty()).then_some(inverted)
             }
         };
@@ -886,10 +887,22 @@ impl Editor {
     /// Runs `f` and fills in the flags of what it changed. `f` reports changes that are
     /// already merged and fit the document: those of one tool event, or what
     /// [`events::valid`] and [`events::resolve`] return.
+    ///
+    /// Fails before `f` runs if the lists of steps cannot grow, because a step that is done
+    /// can no longer fail.
     fn track(
         &mut self,
         f: impl FnOnce(&mut Self, &mut Events) -> Result<(), EditorError>,
     ) -> Result<Events, EditorError> {
+        // A step beyond the limit goes in before the oldest one is dropped.
+        let steps = self.queue.len().saturating_add(1).min(self.limit).max(1);
+        let too_large = BufferError::TooLarge {
+            width: u32::MAX,
+            height: 1,
+        };
+        if self.undo.try_reserve(steps).is_err() || self.redo.try_reserve(1).is_err() {
+            return Err(too_large.into());
+        }
         let before = self.state();
         let mut events = Events::default();
         let result = f(self, &mut events);

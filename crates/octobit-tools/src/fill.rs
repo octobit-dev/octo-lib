@@ -6,7 +6,7 @@ use octobit_core::{
 };
 
 use crate::freehand::{abandon, active, in_progress};
-use crate::paint::{Ink, Target, canvas, on_canvas, pixel_format};
+use crate::paint::{Ink, Target, canvas, copy, on_canvas, pixel_format};
 use crate::{Context, Modifiers, Point, Tool, ToolError, Update};
 
 /// Fills the area of the clicked pixel's value with the color of the [`Context`].
@@ -153,7 +153,7 @@ impl FloodFill {
             width,
             height,
         };
-        let coverage = filled.to_mask(rect)?.as_bytes().to_vec();
+        let coverage = copy(filled.to_mask(rect)?.as_bytes())?;
         Ok(Update::from_changes(
             target.paint(doc, None, rect, coverage)?,
         ))
