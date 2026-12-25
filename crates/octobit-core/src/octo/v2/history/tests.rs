@@ -1490,7 +1490,7 @@ fn the_limits_are_those_of_the_spec() {
     assert_eq!(CAPS.undo, 1_073_741_824);
     assert_eq!(CAPS.work, 536_870_912);
     assert_eq!(CAPS.keyframe_distance, 1_048_576);
-    assert_eq!(CAPS.flush, 1_048_576);
+    assert_eq!(CAPS.flush, 262_144);
 }
 
 /// A document without layers and with this many frames.
