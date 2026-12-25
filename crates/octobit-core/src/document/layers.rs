@@ -50,6 +50,7 @@ impl Document {
         if self.model.depth(parent) + 1 > MAX_DEPTH {
             return Err(DocumentError::TooDeep);
         }
+        self.check_room(name.len(), 1)?;
         let id = LayerId(self.new_id()?);
         let layer = Layer {
             id,
@@ -74,7 +75,7 @@ impl Document {
     pub fn remove_layer(&mut self, id: LayerId) -> Result<Vec<Change>, DocumentError> {
         self.settle();
         self.get(id)?;
-        Ok(self.record_one(Edit::Detach { layer: id }))
+        self.try_record_one(Edit::Detach { layer: id })
     }
 
     /// Moves a layer with its children to another place in the tree.
@@ -111,11 +112,11 @@ impl Document {
         if current == Some((parent, index)) {
             return Ok(Vec::new());
         }
-        Ok(self.record_one(Edit::Move {
+        self.try_record_one(Edit::Move {
             layer: id,
             parent,
             index,
-        }))
+        })
     }
 
     /// Renames a layer.
@@ -124,7 +125,7 @@ impl Document {
     ///
     /// Returns [`DocumentError::UnknownLayer`] if the layer does not exist.
     pub fn rename_layer(&mut self, id: LayerId, name: &str) -> Result<Vec<Change>, DocumentError> {
-        self.set_props(id, |props| props.name = name.to_owned())
+        self.set_props(id, name.len(), |props| props.name = name.to_owned())
     }
 
     /// Shows or hides a layer.
@@ -137,7 +138,7 @@ impl Document {
         id: LayerId,
         visible: bool,
     ) -> Result<Vec<Change>, DocumentError> {
-        self.set_props(id, |props| props.visible = visible)
+        self.set_props(id, 0, |props| props.visible = visible)
     }
 
     /// Locks a layer against pixel and cel changes, or unlocks it.
@@ -146,7 +147,7 @@ impl Document {
     ///
     /// Returns [`DocumentError::UnknownLayer`] if the layer does not exist.
     pub fn set_locked(&mut self, id: LayerId, locked: bool) -> Result<Vec<Change>, DocumentError> {
-        self.set_props(id, |props| props.locked = locked)
+        self.set_props(id, 0, |props| props.locked = locked)
     }
 
     /// Folds or unfolds a layer's children in a UI. Compositing ignores it.
@@ -159,7 +160,7 @@ impl Document {
         id: LayerId,
         collapsed: bool,
     ) -> Result<Vec<Change>, DocumentError> {
-        self.set_props(id, |props| props.collapsed = collapsed)
+        self.set_props(id, 0, |props| props.collapsed = collapsed)
     }
 
     /// Sets the opacity of a layer, from 0 (transparent) to 255 (opaque).
@@ -168,7 +169,7 @@ impl Document {
     ///
     /// Returns [`DocumentError::UnknownLayer`] if the layer does not exist.
     pub fn set_opacity(&mut self, id: LayerId, opacity: u8) -> Result<Vec<Change>, DocumentError> {
-        self.set_props(id, |props| props.opacity = opacity)
+        self.set_props(id, 0, |props| props.opacity = opacity)
     }
 
     /// Sets how a layer mixes with what is below it (spec/octo.md 5.3 and 5.4).
@@ -197,22 +198,26 @@ impl Document {
         id: LayerId,
         mode: BlendMode,
     ) -> Result<Vec<Change>, DocumentError> {
-        self.set_props(id, |props| props.blend = mode)
+        self.set_props(id, 0, |props| props.blend = mode)
     }
 
-    /// Changes properties of a layer. A change to the same values records no step.
+    /// Changes properties of a layer, with the length of a new name or 0. A change to the same
+    /// values records no step.
     fn set_props(
         &mut self,
         id: LayerId,
+        name: usize,
         change: impl FnOnce(&mut Props),
     ) -> Result<Vec<Change>, DocumentError> {
         self.settle();
+        let old = self.get(id)?.props.name.len();
+        self.check_room(old + name, 1)?;
         let mut props = self.get(id)?.props.clone();
         change(&mut props);
         if props == self.get(id)?.props {
             return Ok(Vec::new());
         }
-        Ok(self.record_one(Edit::Props { layer: id, props }))
+        self.try_record_one(Edit::Props { layer: id, props })
     }
 
     /// Puts layers into a new group, like Studio, and returns the group's id.
@@ -228,6 +233,8 @@ impl Document {
     /// beyond 32 levels and [`DocumentError::IdsExhausted`] if no id is left.
     pub fn group_layers(&mut self, ids: &[LayerId], name: &str) -> Result<LayerId, DocumentError> {
         self.settle();
+        // The name goes into the group once, and every layer takes two edits.
+        self.check_room(ids.len() + name.len(), 4 * size_of::<Edit>())?;
         let selected = self.selection(ids)?;
         let first = *selected.first().ok_or(DocumentError::InvalidSelection)?;
         let (parent, index) = self

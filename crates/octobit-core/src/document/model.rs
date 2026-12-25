@@ -66,6 +66,11 @@ impl Cels {
         self.0.get(&frame).copied()
     }
 
+    /// Returns the number of cels.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     /// Sets or removes the cel of `frame`.
     pub(crate) fn set(&mut self, frame: usize, cel: Option<CelData>) {
         match cel {

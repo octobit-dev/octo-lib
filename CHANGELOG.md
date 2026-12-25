@@ -21,9 +21,17 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - All packages: the metadata of version 1 `.octo` files holds at most 1 Mi JSON values (`Limit::MetadataValues`), since a small file could use up memory.
 - `octobit-core`: `octo::write` and `write_v1` refuse documents past the limits of `octo::read`.
 - All packages: PNG decoding refuses palettes whose length is not a multiple of 3, which could panic, and `decode_rgba` refuses indices outside the palette, also in version 1 `.octo` files.
-- All packages: PNG encoding refuses images above 64 Mi pixels, which decoding does not accept, with `invalid-argument` in npm and Python.
 - `octobit-core`: some narrow, tall ellipses, such as 5x7, lose 4 corner pixels, so swapping width and height gives the same shape on its side.
+- All packages: PNG encoding refuses images above 64 Mi pixels, which decoding does not accept, with `invalid-argument` in npm.
+- All packages: encoded PNG files have other bytes and are about 20 bytes larger, with the same pixels.
 - `octobit-core`: `LayerId` and `ImageId` promise only that ids are unique and never reused, not their order.
+- `octobit-lint`: the pixel fixes, `PaletteFix::pixel_changes` and every rule but `unused_colors` return a `Result`, with `BufferError::TooLarge` when memory runs out.
+- `octobit-core`: `Template::progress` returns a `Result`, with `BufferError::TooLarge` when memory runs out.
+- `@octobit-dev/lib`: after a crash of the WebAssembly module every call throws `OctoError` with the new code `crashed`; `init()` starts a new module, and canvases and documents from before are lost.
+- `@octobit-dev/lib`: `template` and `maskFromAlpha` throw `RangeError` for image data of the wrong length, and all image data and `before` in `damage` must hold integers from 0 to 255.
+- `@octobit-dev/lib`: the types need TypeScript 5.7, and returned arrays fit `new ImageData()` and `new Blob()` in TypeScript 5.9 and newer.
+- `octobit` on PyPI: canvases, masks and the images `Template` and the `write_` methods take raise `OctoError` with the code `out-of-memory` above 64 Mi pixels; a size such as 1000000x1000000 filled the memory.
+- `octobit` on PyPI: a `remap` value outside 0 to 255 has the code `index-out-of-palette`.
 
 ### Fixed
 
@@ -31,6 +39,13 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`: numbers in version 1 `.octo` files, such as `V1Info::scale`, survive a round trip exactly; the last digit could change.
 - All packages: PNG decoding reads lines longer than 16 Mi pixels, up to 256 MiB in the file, and ignores a `tRNS` chunk longer than the palette.
 - All packages: when the pixel buffers of a PNG do not fit in memory, decoding returns an error, `out-of-memory` in npm and Python, instead of aborting.
+- All packages: lint rules, fixes, scaling, dithering, `diff`, `damage` and `Template::progress` return an error instead of aborting when memory runs out.
+- `@octobit-dev/lib`: PNG and `.octo` files, palette texts, document edits and long names throw `out-of-memory` when memory runs out; they crashed the module or reported a broken file.
+- `octobit-core`: `.octo` functions return the new `OctoError::OutOfMemory` when memory runs out, not `Limit` or a broken chunk.
+- `@octobit-dev/lib`: PNG functions take an `ArrayBuffer`, bytes from another realm such as an iframe work, and anything else throws `TypeError`.
+- `@octobit-dev/lib`: names and texts keep a leading byte order mark, and `step()` throws the error of its callback even when the step cannot end.
+- `octobit` on PyPI: `end_step` and leaving a `step` block wait while another thread runs `composite` or `write_octo`, instead of raising and leaving the step open.
+- `octobit` on PyPI: misaligned arrays work, and lists with integers outside int64 raise `OctoError`.
 - All packages: palette files with lone `\r` line ends are read.
 - `octobit-tools`: a pointer move that fails keeps the last corner of a pixel-perfect stroke and the last preview of a shape.
 

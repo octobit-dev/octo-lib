@@ -37,7 +37,8 @@
 //! `.octo` file) raises `octobit.OctoError`, a subclass of `ValueError`, whose `code` is the
 //! stable code of the npm package, such as `unknown-layer`. An integer argument outside `i64`
 //! raises it too, with the code `invalid-argument`. Arguments of the wrong type, such as a
-//! float array where integers are needed, raise `TypeError`.
+//! float array where integers are needed, raise `TypeError`. A canvas, a mask or a line of more
+//! than 64 Mi pixels is `out-of-memory`; `arrays::check_size` checks them all.
 //!
 //! PyO3 does not build for WebAssembly, so the crate is empty on `wasm32` targets. The tests
 //! are in Python, in `tests/`, and run with pytest after `maturin develop`.
@@ -58,7 +59,8 @@ mod template;
 /// Deterministic pixel art engine: palettes, indexed canvases, replay of pixel changes,
 /// regions, lint rules and fixes, masks, templates, palette files, layered documents with
 /// undo and `.octo` files.
-#[pyo3::pymodule]
+// `Document` counts its readers and waits for them under the GIL, so the module keeps it.
+#[pyo3::pymodule(gil_used = true)]
 mod octobit {
     #[pymodule_export]
     use super::canvas::{PyCanvas, decode_png};

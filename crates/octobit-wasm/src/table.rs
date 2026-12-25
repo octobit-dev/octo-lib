@@ -39,6 +39,12 @@ impl<T> Table<T> {
         if self.slots.len() >= MAX_SLOTS {
             return Err(Code::OutOfMemory);
         }
+        self.slots.try_reserve(1).map_err(|_| Code::OutOfMemory)?;
+        // Room for every slot, so that freeing an object never needs memory.
+        let missing = self.slots.len() + 1 - self.free.len();
+        self.free
+            .try_reserve(missing)
+            .map_err(|_| Code::OutOfMemory)?;
         self.slots.push(Slot {
             generation: 1,
             value: Some(value),

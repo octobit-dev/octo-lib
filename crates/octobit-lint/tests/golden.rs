@@ -99,8 +99,8 @@ fn sprite_findings() {
     octobit_golden::check_rgba("lint/sprite.png", &input);
 
     let palette = palette();
-    let orphans = orphan_pixels(&indexed);
-    let off = off_palette(&input, &palette);
+    let orphans = orphan_pixels(&indexed).unwrap();
+    let off = off_palette(&input, &palette).unwrap();
     assert_eq!(
         positions(&orphans),
         [(31, 0), (5, 4), (14, 10), (27, 12), (21, 14), (20, 17)]
@@ -108,7 +108,7 @@ fn sprite_findings() {
     assert_eq!(positions(&off), [(14, 10), (27, 12), (16, 16), (17, 16)]);
     assert!(orphans.iter().all(|f| f.rule == Rule::OrphanPixel));
     assert!(off.iter().all(|f| f.rule == Rule::OffPalette));
-    assert_eq!(off_palette_indexed(&indexed, &palette), off);
+    assert_eq!(off_palette_indexed(&indexed, &palette).unwrap(), off);
 
     // The overlay: the sprite dimmed, then one marker color per rule and one for both.
     let dim = |c: Rgba8| {
@@ -212,10 +212,10 @@ fn outline_findings_and_fixes() {
     let input = to_rgba(&indexed, &extended);
     octobit_golden::check_rgba("lint/outline.png", &input);
 
-    let orphans = orphan_pixels(&indexed);
-    let doubles = double_pixels(&indexed);
-    let off = off_palette(&input, &palette);
-    let semi = semi_transparent_pixels(&input);
+    let orphans = orphan_pixels(&indexed).unwrap();
+    let doubles = double_pixels(&indexed).unwrap();
+    let off = off_palette(&input, &palette).unwrap();
+    let semi = semi_transparent_pixels(&input).unwrap();
     assert_eq!(positions(&orphans), [(12, 9), (0, 15)]);
     assert_eq!(positions(&doubles), [(4, 2), (15, 13)]);
     assert_eq!(
@@ -225,7 +225,7 @@ fn outline_findings_and_fixes() {
     assert_eq!(positions(&semi), [(9, 14), (10, 14), (0, 15)]);
 
     let unused = unused_colors(&indexed, &palette);
-    let near = near_duplicate_colors(&palette, NEAR_DUPLICATE_DISTANCE);
+    let near = near_duplicate_colors(&palette, NEAR_DUPLICATE_DISTANCE).unwrap();
     let unused_rule = Rule::UnusedColor;
     let near_rule = Rule::NearDuplicateColor;
     assert_eq!(
@@ -274,10 +274,12 @@ fn outline_findings_and_fixes() {
     // All fixes: palette first, then the indexed pixel rules, then the RGBA rules.
     let mut fixed = indexed.clone();
     let merge = fix_near_duplicate_colors(&palette, &near);
-    fixed.apply(&merge.pixel_changes(&fixed)).unwrap();
+    fixed.apply(&merge.pixel_changes(&fixed).unwrap()).unwrap();
     let unused = unused_colors(&fixed, &merge.palette);
     let removal = fix_unused_colors(&merge.palette, &unused);
-    fixed.apply(&removal.pixel_changes(&fixed)).unwrap();
+    fixed
+        .apply(&removal.pixel_changes(&fixed).unwrap())
+        .unwrap();
     let palette = removal.palette;
     assert_eq!(
         palette.colors(),
@@ -289,24 +291,32 @@ fn outline_findings_and_fixes() {
         ]
     );
 
-    let changes = fix_orphan_pixels(&fixed, &orphan_pixels(&fixed));
+    let changes = fix_orphan_pixels(&fixed, &orphan_pixels(&fixed).unwrap()).unwrap();
     fixed.apply(&changes).unwrap();
-    let changes = fix_double_pixels(&fixed, &double_pixels(&fixed));
+    let changes = fix_double_pixels(&fixed, &double_pixels(&fixed).unwrap()).unwrap();
     fixed.apply(&changes).unwrap();
 
     let mut output = to_rgba(&fixed, &with_extras(&palette));
-    for change in fix_semi_transparent_pixels(&output, &semi_transparent_pixels(&output)) {
+    for change in
+        fix_semi_transparent_pixels(&output, &semi_transparent_pixels(&output).unwrap()).unwrap()
+    {
         output.set(change.x, change.y, change.color).unwrap();
     }
-    for change in fix_off_palette(&output, &palette, &off_palette(&output, &palette)) {
+    for change in
+        fix_off_palette(&output, &palette, &off_palette(&output, &palette).unwrap()).unwrap()
+    {
         output.set(change.x, change.y, change.color).unwrap();
     }
     octobit_golden::check_rgba("lint/outline-fixed.png", &output);
 
-    assert!(orphan_pixels(&fixed).is_empty());
-    assert!(double_pixels(&fixed).is_empty());
-    assert!(off_palette(&output, &palette).is_empty());
-    assert!(semi_transparent_pixels(&output).is_empty());
+    assert!(orphan_pixels(&fixed).unwrap().is_empty());
+    assert!(double_pixels(&fixed).unwrap().is_empty());
+    assert!(off_palette(&output, &palette).unwrap().is_empty());
+    assert!(semi_transparent_pixels(&output).unwrap().is_empty());
     assert!(unused_colors(&fixed, &palette).is_empty());
-    assert!(near_duplicate_colors(&palette, NEAR_DUPLICATE_DISTANCE).is_empty());
+    assert!(
+        near_duplicate_colors(&palette, NEAR_DUPLICATE_DISTANCE)
+            .unwrap()
+            .is_empty()
+    );
 }

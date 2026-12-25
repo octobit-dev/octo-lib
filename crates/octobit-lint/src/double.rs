@@ -1,5 +1,6 @@
-use octobit_core::{IndexedBuffer, PixelChange};
+use octobit_core::{BufferError, IndexedBuffer, PixelChange};
 
+use crate::memory::Lists;
 use crate::neighbours::{Grid, NEIGHBOURS, confirmed_with, ranked};
 use crate::{Finding, Rule};
 
@@ -28,7 +29,12 @@ use crate::{Finding, Rule};
 /// ```
 ///
 /// Returns one [`Rule::DoublePixel`] finding per double, in row-major order.
-pub fn double_pixels(image: &IndexedBuffer) -> Vec<Finding> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the findings do not fit in memory.
+pub fn double_pixels(image: &IndexedBuffer) -> Result<Vec<Finding>, BufferError> {
+    let lists = Lists::new(image.width(), image.height());
     let grid = Grid::new(image);
     let mut findings = Vec::new();
     for y in 0..image.height() {
@@ -38,15 +44,12 @@ pub fn double_pixels(image: &IndexedBuffer) -> Vec<Finding> {
                 .get(gx, gy)
                 .is_some_and(|value| is_double(&grid, gx, gy, value))
             {
-                findings.push(Finding {
-                    rule: Rule::DoublePixel,
-                    x,
-                    y,
-                });
+                let rule = Rule::DoublePixel;
+                lists.push(&mut findings, Finding { rule, x, y })?;
             }
         }
     }
-    findings
+    Ok(findings)
 }
 
 /// Returns `true` if the pixel at `(x, y)` would be a double with index `value`.
@@ -98,21 +101,28 @@ fn continues(grid: &Grid<'_>, at: (i64, i64), skip: [(i64, i64); 2], value: u8) 
 ///
 /// Findings of other rules and pixels that are not doubles in `image` are skipped. Returns the
 /// changes in row-major order.
-pub fn fix_double_pixels(image: &IndexedBuffer, findings: &[Finding]) -> Vec<PixelChange> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the changes or a copy of the pixels do not fit in memory.
+pub fn fix_double_pixels(
+    image: &IndexedBuffer,
+    findings: &[Finding],
+) -> Result<Vec<PixelChange>, BufferError> {
+    let lists = Lists::new(image.width(), image.height());
     let grid = Grid::new(image);
     let double = |x, y| {
         let (x, y) = (i64::from(x), i64::from(y));
         grid.get(x, y).is_some_and(|v| is_double(&grid, x, y, v))
     };
-    let targets: Vec<(i64, i64)> =
-        confirmed_with(findings, Rule::DoublePixel, double, || double_pixels(image))
-            .into_iter()
-            .map(|(x, y)| (i64::from(x), i64::from(y)))
-            .collect();
+    let targets = confirmed_with(lists, findings, Rule::DoublePixel, double, || {
+        double_pixels(image)
+    })?;
     let (width, height) = (image.width(), image.height());
-    let mut pixels = image.pixels().to_vec();
+    let mut pixels = lists.copy(image.pixels())?;
     let mut changes = Vec::new();
-    for &(x, y) in &targets {
+    for (x, y) in targets {
+        let (x, y) = (i64::from(x), i64::from(y));
         let offset = (y * i64::from(width) + x) as usize;
         let grid = Grid::from_pixels(&pixels, width, height);
         let Some(value) = grid.get(x, y).filter(|&v| is_double(&grid, x, y, v)) else {
@@ -146,14 +156,11 @@ pub fn fix_double_pixels(image: &IndexedBuffer, findings: &[Finding]) -> Vec<Pix
         };
         if let Some(index) = candidates.iter().copied().find(|&c| clean(&mut pixels, c)) {
             pixels[offset] = index;
-            changes.push(PixelChange {
-                x: x as u32,
-                y: y as u32,
-                index,
-            });
+            let (x, y) = (x as u32, y as u32);
+            lists.push(&mut changes, PixelChange { x, y, index })?;
         }
     }
-    changes
+    Ok(changes)
 }
 
 #[cfg(test)]
@@ -182,7 +189,7 @@ mod tests {
     #[test]
     fn finds_the_corner_of_an_l_in_a_diagonal() {
         let img = image(&[". . . # .", ". . # # .", ". # . . .", "# . . . ."]);
-        let findings = double_pixels(&img);
+        let findings = double_pixels(&img).unwrap();
         assert_eq!(positions(&findings), [(3, 1)]);
         assert!(findings.iter().all(|f| f.rule == Rule::DoublePixel));
     }
@@ -190,43 +197,43 @@ mod tests {
     #[test]
     fn clean_lines_have_no_doubles() {
         let diagonal = image(&[". . . #", ". . # .", ". # . .", "# . . ."]);
-        assert!(double_pixels(&diagonal).is_empty());
+        assert!(double_pixels(&diagonal).unwrap().is_empty());
         let straight = image(&[". . . .", "# # # #", ". . . ."]);
-        assert!(double_pixels(&straight).is_empty());
+        assert!(double_pixels(&straight).unwrap().is_empty());
         // Steps of two pixels: every pixel has 3 neighbours of its index or none in an L.
         let steps = image(&["# # . . . .", ". . # # . .", ". . . . # #"]);
-        assert!(double_pixels(&steps).is_empty());
+        assert!(double_pixels(&steps).unwrap().is_empty());
     }
 
     #[test]
     fn rectangle_corners_are_not_doubles() {
         let img = image(&["# # # #", "# . . #", "# . . #", "# # # #"]);
-        assert!(double_pixels(&img).is_empty());
+        assert!(double_pixels(&img).unwrap().is_empty());
     }
 
     #[test]
     fn short_hook_at_a_line_end_is_a_double() {
         // The arm going up is 1 pixel long, so the corner is not a right angle of two lines.
         let img = image(&["# . . .", "# # # #"]);
-        assert_eq!(positions(&double_pixels(&img)), [(0, 1)]);
+        assert_eq!(positions(&double_pixels(&img).unwrap()), [(0, 1)]);
     }
 
     #[test]
     fn a_lone_l_is_not_a_double() {
         let img = image(&[". . . .", ". # . .", ". # # .", ". . . ."]);
-        assert!(double_pixels(&img).is_empty());
+        assert!(double_pixels(&img).unwrap().is_empty());
     }
 
     #[test]
     fn filled_areas_have_no_doubles() {
         let img = image(&["# # .", "# # .", ". . ."]);
-        assert!(double_pixels(&img).is_empty());
+        assert!(double_pixels(&img).unwrap().is_empty());
     }
 
     #[test]
     fn fix_removes_the_corner() {
         let img = image(&[". . . # .", ". . # # .", ". # . . .", "# . . . ."]);
-        let changes = fix_double_pixels(&img, &double_pixels(&img));
+        let changes = fix_double_pixels(&img, &double_pixels(&img).unwrap()).unwrap();
         assert_eq!(
             changes,
             [PixelChange {
@@ -237,7 +244,7 @@ mod tests {
         );
         let mut fixed = img.clone();
         fixed.apply(&changes).unwrap();
-        assert!(double_pixels(&fixed).is_empty());
+        assert!(double_pixels(&fixed).unwrap().is_empty());
     }
 
     #[test]
@@ -245,8 +252,8 @@ mod tests {
         let img = image(&["5 # 5 5", "2 # # #", "5 2 5 5"]);
         // (1, 1) is a double: index 1 above and right, and the right arm goes on. Other
         // neighbours: 5 four times, 2 twice; 5 wins.
-        assert_eq!(positions(&double_pixels(&img)), [(1, 1)]);
-        let changes = fix_double_pixels(&img, &double_pixels(&img));
+        assert_eq!(positions(&double_pixels(&img).unwrap()), [(1, 1)]);
+        let changes = fix_double_pixels(&img, &double_pixels(&img).unwrap()).unwrap();
         assert_eq!(
             changes,
             [PixelChange {
@@ -259,7 +266,7 @@ mod tests {
         let img = image(&["5 # 6 9", "2 # # #", "7 2 8 9", "9 2 9 9"]);
         // Other neighbours: 2 twice, 5, 6, 7 and 8 once. 2 would make (1, 1) a double of 2
         // (left and below, and the line of 2 goes on down), so 5 is used.
-        let changes = fix_double_pixels(&img, &double_pixels(&img));
+        let changes = fix_double_pixels(&img, &double_pixels(&img).unwrap()).unwrap();
         assert_eq!(
             changes,
             [PixelChange {
@@ -323,12 +330,12 @@ mod tests {
     proptest! {
         #[test]
         fn matches_naive_check(image in any_image()) {
-            prop_assert_eq!(positions(&double_pixels(&image)), naive(&image));
+            prop_assert_eq!(positions(&double_pixels(&image).unwrap()), naive(&image));
         }
 
         #[test]
         fn doubles_never_touch_doubles_of_the_same_index(image in any_image()) {
-            let doubles = double_pixels(&image);
+            let doubles = double_pixels(&image).unwrap();
             for a in &doubles {
                 for b in &doubles {
                     let touch = a != b && a.x.abs_diff(b.x) <= 1 && a.y.abs_diff(b.y) <= 1;
@@ -340,8 +347,8 @@ mod tests {
 
         #[test]
         fn fix_leaves_no_doubles_at_the_fixed_pixels(image in any_image()) {
-            let findings = double_pixels(&image);
-            let changes = fix_double_pixels(&image, &findings);
+            let findings = double_pixels(&image).unwrap();
+            let changes = fix_double_pixels(&image, &findings).unwrap();
             let keys: Vec<(u32, u32)> = changes.iter().map(|c| (c.y, c.x)).collect();
             prop_assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
             prop_assert!(changes.iter().all(|c| image.pixels().contains(&c.index)));
@@ -352,7 +359,7 @@ mod tests {
 
             let mut fixed = image.clone();
             fixed.apply(&changes).unwrap();
-            let after = double_pixels(&fixed);
+            let after = double_pixels(&fixed).unwrap();
             for change in &changes {
                 prop_assert!(!after.iter().any(|a| (a.x, a.y) == (change.x, change.y)));
             }
@@ -370,22 +377,22 @@ mod tests {
         /// Findings out of order or repeated give the same changes as in row-major order.
         #[test]
         fn fix_ignores_the_order_of_findings(image in any_image(), extra in (0u32..13, 0u32..13)) {
-            let mut findings = double_pixels(&image);
-            let expected = fix_double_pixels(&image, &findings);
+            let mut findings = double_pixels(&image).unwrap();
+            let expected = fix_double_pixels(&image, &findings).unwrap();
             let extra = Finding { rule: Rule::DoublePixel, x: extra.0, y: extra.1 };
             if !findings.contains(&extra) {
                 findings.push(extra);
             }
             findings.extend(findings.clone());
             findings.reverse();
-            prop_assert_eq!(fix_double_pixels(&image, &findings), expected);
+            prop_assert_eq!(fix_double_pixels(&image, &findings).unwrap(), expected);
         }
 
         #[test]
         fn fix_skips_pixels_that_are_not_doubles(image in any_image(), x in 0u32..12, y in 0u32..12) {
             let finding = Finding { rule: Rule::DoublePixel, x, y };
-            if !double_pixels(&image).contains(&finding) {
-                prop_assert!(fix_double_pixels(&image, &[finding]).is_empty());
+            if !double_pixels(&image).unwrap().contains(&finding) {
+                prop_assert!(fix_double_pixels(&image, &[finding]).unwrap().is_empty());
             }
         }
     }

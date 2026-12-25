@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use octobit_core::{IndexedBuffer, Palette};
 
 use crate::arrays;
-use crate::canvas::{PyCanvas, apply_rows};
+use crate::canvas::{PyCanvas, apply_rows, copy_pixels};
 use crate::errors::{Code, Int, error};
 
 /// An iterator that applies pixel changes to a copy of a canvas, `every` changes at a time,
@@ -68,14 +68,10 @@ pub fn replay(canvas: &PyCanvas, changes: &Bound<'_, PyAny>, every: Int) -> PyRe
     let changes = arrays::changes(changes)?;
     // A private copy: an int64 array passes through `arrays::changes` unchanged, and the
     // caller could change it between chunks.
-    let owned = changes
-        .readonly()
-        .as_array()
-        .as_standard_layout()
-        .into_owned();
-    let changes = PyArray2::from_owned_array(changes.py(), owned);
+    let owned = arrays::try_copy(changes.readonly().as_slice()?)?;
+    let changes = arrays::table(changes.py(), owned, 3)?;
     Ok(Replay {
-        pixels: canvas.pixels.clone(),
+        pixels: copy_pixels(&canvas.pixels)?,
         palette: canvas.palette.clone(),
         changes: changes.unbind(),
         every,

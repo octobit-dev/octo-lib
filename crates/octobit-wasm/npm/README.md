@@ -18,8 +18,6 @@ ctx.putImageData(new ImageData(canvas.rgba(rect), rect.width), rect.x, rect.y);
 const template = canvas.template(photoImageData, 64, 64, 'floyd-steinberg');
 
 const png = canvas.encodePng();
-canvas.free();
-template.free();
 ```
 
 Templates, masks, palette files and lines:
@@ -53,6 +51,9 @@ for (let i = 0; i < pixels.length; i += 2) {
   if (x >= 0 && y >= 0 && x < canvas.width && y < canvas.height) batch.push(x, y, 1);
 }
 canvas.apply(batch);
+
+canvas.free();
+template.free();
 ```
 
 Generated palettes, outlines and lint:
@@ -87,6 +88,20 @@ A function whose input is a canvas is a `Canvas` method here, such as `orphanPix
 
 Canvases live in WebAssembly memory, so free them with `free()`. Views returned by `rgba()` and `pixels()` are valid until the next call, which may take them as input; copy them with `.slice()` to keep them. Every other function returns a copy. `index.d.ts` documents every function.
 
+A call that runs out of memory throws `OctoError` with the code `out-of-memory`, and nothing changes. The module itself can still crash: through a bug, when a call finds the JavaScript stack almost full, or when one of the few allocations that it cannot check fails with the memory full to the last few KiB. That call throws a `WebAssembly.RuntimeError`, or a `RangeError` for the stack, and every later one an `OctoError` with the code `crashed`. `await init()` then starts a new module without loading the file again. The canvases of the old one are lost, and nothing can be read from them any more, so save before that:
+
+```js
+try {
+  canvas.apply(changes);
+} catch (error) {
+  if (!(error instanceof WebAssembly.RuntimeError) && error.code !== 'crashed') throw error;
+  await init();
+  canvas = Canvas.decodePng(lastSavedPng);
+}
+```
+
+The types need TypeScript 5.7 or newer and the `DOM` lib, which TypeScript includes by default.
+
 In Node, pass the module bytes to `init`:
 
 ```js
@@ -97,7 +112,7 @@ await init(await readFile(new URL(import.meta.resolve('@octobit-dev/lib/octobit.
 
 ## Documents and .octo
 
-Layered documents and `.octo` files are in a second entry, `@octobit-dev/lib/document`, with its own module of about 205 KB gzipped, so pages that only draw on a canvas do not load it. It has its own `init`.
+Layered documents and `.octo` files are in a second entry, `@octobit-dev/lib/document`, with its own module of about 220 KB gzipped, so pages that only draw on a canvas do not load it. It has its own `init`.
 
 ```js
 import { readFile, writeFile } from 'node:fs/promises';
@@ -127,6 +142,8 @@ document.free();
 info.free();
 ```
 
-A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers come from `layers()` depth first, each list bottom to top, with ids that stay the same across undo, redo and saving. Pass the `info` from `readOcto` to `writeOcto` to keep the file's name, metadata and unknown chunks. The two modules do not share objects: a `Canvas` cannot go into a `Document`. `document.d.ts` documents every function.
+A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers come from `layers()` depth first, each list bottom to top, with ids that stay the same across undo, redo and saving. Pass the `info` from `readOcto` to `writeOcto` to keep the file's name, metadata and unknown chunks. The two modules do not share objects: a `Canvas` cannot go into a `Document`. They also crash and restart on their own, each with its own `init`. A crash of this one takes every `Document` with its undo history and every `OctoInfo`, so keep the bytes of the last `writeOcto`.
+
+`document.d.ts` documents every function.
 
 License: MIT OR Apache-2.0.

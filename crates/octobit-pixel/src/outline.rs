@@ -1,6 +1,6 @@
-use octobit_core::{BufferError, Connectivity, IndexedBuffer};
+use octobit_core::{Connectivity, IndexedBuffer};
 
-use crate::PixelError;
+use crate::{PixelError, with_room};
 
 /// Which side of a shape's edge [`outline`] draws on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -35,10 +35,7 @@ pub fn outline(
 ) -> Result<IndexedBuffer, PixelError> {
     let (width, height) = (image.width(), image.height());
     let source = image.pixels();
-    let mut pixels = Vec::new();
-    pixels
-        .try_reserve_exact(source.len())
-        .map_err(|_| BufferError::TooLarge { width, height })?;
+    let mut pixels = with_room(source.len(), width, height)?;
     pixels.extend_from_slice(source);
 
     let neighbours: &[(isize, isize)] = match connectivity {

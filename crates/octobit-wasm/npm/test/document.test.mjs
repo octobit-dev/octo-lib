@@ -514,6 +514,48 @@ test('OctoError is one class in both entries', () => {
   assert.equal(typeof OctoInfo, 'function');
 });
 
+test('names keep a leading byte order mark', () => {
+  const doc = Document.create(1, 1);
+  const layer = doc.addLayer('\uFEFFabc');
+  assert.equal(doc.layer(layer).name, '\uFEFFabc');
+  doc.renameLayer(layer, '\uFEFF');
+  assert.equal(doc.layers()[0].name, '\uFEFF');
+  doc.free();
+});
+
+test('step throws the error of its callback, whatever happened to the document', () => {
+  const freed = Document.create(1, 1);
+  const error = new Error('mine');
+  const fail = (doc) => () =>
+    doc.step(() => {
+      doc.free();
+      throw error;
+    });
+  assert.throws(fail(freed), (thrown) => thrown === error);
+  // Without an error of its own, the callback still gets to know that the step cannot end.
+  const gone = Document.create(1, 1);
+  assert.throws(() => gone.step(() => gone.free()), (thrown) => thrown.code === 'invalid-handle');
+  const doc = Document.create(1, 1);
+  assert.equal(doc.step(() => 5), 5);
+  doc.free();
+});
+
+test('pixel data must be bytes, and options may be null', () => {
+  const doc = Document.create(1, 1);
+  const ink = doc.addLayer('ink');
+  const paint = doc.addLayer('paint', 'rgba');
+  for (const value of [257, -1, 0.5, NaN]) {
+    assert.throws(() => doc.writeIndexed(ink, 0, 0, 0, { width: 1, height: 1, data: [value] }), RangeError);
+    assert.throws(() => doc.writeRgba(paint, 0, 0, 0, { width: 1, height: 1, data: [value, 0, 0, 255] }), RangeError);
+  }
+  doc.writeRgba(paint, 0, 0, 0, { width: 1, height: 1, data: [9, 0, 0, 255] });
+  const bytes = writeOcto(doc, null);
+  assert.throws(() => readOcto(bytes, null), (error) => error.code === 'draft');
+  const { document, info } = readOcto(bytes, { allowDraft: true });
+  assert.ok(document.equals(doc));
+  for (const object of [doc, document, info]) object.free();
+});
+
 test('document module stays under 224 KB gzipped', () => {
   const size = ['octobit-document.wasm', 'document.js', 'internal.js'].reduce(
     (sum, name) => sum + gzipSync(readFileSync(new URL(name, npm)), { level: 9 }).length,

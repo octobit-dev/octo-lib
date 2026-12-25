@@ -56,23 +56,25 @@ fn palette() -> Palette {
 
 fn lint(c: &mut Criterion) {
     let canvas = lines();
-    let doubles = double_pixels(&canvas);
+    let doubles = double_pixels(&canvas).unwrap();
     c.bench_function("fix double pixels 512x512", |b| {
-        b.iter(|| fix_double_pixels(black_box(&canvas), black_box(&doubles)));
+        b.iter(|| fix_double_pixels(black_box(&canvas), black_box(&doubles)).unwrap());
     });
 
     let photo = photo();
     let palette = palette();
     c.bench_function("off-palette 512x512, 32 colors", |b| {
-        b.iter(|| off_palette(black_box(&photo), black_box(&palette)));
+        b.iter(|| off_palette(black_box(&photo), black_box(&palette)).unwrap());
     });
-    let off = off_palette(&photo, &palette);
+    let off = off_palette(&photo, &palette).unwrap();
     c.bench_function("fix off-palette 512x512, 32 colors", |b| {
-        b.iter(|| fix_off_palette(black_box(&photo), black_box(&palette), black_box(&off)));
+        b.iter(|| {
+            fix_off_palette(black_box(&photo), black_box(&palette), black_box(&off)).unwrap()
+        });
     });
-    let semi = semi_transparent_pixels(&photo);
+    let semi = semi_transparent_pixels(&photo).unwrap();
     c.bench_function("fix semi-transparent pixels 512x512", |b| {
-        b.iter(|| fix_semi_transparent_pixels(black_box(&photo), black_box(&semi)));
+        b.iter(|| fix_semi_transparent_pixels(black_box(&photo), black_box(&semi)).unwrap());
     });
 }
 
@@ -97,20 +99,25 @@ fn few_findings(c: &mut Criterion) {
         c.bench_function(
             &format!("fix semi-transparent pixels 2048x2048, {count}"),
             |b| {
-                b.iter(|| fix_semi_transparent_pixels(black_box(&semi), black_box(&findings)));
+                b.iter(|| {
+                    fix_semi_transparent_pixels(black_box(&semi), black_box(&findings)).unwrap()
+                });
             },
         );
         let findings = few(Rule::OffPalette, SIZE, count);
         c.bench_function(&format!("fix off-palette 2048x2048, {count}"), |b| {
-            b.iter(|| fix_off_palette(black_box(&semi), black_box(&palette), black_box(&findings)));
+            b.iter(|| {
+                fix_off_palette(black_box(&semi), black_box(&palette), black_box(&findings))
+                    .unwrap()
+            });
         });
         let findings = few(Rule::OrphanPixel, SIZE, count);
         c.bench_function(&format!("fix orphan pixels 2048x2048, {count}"), |b| {
-            b.iter(|| fix_orphan_pixels(black_box(&indexed), black_box(&findings)));
+            b.iter(|| fix_orphan_pixels(black_box(&indexed), black_box(&findings)).unwrap());
         });
         let findings = few(Rule::DoublePixel, SIZE, count);
         c.bench_function(&format!("fix double pixels 2048x2048, {count}"), |b| {
-            b.iter(|| fix_double_pixels(black_box(&indexed), black_box(&findings)));
+            b.iter(|| fix_double_pixels(black_box(&indexed), black_box(&findings)).unwrap());
         });
     }
 }

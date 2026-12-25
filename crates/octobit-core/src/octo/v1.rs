@@ -1,7 +1,7 @@
 //! Version 1, the format of the legacy TypeScript Studio.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 
 use flate2::read::GzDecoder;
 use flate2::{Compression, GzBuilder};
@@ -16,6 +16,7 @@ use crate::document::{
 };
 use crate::image::for_overlap;
 use crate::indexed::pixel_count;
+use crate::memory::room;
 use crate::palette_file::parse_hex_color;
 use crate::png::{decode_rgba, encode_rgba};
 use crate::{
@@ -29,9 +30,13 @@ const VERSION: u16 = 1;
 pub(super) const MAX_CANVAS_PIXELS: usize = 64 * 1024 * 1024;
 pub(super) const MAX_FILE_PIXELS: usize = 256 * 1024 * 1024;
 pub(super) const MAX_METADATA: u64 = 16 * 1024 * 1024;
-/// Most values in the metadata, 1 Mi, as [`count_values`] counts them. The worst, an object
-/// with one entry, takes about 900 bytes while it is parsed, so all of them stay below
-/// 1 GiB. A layer as Studio writes it counts 10, so 65535 layers fit.
+/// Most bytes a list or object of the metadata takes on 32 bits while it is parsed, with its
+/// first entry and without its text. The worst is an object, whose map has room for 11 entries.
+const OPENING: usize = 600;
+/// Most bytes each further entry of a list or object takes.
+const ENTRY: usize = 240;
+/// Most values in the metadata, 1 Mi, as [`Values`] counts them. All of them stay below 1 GiB.
+/// A layer as Studio writes it counts 10, so 65535 layers fit.
 pub(super) const MAX_VALUES: usize = 1024 * 1024;
 
 /// The limits that reader and writer share, so a file that is written reads back; tests pass
@@ -42,7 +47,7 @@ struct Limits {
     pixels: usize,
     /// Bytes of the metadata before compression.
     metadata: u64,
-    /// Values of the metadata, as [`count_values`] counts them.
+    /// Values of the metadata, as [`Values`] counts them.
     values: usize,
 }
 
@@ -312,11 +317,14 @@ fn read_within(bytes: &[u8], limits: &Limits) -> Result<(Document, V1Info), Octo
     let meta_len = input.u32()?;
     let blob_count = input.u32()?;
     let meta = gunzip(input.take(meta_len as usize)?, limits.metadata)?;
-    check_values(&meta, limits)?;
+    let values = check_values(&meta, limits)?;
+    let texts = (meta.len(), 4);
+    room(&[texts, (values.openings, OPENING), (values.commas, ENTRY)])?;
     let meta: Meta = serde_json::from_slice(&meta).map_err(|e| OctoError::Json(e.to_string()))?;
 
     let mut blobs = BTreeMap::new();
     for _ in 0..blob_count {
+        room(&[])?;
         let id_len = input.u16()?;
         let id = std::str::from_utf8(input.take(usize::from(id_len))?)
             .map_err(|_| OctoError::InvalidBlobId)?;
@@ -334,6 +342,8 @@ fn read_within(bytes: &[u8], limits: &Limits) -> Result<(Document, V1Info), Octo
         return Err(OctoError::Limit(Limit::Canvas { width, height }));
     }
 
+    // The ids of the layers in a set, and the palette.
+    room(&[texts, (values.total(), 64)])?;
     let mut scan = Scan::default();
     scan.visit(&meta.layers, 1, &blobs)?;
     if (width as usize * height as usize)
@@ -386,6 +396,7 @@ fn read_within(bytes: &[u8], limits: &Limits) -> Result<(Document, V1Info), Octo
         return Err(OctoError::UnknownBlob(unused.to_owned()));
     }
 
+    room(&[(scan.layers, size_of::<LayerId>())])?;
     let order = builder.model.panel_order();
     let active_layer = order.last().map(|&last| {
         let index = meta.active_layer_index.unwrap_or(0.0);
@@ -524,15 +535,14 @@ fn write_within(doc: &Document, info: &V1Info, limits: &Limits) -> Result<Vec<u8
 /// editor state. Colors that are not hex colors become those of a new Studio project, and
 /// unreadable recent colors are left out. The project id and the palette's id and times
 /// are dropped, since version 2 has no random ids or times.
-pub(super) fn v2_info(doc: &Document, info: &V1Info) -> Info {
+pub(super) fn v2_info(doc: &Document, info: V1Info) -> Info {
     let colors = doc.palette().colors();
     let mut color_names: Vec<Option<String>> = colors
         .iter()
-        .zip(&info.document_palette.colors)
+        .zip(info.document_palette.colors)
         .map(|(&color, swatch)| {
             swatch
                 .name
-                .clone()
                 .filter(|_| parse_hex_color(&swatch.hex) == Some(color))
         })
         .collect();
@@ -554,8 +564,8 @@ pub(super) fn v2_info(doc: &Document, info: &V1Info) -> Info {
         ..defaults
     };
     Info {
-        name: info.name.clone(),
-        palette_name: info.document_palette.name.clone(),
+        name: info.name,
+        palette_name: info.document_palette.name,
         color_names,
         view: Some(view),
         ..Info::default()
@@ -684,42 +694,63 @@ fn layers_json(model: &Model, list: &[LayerId]) -> Vec<LayerJson> {
 
 fn gunzip(bytes: &[u8], max: u64) -> Result<Vec<u8>, OctoError> {
     let mut out = Vec::new();
+    // The buffer of the reader and the state of the decoder take about 75 KiB.
+    room(&[(bytes.len(), 1), (1, 64 << 10)])?;
     GzDecoder::new(bytes)
         .take(max + 1)
         .read_to_end(&mut out)
-        .map_err(|e| OctoError::Gzip(e.to_string()))?;
+        .map_err(|error| match error.kind() {
+            ErrorKind::OutOfMemory => OctoError::OutOfMemory,
+            _ => OctoError::Gzip(error.to_string()),
+        })?;
     if out.len() as u64 > max {
         return Err(OctoError::Limit(Limit::Metadata));
     }
     Ok(out)
 }
 
-/// Checks the number of values in a JSON text before it is parsed.
-fn check_values(json: &[u8], limits: &Limits) -> Result<(), OctoError> {
-    if count_values(json) > limits.values {
+/// Checks the number of values in a JSON text before it is parsed, and returns it.
+fn check_values(json: &[u8], limits: &Limits) -> Result<Values, OctoError> {
+    let values = Values::of(json);
+    if values.total() > limits.values {
         return Err(OctoError::Limit(Limit::MetadataValues));
     }
-    Ok(())
+    Ok(values)
 }
 
-/// Counts the values of a JSON text without parsing it: 1, and 1 for each `[`, `{` and `,`
-/// outside strings. That is every value, plus 1 for each empty list and object.
-fn count_values(json: &[u8]) -> usize {
-    let mut count = 1;
-    let mut in_string = false;
-    let mut bytes = json.iter();
-    while let Some(&byte) = bytes.next() {
-        match byte {
-            b'"' => in_string = !in_string,
-            // The next byte is escaped, so it does not end the string.
-            b'\\' if in_string => {
-                bytes.next();
+/// The size of a JSON text, counted without parsing it.
+#[derive(Default)]
+struct Values {
+    /// `[` and `{` outside strings.
+    openings: usize,
+    /// `,` outside strings.
+    commas: usize,
+}
+
+impl Values {
+    fn of(json: &[u8]) -> Self {
+        let mut values = Self::default();
+        let mut in_string = false;
+        let mut bytes = json.iter();
+        while let Some(&byte) = bytes.next() {
+            match byte {
+                b'"' => in_string = !in_string,
+                // The next byte is escaped, so it does not end the string.
+                b'\\' if in_string => {
+                    bytes.next();
+                }
+                b'[' | b'{' if !in_string => values.openings += 1,
+                b',' if !in_string => values.commas += 1,
+                _ => {}
             }
-            b'[' | b'{' | b',' if !in_string => count += 1,
-            _ => {}
         }
+        values
     }
-    count
+
+    /// Returns the number of all values, plus 1 for each empty list and object.
+    fn total(&self) -> usize {
+        1 + self.openings + self.commas
+    }
 }
 
 /// A cursor over the file that never reads past its end.
@@ -814,6 +845,7 @@ impl Builder<'_> {
         list: &[LayerJson],
         parent: Option<LayerId>,
     ) -> Result<Vec<LayerId>, OctoError> {
+        room(&[(list.len(), size_of::<LayerId>())])?;
         let mut ids = Vec::with_capacity(list.len());
         for json in list {
             let id = match json.id.parse() {
@@ -829,6 +861,8 @@ impl Builder<'_> {
                 KindJson::Group => Content::Group,
                 KindJson::Pixel => Content::Pixel(self.cel(&json.id)?),
             };
+            // For the names, ids and map nodes of the layer.
+            room(&[(json.name.len(), 1)])?;
             let mut props = Props::new(&json.name);
             props.visible = json.visible;
             props.locked = json.locked;
@@ -868,6 +902,7 @@ impl Builder<'_> {
                 height: canvas.height(),
             });
         }
+        room(&[(layer.len(), 1)])?;
         self.used.insert(layer.to_owned());
         for pixel in canvas.as_bytes_mut().as_chunks_mut::<4>().0 {
             if pixel[3] == 0 {
@@ -889,6 +924,7 @@ impl Builder<'_> {
         let (Ok(x), Ok(y)) = (i32::try_from(content.x), i32::try_from(content.y)) else {
             return Err(DocumentError::PositionOutOfRange.into());
         };
+        room(&[])?;
         pixels.cels.set(0, Some(CelData::new(cel_id, id, x, y)));
         pixels.images.insert(id, image);
         Ok(pixels)
@@ -1049,13 +1085,13 @@ mod tests {
         #[test]
         fn counts_every_value(value in json()) {
             for text in [value.to_string(), format!("{value:#}")] {
-                prop_assert_eq!(count_values(text.as_bytes()), size(&value), "{}", text);
+                prop_assert_eq!(Values::of(text.as_bytes()).total(), size(&value), "{}", text);
             }
         }
 
         #[test]
         fn counting_takes_any_bytes(bytes in vec(any::<u8>(), 0..200)) {
-            prop_assert!(count_values(&bytes) <= bytes.len() + 1);
+            prop_assert!(Values::of(&bytes).total() <= bytes.len() + 1);
         }
     }
 

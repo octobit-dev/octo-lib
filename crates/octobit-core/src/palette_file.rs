@@ -127,6 +127,30 @@ pub fn read(text: &str) -> Result<Palette, PaletteFileError> {
     }
 }
 
+/// The colors of a file. A palette holds at most [`MAX_COLORS`], so more are only counted and a
+/// long file takes no memory.
+#[derive(Default)]
+struct Colors {
+    list: Vec<Rgba8>,
+    count: usize,
+}
+
+impl Colors {
+    fn push(&mut self, color: Rgba8) {
+        if self.list.len() < MAX_COLORS {
+            self.list.push(color);
+        }
+        self.count += 1;
+    }
+
+    fn into_palette(self) -> Result<Palette, PaletteFileError> {
+        if self.count > MAX_COLORS {
+            return Err(PaletteError::TooManyColors(self.count).into());
+        }
+        Ok(Palette::new(self.list)?)
+    }
+}
+
 /// Reads a Lospec `.hex` file: one color per line as `RRGGBB` or `RRGGBBAA`.
 ///
 /// A leading `#` is optional, digits are case-insensitive, and blank lines are skipped.
@@ -136,7 +160,7 @@ pub fn read(text: &str) -> Result<Palette, PaletteFileError> {
 /// Returns [`PaletteFileError::Syntax`] for a line that is not a color and
 /// [`PaletteFileError::Palette`] for no colors or more than [`MAX_COLORS`].
 pub fn read_hex(text: &str) -> Result<Palette, PaletteFileError> {
-    let mut colors = Vec::new();
+    let mut colors = Colors::default();
     for (line, content) in lines(text) {
         if content.is_empty() {
             continue;
@@ -145,7 +169,7 @@ pub fn read_hex(text: &str) -> Result<Palette, PaletteFileError> {
             .ok_or_else(|| syntax(HEX, line, "a color `RRGGBB` or `RRGGBBAA`"))?;
         colors.push(color);
     }
-    Ok(Palette::new(colors)?)
+    colors.into_palette()
 }
 
 pub(crate) fn parse_hex_color(text: &str) -> Option<Rgba8> {
@@ -189,12 +213,12 @@ pub fn read_gpl(text: &str) -> Result<Palette, PaletteFileError> {
     }
 
     let mut has_alpha = false;
-    let mut colors = Vec::new();
+    let mut colors = Colors::default();
     for (line, content) in lines {
         if content.is_empty() || content.starts_with('#') {
             continue;
         }
-        if colors.is_empty() {
+        if colors.count == 0 {
             if let Some(value) = content.strip_prefix("Channels:") {
                 has_alpha = match value.trim() {
                     "RGB" => false,
@@ -216,7 +240,7 @@ pub fn read_gpl(text: &str) -> Result<Palette, PaletteFileError> {
             parse_gpl_color(content, has_alpha).ok_or_else(|| syntax(GPL, line, expected))?;
         colors.push(color);
     }
-    Ok(Palette::new(colors)?)
+    colors.into_palette()
 }
 
 fn parse_gpl_color(text: &str, has_alpha: bool) -> Option<Rgba8> {

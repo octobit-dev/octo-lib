@@ -112,6 +112,10 @@ Every edit returns a list of `Change` that tells a UI what to redraw. A layer's 
 
 Invalid sizes, palettes, coordinates, indices, layers, frames, PNG data, palette files and `.octo` files, and integers outside int64, raise `octobit.OctoError`, a subclass of `ValueError`. Its `code` is a stable string, the same as in the npm package, for example `unknown-layer`, `locked` or `draft`. Arguments of the wrong type raise `TypeError`.
 
+A canvas, a mask and a line hold at most 64 Mi pixels (67108864), as documents and PNG files do. A larger one raises `OctoError` with the code `out-of-memory`, also when it would be the result of `upscale` or `template`. Images that a function only reads, such as the photo for `generate_palette` and `template` or the input of the lint rules, have no limit.
+
+The module needs the GIL: a free-threaded Python turns it on when it imports `octobit`.
+
 ## License
 
 MIT OR Apache-2.0, at your option.

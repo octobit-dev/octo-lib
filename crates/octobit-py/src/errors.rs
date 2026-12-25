@@ -147,7 +147,6 @@ impl Coded for PaletteFileError {
     }
 }
 
-/// The codes for reading a PNG. `Canvas.to_png` has its own for an image that is too large.
 impl Coded for PngError {
     fn code(&self) -> Code {
         match self {
@@ -197,6 +196,7 @@ impl Coded for FileError {
             Self::TooDeep => Code::TooDeep,
             Self::Draft => Code::Draft,
             Self::Limit(_) => Code::Limit,
+            Self::OutOfMemory => Code::OutOfMemory,
             Self::UnsupportedVersion(_)
             | Self::UnknownCriticalChunk(_)
             | Self::UnsupportedValue { .. }

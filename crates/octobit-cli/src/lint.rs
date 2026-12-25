@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-use octobit_core::{IndexedBuffer, Palette, PixelChange, Rgba8, RgbaBuffer};
+use octobit_core::{BufferError, IndexedBuffer, Palette, PixelChange, Rgba8, RgbaBuffer};
 use octobit_lint::{self as lint, Finding, PaletteFinding, Rule};
 
 use crate::cli::{Format, LintArgs, RuleName};
@@ -158,6 +158,7 @@ fn check(args: &LintArgs, rules: &[RuleName]) -> Result<(String, Outcome), CliEr
         && config.has(RuleName::NearDuplicateColor)
     {
         let items = lint::near_duplicate_colors(palette, config.distance)
+            .map_err(|error| CliError::file(path, error))?
             .iter()
             .map(|finding| palette_item(finding, palette))
             .collect();
@@ -243,17 +244,29 @@ fn lint_image(image: &Image, config: &Config<'_>) -> Result<Vec<Item>, String> {
     if config.has(RuleName::OrphanPixel) || config.has(RuleName::DoublePixel) {
         let indexed = indices(image, config)?;
         if config.has(RuleName::OrphanPixel) {
-            items.extend(pixel_items(&lint::orphan_pixels(&indexed), rgba));
+            items.extend(pixel_items(
+                &lint::orphan_pixels(&indexed).map_err(reason)?,
+                rgba,
+            ));
         }
         if config.has(RuleName::DoublePixel) {
-            items.extend(pixel_items(&lint::double_pixels(&indexed), rgba));
+            items.extend(pixel_items(
+                &lint::double_pixels(&indexed).map_err(reason)?,
+                rgba,
+            ));
         }
     }
     if let (true, Some(palette)) = (config.has(RuleName::OffPalette), config.palette) {
-        items.extend(pixel_items(&lint::off_palette(rgba, palette), rgba));
+        items.extend(pixel_items(
+            &lint::off_palette(rgba, palette).map_err(reason)?,
+            rgba,
+        ));
     }
     if config.has(RuleName::SemiTransparentPixel) {
-        items.extend(pixel_items(&lint::semi_transparent_pixels(rgba), rgba));
+        items.extend(pixel_items(
+            &lint::semi_transparent_pixels(rgba).map_err(reason)?,
+            rgba,
+        ));
     }
     if let Some((pixels, palette)) = &image.indexed {
         let mut findings = Vec::new();
@@ -261,7 +274,7 @@ fn lint_image(image: &Image, config: &Config<'_>) -> Result<Vec<Item>, String> {
             findings.extend(lint::unused_colors(pixels, palette));
         }
         if config.has(RuleName::NearDuplicateColor) {
-            findings.extend(lint::near_duplicate_colors(palette, config.distance));
+            findings.extend(lint::near_duplicate_colors(palette, config.distance).map_err(reason)?);
         }
         items.extend(findings.iter().map(|f| palette_item(f, palette)));
     }
@@ -311,6 +324,11 @@ fn index_rgba(rgba: &RgbaBuffer, config: &Config<'_>) -> Result<(IndexedBuffer, 
             others.join(",")
         )
     })
+}
+
+/// The reason a rule or fix gives when its result does not fit in memory.
+fn reason(error: BufferError) -> String {
+    error.to_string()
 }
 
 fn pixel_items(findings: &[Finding], rgba: &RgbaBuffer) -> Vec<Item> {
@@ -403,11 +421,15 @@ fn fix_indexed(
         pixels.apply(changes).map_err(|e| e.to_string())
     };
     if config.has(RuleName::OrphanPixel) {
-        let changes = lint::fix_orphan_pixels(&pixels, &lint::orphan_pixels(&pixels));
+        let changes =
+            lint::fix_orphan_pixels(&pixels, &lint::orphan_pixels(&pixels).map_err(reason)?)
+                .map_err(reason)?;
         apply(&mut pixels, &changes)?;
     }
     if config.has(RuleName::DoublePixel) {
-        let changes = lint::fix_double_pixels(&pixels, &lint::double_pixels(&pixels));
+        let changes =
+            lint::fix_double_pixels(&pixels, &lint::double_pixels(&pixels).map_err(reason)?)
+                .map_err(reason)?;
         apply(&mut pixels, &changes)?;
     }
     let mut palette_changed = false;
@@ -415,17 +437,17 @@ fn fix_indexed(
         let findings = lint::unused_colors(&pixels, &palette);
         if !findings.is_empty() {
             let fix = lint::fix_unused_colors(&palette, &findings);
-            let changes = fix.pixel_changes(&pixels);
+            let changes = fix.pixel_changes(&pixels).map_err(reason)?;
             apply(&mut pixels, &changes)?;
             palette = fix.palette;
             palette_changed = true;
         }
     }
     if config.has(RuleName::NearDuplicateColor) {
-        let findings = lint::near_duplicate_colors(&palette, config.distance);
+        let findings = lint::near_duplicate_colors(&palette, config.distance).map_err(reason)?;
         if !findings.is_empty() {
             let fix = lint::fix_near_duplicate_colors(&palette, &findings);
-            let changes = fix.pixel_changes(&pixels);
+            let changes = fix.pixel_changes(&pixels).map_err(reason)?;
             apply(&mut pixels, &changes)?;
             palette = fix.palette;
             palette_changed = true;
@@ -443,16 +465,24 @@ fn fix_rgba(mut rgba: RgbaBuffer, config: &Config<'_>) -> Result<(Image, bool), 
         })
     };
     if config.has(RuleName::SemiTransparentPixel) {
-        let changes =
-            lint::fix_semi_transparent_pixels(&rgba, &lint::semi_transparent_pixels(&rgba));
+        let changes = lint::fix_semi_transparent_pixels(
+            &rgba,
+            &lint::semi_transparent_pixels(&rgba).map_err(reason)?,
+        )
+        .map_err(reason)?;
         set(&mut rgba, &changes)?;
     }
     if let (true, Some(palette)) = (config.has(RuleName::OffPalette), config.palette) {
-        let changes = lint::fix_off_palette(&rgba, palette, &lint::off_palette(&rgba, palette));
+        let changes = lint::fix_off_palette(
+            &rgba,
+            palette,
+            &lint::off_palette(&rgba, palette).map_err(reason)?,
+        )
+        .map_err(reason)?;
         set(&mut rgba, &changes)?;
     }
-    type RuleFn = fn(&IndexedBuffer) -> Vec<Finding>;
-    type FixFn = fn(&IndexedBuffer, &[Finding]) -> Vec<PixelChange>;
+    type RuleFn = fn(&IndexedBuffer) -> Result<Vec<Finding>, BufferError>;
+    type FixFn = fn(&IndexedBuffer, &[Finding]) -> Result<Vec<PixelChange>, BufferError>;
     let index_rules: [(RuleName, RuleFn, FixFn); 2] = [
         (
             RuleName::OrphanPixel,
@@ -470,7 +500,8 @@ fn fix_rgba(mut rgba: RgbaBuffer, config: &Config<'_>) -> Result<(Image, bool), 
             continue;
         }
         let (pixels, colors) = index_rgba(&rgba, config)?;
-        let changes: Vec<lint::RgbaChange> = fix(&pixels, &rule(&pixels))
+        let changes: Vec<lint::RgbaChange> = fix(&pixels, &rule(&pixels).map_err(reason)?)
+            .map_err(reason)?
             .iter()
             .filter_map(|c| {
                 let color = colors.get(c.index)?;

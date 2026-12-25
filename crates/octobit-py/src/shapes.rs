@@ -6,19 +6,21 @@ use pyo3::prelude::*;
 use octobit_core::{Mask, Shape};
 
 use crate::arrays;
-use crate::canvas::coordinate;
+use crate::canvas::size;
 use crate::errors::{Code, Int, error, octo_error};
 
 /// Returns the bytes of `mask` as a NumPy `uint8` array of shape `(height, width)`.
 fn mask_array<'py>(py: Python<'py>, mask: &Mask) -> PyResult<Bound<'py, PyArray2<u8>>> {
-    let mut bytes = arrays::try_vec(mask.as_bytes().len())?;
-    bytes.extend_from_slice(mask.as_bytes());
-    arrays::table(py, bytes, mask.width() as usize)
+    arrays::table(
+        py,
+        arrays::try_copy(mask.as_bytes())?,
+        mask.width() as usize,
+    )
 }
 
-/// Returns the usable pixels of a `width` x `height` canvas of `shape` as a NumPy `uint8`
-/// array of shape `(height, width)`: 1 for usable, 0 for not. `shape` is `"full"`,
-/// `"square"` (the largest centered square), `"circle"` (the circle inside that square) or
+/// Returns the usable pixels of a `width` x `height` canvas of `shape`, at most 64 Mi pixels,
+/// as a NumPy `uint8` array of shape `(height, width)`: 1 for usable, 0 for not. `shape` is
+/// `"full"`, `"square"` (the largest centered square), `"circle"` (the circle inside that square) or
 /// `"triangle"` (base along the bottom edge, apex at the middle of the top edge).
 #[pyfunction]
 pub fn mask<'py>(
@@ -41,23 +43,20 @@ pub fn mask<'py>(
             ));
         }
     };
-    let mask = Mask::new(
-        coordinate(width, "width")?,
-        coordinate(height, "height")?,
-        shape,
-    )
-    .map_err(octo_error)?;
+    let (width, height) = size(width, height)?;
+    let mask = Mask::new(width, height, shape).map_err(octo_error)?;
     mask_array(py, &mask)
 }
 
 /// Returns the usable pixels of `image`, a NumPy `uint8` RGBA array of shape `(h, w, 4)`, as
-/// a `uint8` array of shape `(h, w)`: 1 where alpha is 128 or more, 0 elsewhere.
+/// a `uint8` array of shape `(h, w)`: 1 where alpha is 128 or more, 0 elsewhere. At most 64 Mi
+/// pixels.
 #[pyfunction]
 pub fn mask_from_alpha<'py>(
     py: Python<'py>,
     image: &Bound<'_, PyAny>,
 ) -> PyResult<Bound<'py, PyArray2<u8>>> {
-    let image = arrays::rgba_image(image)?;
+    let image = arrays::rgba_image(image, arrays::check_size)?;
     let mask = Mask::from_alpha(&image).map_err(octo_error)?;
     mask_array(py, &mask)
 }
@@ -78,10 +77,13 @@ pub fn line<'py>(
     let to = (signed(x1, "x1")?, signed(y1, "y1")?);
     let pixels = octobit_core::line(from, to);
     let count = pixels.size_hint().0;
-    if count > MAX_LINE {
+    if count as u64 > arrays::MAX_PIXELS {
         return Err(error(
             Code::OutOfMemory,
-            format!("a line of {count} pixels is longer than the limit of {MAX_LINE}"),
+            format!(
+                "a line of {count} pixels is longer than the limit of 64 Mi pixels ({})",
+                arrays::MAX_PIXELS
+            ),
         ));
     }
     let mut words = arrays::try_vec(count.saturating_mul(2))?;
@@ -98,7 +100,3 @@ fn signed(Int(value): Int, what: &str) -> PyResult<i32> {
         )
     })
 }
-
-/// The longest line `line` returns: 64 Mi pixels, the largest image the engine reads from
-/// PNG. Without a limit, a line between far apart coordinates would ask for up to 32 GB.
-const MAX_LINE: usize = 1 << 26;

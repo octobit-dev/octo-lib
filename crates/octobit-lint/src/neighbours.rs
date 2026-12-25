@@ -1,6 +1,7 @@
-use octobit_core::IndexedBuffer;
+use octobit_core::{BufferError, IndexedBuffer};
 
 use crate::Finding;
+use crate::memory::Lists;
 
 /// Offsets of the 8 neighbours of a pixel, in row-major order.
 pub(crate) const NEIGHBOURS: [(i64, i64); 8] = [
@@ -78,11 +79,12 @@ pub(crate) fn insertion_sort<T>(items: &mut [T], less: impl Fn(&T, &T) -> bool) 
 /// row-major order without duplicates. `reported` must be in row-major order without
 /// duplicates, as every rule returns its findings.
 pub(crate) fn confirmed(
+    lists: Lists,
     requested: &[Finding],
     reported: &[Finding],
     rule: crate::Rule,
-) -> Vec<(u32, u32)> {
-    let mut wanted = vec![false; reported.len()];
+) -> Result<Vec<(u32, u32)>, BufferError> {
+    let mut wanted = lists.flags(reported.len())?;
     // Requests usually come in the order the rule reported them, so look right after the last
     // hit before searching.
     let mut next = 0;
@@ -97,12 +99,11 @@ pub(crate) fn confirmed(
             next = i + 1;
         }
     }
-    reported
-        .iter()
-        .zip(wanted)
-        .filter(|&(_, wanted)| wanted)
-        .map(|(r, _)| (r.x, r.y))
-        .collect()
+    let mut hits = Vec::new();
+    for (r, _) in reported.iter().zip(wanted).filter(|&(_, wanted)| wanted) {
+        lists.push(&mut hits, (r.x, r.y))?;
+    }
+    Ok(hits)
 }
 
 /// Returns the positions of `requested` findings of `rule` at which `holds` is true, in
@@ -113,21 +114,22 @@ pub(crate) fn confirmed(
 /// own, so a few findings in a large image cost little. Only when the hits come out of order
 /// or repeat does this run `report` on the whole image and fall back to [`confirmed`].
 pub(crate) fn confirmed_with(
+    lists: Lists,
     requested: &[Finding],
     rule: crate::Rule,
     holds: impl Fn(u32, u32) -> bool,
-    report: impl FnOnce() -> Vec<Finding>,
-) -> Vec<(u32, u32)> {
+    report: impl FnOnce() -> Result<Vec<Finding>, BufferError>,
+) -> Result<Vec<(u32, u32)>, BufferError> {
     let mut hits: Vec<(u32, u32)> = Vec::new();
     for f in requested.iter().filter(|f| f.rule == rule) {
         if holds(f.x, f.y) {
             if hits.last().is_some_and(|&(x, y)| (y, x) >= (f.y, f.x)) {
-                return confirmed(requested, &report(), rule);
+                return confirmed(lists, requested, &report()?, rule);
             }
-            hits.push((f.x, f.y));
+            lists.push(&mut hits, (f.x, f.y))?;
         }
     }
-    hits
+    Ok(hits)
 }
 
 #[cfg(test)]
@@ -199,7 +201,7 @@ mod tests {
             expected.sort_unstable();
             expected.dedup();
             let expected: Vec<(u32, u32)> = expected.into_iter().map(|(y, x)| (x, y)).collect();
-            prop_assert_eq!(confirmed(&requested, &reported, Rule::OrphanPixel), expected);
+            prop_assert_eq!(confirmed(Lists::new(7, 7), &requested, &reported, Rule::OrphanPixel), Ok(expected));
         }
 
         /// `confirmed_with` gives what `confirmed` gives, in order or not.
@@ -227,8 +229,8 @@ mod tests {
             }
             let holds = |x, y| reported.iter().any(|r| (r.x, r.y) == (x, y));
             prop_assert_eq!(
-                confirmed_with(&requested, Rule::OrphanPixel, holds, || reported.clone()),
-                confirmed(&requested, &reported, Rule::OrphanPixel)
+                confirmed_with(Lists::new(7, 7), &requested, Rule::OrphanPixel, holds, || Ok(reported.clone())),
+                confirmed(Lists::new(7, 7), &requested, &reported, Rule::OrphanPixel)
             );
         }
     }

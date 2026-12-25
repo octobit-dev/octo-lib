@@ -153,7 +153,8 @@ fn histogram(image: &RgbaBuffer) -> Option<(Vec<Bin>, bool)> {
 /// Splits `bins` into at most `k` clusters and returns one color per non-empty cluster.
 /// Returns `None` if the work lists do not fit in memory.
 fn k_means(bins: &[Bin], k: usize) -> Option<Vec<Rgba8>> {
-    let mut centers = Vec::with_capacity(k);
+    let mut centers = Vec::new();
+    centers.try_reserve_exact(k).ok()?;
     // Start with the most common color, the first one on a tie.
     let first = (0..bins.len()).fold(0, |best, i| {
         if bins[i].count > bins[best].count {
@@ -201,7 +202,7 @@ fn k_means(bins: &[Bin], k: usize) -> Option<Vec<Rgba8>> {
         if !changed || round + 1 == MAX_ROUNDS {
             break;
         }
-        let sums = sums(bins, &clusters, centers.len());
+        let sums = sums(bins, &clusters, centers.len())?;
         for (center, sum) in centers.iter_mut().zip(&sums) {
             // An empty cluster keeps its center and may win colors back in the next round.
             if sum.count > 0 {
@@ -210,7 +211,7 @@ fn k_means(bins: &[Bin], k: usize) -> Option<Vec<Rgba8>> {
         }
     }
 
-    let colors = sums(bins, &clusters, centers.len())
+    let colors = sums(bins, &clusters, centers.len())?
         .iter()
         .filter(|sum| sum.count > 0)
         .map(|sum| {
@@ -262,7 +263,8 @@ impl Sum {
 }
 
 /// Sums every cluster in the order of `bins`, so the result is the same on every target.
-fn sums(bins: &[Bin], clusters: &[usize], k: usize) -> Vec<Sum> {
+/// Returns `None` if the sums do not fit in memory.
+fn sums(bins: &[Bin], clusters: &[usize], k: usize) -> Option<Vec<Sum>> {
     let empty = Sum {
         count: 0,
         l: 0.0,
@@ -271,7 +273,7 @@ fn sums(bins: &[Bin], clusters: &[usize], k: usize) -> Vec<Sum> {
         low: [u8::MAX; 3],
         high: [0; 3],
     };
-    let mut sums = vec![empty; k];
+    let mut sums = filled(k, empty)?;
     for (bin, &cluster) in bins.iter().zip(clusters) {
         let sum = &mut sums[cluster];
         let weight = bin.count as f64;
@@ -285,15 +287,13 @@ fn sums(bins: &[Bin], clusters: &[usize], k: usize) -> Vec<Sum> {
             sum.high[channel] = sum.high[channel].max(value);
         }
     }
-    sums
+    Some(sums)
 }
 
-/// A vector of `len` copies of `value`, or `None` if it does not fit in memory.
+/// Returns `len` copies of `value`, or `None` if they do not fit in memory. The caller knows
+/// the size of the image and makes the error.
 fn filled<T: Clone>(len: usize, value: T) -> Option<Vec<T>> {
-    let mut vec = Vec::new();
-    vec.try_reserve_exact(len).ok()?;
-    vec.resize(len, value);
-    Some(vec)
+    crate::filled(len, value, 0, 0).ok()
 }
 
 #[cfg(test)]

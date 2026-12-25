@@ -1,4 +1,6 @@
 import struct
+import threading
+import time
 import zlib
 from pathlib import Path
 
@@ -585,6 +587,134 @@ def test_step_context_manager():
     assert doc.layer(ink).opacity == 4
     doc.undo()
     assert doc.layer(ink).opacity == 2
+
+
+class Reader:
+    """Composites a document over and over in another thread, inside a with block."""
+
+    def __init__(self, doc):
+        self.doc = doc
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        while not self.stop.is_set():
+            self.doc.composite()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+
+
+def wait_for_read(doc, layer):
+    """Returns while another thread reads the document: only then does an edit raise."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            doc.set_locked(layer, False)  # changes nothing
+        except RuntimeError:
+            return
+    pytest.fail("no other thread reads the document")
+
+
+@pytest.mark.parametrize("leave", ["with", "end_step"])
+def test_step_ends_while_another_thread_reads(leave):
+    doc = Document(1500, 1500, "rgba")
+    ink = doc.add_layer("before")
+    doc.write_rgba(ink, 0, 0, 0, np.full((1500, 1500, 4), 255, dtype=np.uint8))
+    step = doc.step()
+    step.__enter__()
+    doc.rename_layer(ink, "step")
+    # The reader starts over at once, so leaving the block has to get ahead of it.
+    with Reader(doc):
+        wait_for_read(doc, ink)
+        if leave == "with":
+            step.__exit__(None, None, None)
+        else:
+            doc.end_step()
+    for name in ["one", "two", "three"]:
+        doc.rename_layer(ink, name)
+    doc.undo()
+    assert doc.layer(ink).name == "two"
+    doc.undo()
+    doc.undo()
+    assert doc.layer(ink).name == "step"
+    doc.undo()
+    assert doc.layer(ink).name == "before"
+
+
+def test_the_error_of_a_step_wins_over_a_reader():
+    doc = Document(1500, 1500, "rgba")
+    ink = doc.add_layer("before")
+    doc.write_rgba(ink, 0, 0, 0, np.full((1500, 1500, 4), 255, dtype=np.uint8))
+    for _ in range(3):
+        reader = Reader(doc)
+        try:
+            with pytest.raises(ZeroDivisionError) as excinfo:
+                with doc.step():
+                    doc.rename_layer(ink, "step")
+                    reader.__enter__()
+                    wait_for_read(doc, ink)
+                    1 / 0
+        finally:
+            reader.__exit__()
+        assert excinfo.value.__context__ is None
+        doc.rename_layer(ink, "after")
+        doc.undo()
+        assert doc.layer(ink).name == "step"
+        doc.undo()
+        assert doc.layer(ink).name == "before"
+
+
+def test_step_ends_while_other_threads_write_files():
+    doc = Document(600, 600, "rgba")
+    ink = doc.add_layer("before")
+    noise = np.random.default_rng(1).integers(0, 256, (600, 600, 4), dtype=np.uint8)
+    doc.write_rgba(ink, 0, 0, 0, noise)
+    files = []
+    step = doc.step()
+    step.__enter__()
+    doc.rename_layer(ink, "step")
+    threads = [threading.Thread(target=lambda: files.append(write_octo(doc))) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    wait_for_read(doc, ink)
+    step.__exit__(None, None, None)
+    for thread in threads:
+        thread.join()
+    assert files == [write_octo(doc)] * 4
+    doc.undo()
+    assert doc.layer(ink).name == "before"
+
+
+def test_step_left_inside_an_edit_fails_instead_of_hanging():
+    doc = Document(4, 4)
+    ink = doc.add_layer("ink")
+    step = doc.step()
+    step.__enter__()
+
+    class Index:
+        def __index__(self):
+            step.__exit__(None, None, None)
+            return 1
+
+    with pytest.raises(RuntimeError):
+        doc.set_opacity(ink, Index())
+
+    class Pixels:
+        """Converts itself, as arrays of other libraries do, and leaves the step."""
+
+        def __array__(self, dtype=None, copy=None):
+            step.__exit__(None, None, None)
+            return np.zeros((1, 1), dtype=np.uint8)
+
+    doc.write_indexed(ink, 0, 0, 0, Pixels())
+    doc.undo()
+    assert doc.can_redo
 
 
 def test_values():

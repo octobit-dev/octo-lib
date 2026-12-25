@@ -36,11 +36,11 @@ pub struct PixelChange {
 pub enum BufferError {
     /// The width or the height is zero.
     ZeroSize,
-    /// The pixels do not fit in memory.
+    /// The pixels, or a list of pixels, changes or findings about them, do not fit in memory.
     TooLarge {
-        /// Requested width.
+        /// Width of the image, or the length of the input when it is a list.
         width: u32,
-        /// Requested height.
+        /// Height of the image, or 1.
         height: u32,
     },
     /// The pixel data does not have the length that the width and height require.
@@ -203,7 +203,8 @@ impl IndexedBuffer {
     ///
     /// # Errors
     ///
-    /// Returns [`BufferError::SizeMismatch`] if the buffers have different sizes.
+    /// Returns [`BufferError::SizeMismatch`] if the buffers have different sizes and
+    /// [`BufferError::TooLarge`] if the changes do not fit in memory.
     pub fn diff(&self, newer: &Self) -> Result<Vec<PixelChange>, BufferError> {
         if (self.width, self.height) != (newer.width, newer.height) {
             return Err(BufferError::SizeMismatch);
@@ -212,7 +213,7 @@ impl IndexedBuffer {
         for ((old_row, new_row), y) in self.rows().zip(newer.rows()).zip(0..) {
             for ((&old, &new), x) in old_row.iter().zip(new_row).zip(0..) {
                 if old != new {
-                    changes.push(PixelChange { x, y, index: new });
+                    push(&mut changes, PixelChange { x, y, index: new }, newer)?;
                 }
             }
         }
@@ -276,10 +277,11 @@ impl IndexedBuffer {
     ///
     /// # Errors
     ///
-    /// Returns [`BufferError::SizeMismatch`] if the buffers have different sizes and
-    /// [`BufferError::OutOfBounds`] if `rect` does not lie fully inside the buffer. The error
-    /// holds the top left corner of `rect` if that lies outside, otherwise the bottom right
-    /// corner.
+    /// Returns [`BufferError::SizeMismatch`] if the buffers have different sizes,
+    /// [`BufferError::OutOfBounds`] if `rect` does not lie fully inside the buffer and
+    /// [`BufferError::TooLarge`] if the changes do not fit in memory. For `OutOfBounds` the
+    /// error holds the top left corner of `rect` if that lies outside, otherwise the bottom
+    /// right corner.
     pub fn diff_rect(&self, snapshot: &Self, rect: Rect) -> Result<Vec<PixelChange>, BufferError> {
         if (self.width, self.height) != (snapshot.width, snapshot.height) {
             return Err(BufferError::SizeMismatch);
@@ -311,7 +313,7 @@ impl IndexedBuffer {
             };
             for ((&now, &then), x) in current.iter().zip(old).zip(rect.x..) {
                 if now != then {
-                    changes.push(PixelChange { x, y, index: then });
+                    push(&mut changes, PixelChange { x, y, index: then }, self)?;
                 }
             }
         }
@@ -364,6 +366,23 @@ pub(crate) fn crop_rows(
         }
     }
     true
+}
+
+/// Adds a pixel of `image` to `changes`. A list of every pixel takes 12 times the memory of the
+/// image, so it can run out.
+pub(crate) fn push(
+    changes: &mut Vec<PixelChange>,
+    change: PixelChange,
+    image: &IndexedBuffer,
+) -> Result<(), BufferError> {
+    if changes.len() == changes.capacity() {
+        changes.try_reserve(1).map_err(|_| BufferError::TooLarge {
+            width: image.width,
+            height: image.height,
+        })?;
+    }
+    changes.push(change);
+    Ok(())
 }
 
 pub(crate) fn pixel_count(width: u32, height: u32) -> Result<usize, BufferError> {

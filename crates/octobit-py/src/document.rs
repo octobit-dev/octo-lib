@@ -1,7 +1,11 @@
 //! The `Document` class, its `Change`, `Layer` and `Cel` values, and `.octo` files.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
+
 use numpy::{PyArray1, PyArray3, PyArrayMethods, PyUntypedArray};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString, PyTuple};
 
@@ -203,12 +207,98 @@ impl PyOctoInfo {
 /// A layered document with frames, a palette and undo history. Every edit is one undo step
 /// and returns a list of `Change`; an empty list means nothing changed. A call that raises
 /// changes nothing. Use a document from one thread at a time: while `composite` or
-/// `write_octo` runs on it, an edit from another thread raises `RuntimeError`.
+/// `write_octo` runs on it, an edit from another thread raises `RuntimeError`. Only the end of
+/// a step waits for them.
 #[pyclass(name = "Document", module = "octobit", eq)]
-#[derive(PartialEq)]
 pub struct PyDocument {
     /// The one field that holds the document, so a later editor facade can move it out.
     doc: Document,
+    /// The calls that read the document without the GIL. Each holds a shared borrow.
+    readers: AtomicUsize,
+    /// The threads that wait for the readers to end a step. New readers wait for them, so a
+    /// thread that reads in a loop cannot keep a step open.
+    ending: AtomicUsize,
+}
+
+impl PartialEq for PyDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.doc == other.doc
+    }
+}
+
+/// How long a thread that waits for another one sleeps before it looks again.
+const PAUSE: Duration = Duration::from_micros(200);
+
+/// Runs `read` on the document without the GIL, so other Python threads run meanwhile.
+fn read<R: Send>(
+    document: &Bound<'_, PyDocument>,
+    read: impl FnOnce(&Document) -> R + Send,
+) -> PyResult<R> {
+    let py = document.py();
+    let this = loop {
+        let this = document.try_borrow()?;
+        if this.ending.load(Ordering::Relaxed) == 0 {
+            break this;
+        }
+        drop(this);
+        py.detach(|| thread::sleep(PAUSE));
+    };
+    let _reader = Reader::new(&this.readers);
+    let doc = &this.doc;
+    Ok(py.detach(|| read(doc)))
+}
+
+/// Counts one reader while it lives, also when the read panics. The GIL is held whenever a
+/// counter changes or the document is borrowed, also on free-threaded Python, where the module
+/// turns it on (`gil_used`). So the counters need no ordering of their own.
+struct Reader<'a>(&'a AtomicUsize);
+
+impl<'a> Reader<'a> {
+    fn new(readers: &'a AtomicUsize) -> Self {
+        readers.fetch_add(1, Ordering::Relaxed);
+        Self(readers)
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Ends a step, and waits for calls that read the document in other threads.
+///
+/// Fails if the document is in use in another way. That takes Python code that runs inside a
+/// call on this document, such as `__index__` of an argument, where waiting could take forever.
+fn end_step(document: &Bound<'_, PyDocument>) -> PyResult<()> {
+    let mut waiting = false;
+    loop {
+        if let Ok(mut this) = document.try_borrow_mut() {
+            if waiting {
+                *this.ending.get_mut() -= 1;
+            }
+            this.doc.end_step();
+            return Ok(());
+        }
+        match document.try_borrow() {
+            Ok(this) if this.readers.load(Ordering::Relaxed) > 0 => {
+                if !waiting {
+                    this.ending.fetch_add(1, Ordering::Relaxed);
+                    waiting = true;
+                }
+            }
+            Ok(this) => {
+                if waiting {
+                    this.ending.fetch_sub(1, Ordering::Relaxed);
+                }
+                return Err(PyRuntimeError::new_err("the document is in use"));
+            }
+            // Another thread edits; it had to start after the readers were done.
+            Err(_) if waiting => {}
+            Err(error) => return Err(error.into()),
+        }
+        document.py().detach(|| thread::sleep(PAUSE));
+    }
 }
 
 /// The changes of an edit, or its error.
@@ -353,6 +443,16 @@ fn rect((x, y, width, height): (Int, Int, Int, Int)) -> PyResult<Rect> {
     })
 }
 
+impl From<Document> for PyDocument {
+    fn from(doc: Document) -> Self {
+        Self {
+            doc,
+            readers: AtomicUsize::new(0),
+            ending: AtomicUsize::new(0),
+        }
+    }
+}
+
 impl PyDocument {
     fn layer_ref(&self, id: LayerId) -> PyResult<&Layer> {
         self.doc
@@ -385,7 +485,7 @@ impl PyDocument {
             doc.set_color_mode(format);
             doc.clear_history();
         }
-        Ok(Self { doc })
+        Ok(Self::from(doc))
     }
 
     /// Creates an indexed document with `palette` and a transparent index, or `None` if
@@ -414,7 +514,7 @@ impl PyDocument {
             transparent,
         )
         .map_err(octo_error)?;
-        Ok(Self { doc })
+        Ok(Self::from(doc))
     }
 
     /// Canvas width in pixels.
@@ -513,28 +613,27 @@ impl PyDocument {
         text_signature = "($self, frame=0, rect=None)"
     )]
     fn composite<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         frame: Int,
         rect: Option<(Int, Int, Int, Int)>,
     ) -> PyResult<Bound<'py, PyArray3<u8>>> {
         let frame = index(frame, "frame")?;
         let rect = match rect {
             Some(value) => self::rect(value)?,
-            None => Rect {
-                x: 0,
-                y: 0,
-                width: self.doc.width(),
-                height: self.doc.height(),
-            },
+            None => {
+                let this = slf.try_borrow()?;
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: this.doc.width(),
+                    height: this.doc.height(),
+                }
+            }
         };
-        let doc = &self.doc;
-        let image = py
-            .detach(|| doc.composite(frame, rect))
-            .map_err(octo_error)?;
+        let image = read(slf, |doc| doc.composite(frame, rect))?.map_err(octo_error)?;
         let shape = [image.height() as usize, image.width() as usize, 4];
         // `from_vec` takes over the bytes, so the pixels exist once, not twice.
-        PyArray1::from_vec(py, image.into_bytes()).reshape(shape)
+        PyArray1::from_vec(slf.py(), image.into_bytes()).reshape(shape)
     }
 
     /// Returns a copy of the pixels of the cel's whole image: shape `(h, w)` for an indexed
@@ -553,7 +652,7 @@ impl PyDocument {
         };
         let image = cel.image();
         let (height, width) = (image.height() as usize, image.width() as usize);
-        let flat = PyArray1::from_slice(py, image.bytes());
+        let flat = PyArray1::from_vec(py, arrays::try_copy(image.bytes())?);
         let array = match image.format() {
             PixelFormat::Indexed => flat
                 .reshape([height, width])?
@@ -680,7 +779,7 @@ impl PyDocument {
     /// Writes a 2D integer array of palette indices, shape `(h, w)`, with its top left at
     /// (`x`, `y`). The transparent index erases.
     fn write_indexed(
-        &mut self,
+        slf: &Bound<'_, Self>,
         layer: Int,
         frame: Int,
         x: Int,
@@ -696,20 +795,22 @@ impl PyDocument {
             height,
         };
         let (layer, frame) = (layer_id(layer)?, index(frame, "frame")?);
-        changes(self.doc.write_indexed(layer, frame, rect, &bytes, None))
+        // Borrowed only now: reading `pixels` can run Python code.
+        let doc = &mut slf.try_borrow_mut()?.doc;
+        changes(doc.write_indexed(layer, frame, rect, &bytes, None))
     }
 
     /// Writes a NumPy `uint8` RGBA array of shape `(h, w, 4)` with its top left at
     /// (`x`, `y`). Alpha 0 erases.
     fn write_rgba(
-        &mut self,
+        slf: &Bound<'_, Self>,
         layer: Int,
         frame: Int,
         x: Int,
         y: Int,
         image: &Bound<'_, PyAny>,
     ) -> Changes {
-        let (width, height, array) = arrays::rgba(image)?;
+        let (width, height, array) = arrays::rgba(image, arrays::check_size)?;
         let readonly = array.as_ref().map(|a| a.readonly());
         let bytes = match &readonly {
             Some(view) => view.as_slice()?,
@@ -722,7 +823,8 @@ impl PyDocument {
             height,
         };
         let (layer, frame) = (layer_id(layer)?, index(frame, "frame")?);
-        changes(self.doc.write_rgba(layer, frame, rect, bytes, None))
+        let doc = &mut slf.try_borrow_mut()?.doc;
+        changes(doc.write_rgba(layer, frame, rect, bytes, None))
     }
 
     /// Replaces the palette. Every index that pixels use must stay in it.
@@ -761,12 +863,13 @@ impl PyDocument {
     }
 
     /// Ends a step started with `begin_step`. Without an open step it does nothing.
-    fn end_step(&mut self) {
-        self.doc.end_step();
+    fn end_step(slf: &Bound<'_, Self>) -> PyResult<()> {
+        end_step(slf)
     }
 
     /// Returns a context manager that runs `begin_step` and `end_step`, also when the block
-    /// raises.
+    /// raises. Leaving the block waits while another thread runs `composite` or `write_octo`
+    /// on the document.
     fn step(slf: Py<Self>) -> Step {
         Step { doc: slf }
     }
@@ -795,16 +898,20 @@ impl Step {
         Ok(())
     }
 
-    /// Ends the step and lets an exception of the block propagate.
+    /// Ends the step and lets an exception of the block propagate. Waits while another thread
+    /// reads the document.
     fn __exit__(
         &self,
         py: Python<'_>,
-        _kind: Option<&Bound<'_, PyAny>>,
+        kind: Option<&Bound<'_, PyAny>>,
         _value: Option<&Bound<'_, PyAny>>,
         _traceback: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
-        self.doc.bind(py).try_borrow_mut()?.doc.end_step();
-        Ok(false)
+        match end_step(self.doc.bind(py)) {
+            // The exception of the block is the one the caller needs to see.
+            Err(error) if kind.is_none() => Err(error),
+            _ => Ok(false),
+        }
     }
 }
 
@@ -836,7 +943,7 @@ pub fn read_octo(
         _ => 2,
     };
     let (doc, info) = file.into_parts();
-    Ok((PyDocument { doc }, PyOctoInfo { version, info }))
+    Ok((PyDocument::from(doc), PyOctoInfo { version, info }))
 }
 
 /// Writes a version 2 `.octo` file, the same bytes for the same document and info on every
@@ -844,13 +951,11 @@ pub fn read_octo(
 #[pyfunction]
 #[pyo3(signature = (document, info = None))]
 pub fn write_octo<'py>(
-    py: Python<'py>,
-    document: PyRef<'_, PyDocument>,
+    document: &Bound<'py, PyDocument>,
     info: Option<PyRef<'_, PyOctoInfo>>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let default = Info::default();
     let info = info.as_ref().map_or(&default, |i| &i.info);
-    let doc = &document.doc;
-    let bytes = py.detach(|| octo::write(doc, info)).map_err(octo_error)?;
-    Ok(PyBytes::new(py, &bytes))
+    let bytes = read(document, |doc| octo::write(doc, info))?.map_err(octo_error)?;
+    arrays::bytes(document.py(), &bytes)
 }

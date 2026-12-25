@@ -89,10 +89,12 @@ class Canvas:
     """A grid of palette indices and the palette they refer to."""
 
     def __init__(self, width: int, height: int, palette: Palette, fill: int = 0) -> None:
-        """Creates a canvas of width x height pixels, all set to the palette index fill."""
+        """Creates a canvas of width x height pixels, at most 64 Mi, all set to the palette
+        index fill."""
     @staticmethod
     def from_array(array: ArrayLike, palette: Palette) -> Canvas:
-        """Creates a canvas from a 2D integer array of palette indices, shape (height, width)."""
+        """Creates a canvas of at most 64 Mi pixels from a 2D integer array of palette
+        indices, shape (height, width)."""
     @staticmethod
     def from_png(data: bytes) -> Canvas:
         """Reads an indexed PNG: its pixels and its palette, indices exactly as stored. At most
@@ -136,10 +138,11 @@ class Canvas:
         first pixel."""
     def upscale(self, factor: int) -> Canvas:
         """Returns a new canvas factor times as wide and high, with the same palette. Every
-        pixel becomes a factor x factor block."""
+        pixel becomes a factor x factor block. At most 64 Mi pixels."""
     def scale2x(self) -> Canvas:
         """Returns a new canvas twice as wide and high, with the same palette, scaled with
-        Scale2x: diagonal steps are rounded off and no new index appears."""
+        Scale2x: diagonal steps are rounded off and no new index appears. At most 64 Mi
+        pixels."""
     def outline(
         self,
         index: int,
@@ -155,20 +158,20 @@ class Canvas:
     def set_palette(self, palette: Palette, remap: ArrayLike | None = None) -> None:
         """Replaces the palette. With remap, a 1D integer array of new indices by old index,
         every pixel first takes remap[index], as after fix_unused_colors or
-        fix_near_duplicate_colors. remap must hold values from 0 to 255 and cover every
-        index the canvas uses. Either every pixel ends up inside the new palette and the
-        canvas changes, or the call raises OctoError and nothing changes."""
+        fix_near_duplicate_colors. remap must cover every index the canvas uses. A value
+        outside 0 to 255 or the new palette is index-out-of-palette, and an integer outside
+        int64 in a list is invalid-argument. Either every pixel ends
+        up inside the new palette and the canvas changes, or the call raises OctoError and
+        nothing changes."""
     def copy(self) -> Canvas:
         """Returns an independent copy of the canvas."""
     def to_png(self) -> bytes:
-        """Encodes the canvas and its palette as an indexed PNG. Raises OctoError with the code
-        invalid-argument for a canvas of more than 64 Mi pixels, such as 8193x8192, which no
-        function here would read back."""
+        """Encodes the canvas and its palette as an indexed PNG."""
     def template(
         self, image: NDArray[np.uint8], width: int, height: int, dither: str = "none"
     ) -> Canvas:
-        """Turns an RGBA image of shape (h, w, 4) into a new width x height canvas in this
-        canvas's palette. dither is "none", "bayer" or "floyd-steinberg"."""
+        """Turns an RGBA image of shape (h, w, 4) into a new width x height canvas, at most
+        64 Mi pixels, in this canvas's palette. dither is "none", "bayer" or "floyd-steinberg"."""
     def __eq__(self, other: object) -> bool: ...
 
 class Replay(Iterator[tuple[int, NDArray[np.uint8]]]):
@@ -201,8 +204,8 @@ class Template:
         self, image: Canvas | ArrayLike, x: int, y: int, skip: int | None = None
     ) -> None:
         """Places image, a Canvas or a 2D integer array of palette indices of shape
-        (height, width), with its top left corner at (x, y). An array value outside 0 to 255
-        raises OctoError invalid-argument."""
+        (height, width) and at most 64 Mi pixels, with its top left corner at (x, y). An
+        array value outside 0 to 255 raises OctoError invalid-argument."""
     @property
     def x(self) -> int:
         """Column of the top left corner on the canvas."""
@@ -316,11 +319,11 @@ def mask(
     """Returns the usable pixels of a width x height canvas of shape as a uint8 array of
     shape (height, width), 1 for usable and 0 for not. "square" is the largest centered
     square, "circle" the circle inside it, "triangle" has its base along the bottom edge
-    and its apex at the middle of the top edge."""
+    and its apex at the middle of the top edge. At most 64 Mi pixels."""
 
 def mask_from_alpha(image: NDArray[np.uint8]) -> NDArray[np.uint8]:
     """Returns 1 where the alpha of an RGBA image of shape (h, w, 4) is 128 or more, else 0,
-    as a uint8 array of shape (h, w)."""
+    as a uint8 array of shape (h, w). At most 64 Mi pixels."""
 
 def line(x0: int, y0: int, x1: int, y1: int) -> NDArray[np.int32]:
     """Returns the pixels of a straight line from (x0, y0) to (x1, y1), both included, as
@@ -397,6 +400,7 @@ class Document:
     step and returns a list of Change; an empty list means nothing changed and no step. A
     call that raises changes nothing. Use a document from one thread at a time: while
     composite or write_octo runs on it, an edit from another thread raises RuntimeError.
+    Only the end of a step waits for them.
 
     >>> doc = octobit.Document(16, 16, "rgba")
     >>> ink = doc.add_layer("ink")
@@ -537,10 +541,13 @@ class Document:
     def begin_step(self) -> None:
         """Edits until end_step undo as one step. Steps nest; the outermost counts. Call
         end_step also after an error, or use step()."""
-    def end_step(self) -> None: ...
+    def end_step(self) -> None:
+        """Ends a step. Without an open one it does nothing. Waits while another thread runs
+        composite or write_octo on the document."""
     def step(self) -> AbstractContextManager[None]:
         """with doc.step(): runs begin_step and end_step, also when the block raises. Edits
-        made before an exception stay, as one undo step.
+        made before an exception stay, as one undo step. Leaving the block waits while
+        another thread runs composite or write_octo on the document.
 
         >>> with doc.step():
         ...     doc.set_opacity(ink, 128)

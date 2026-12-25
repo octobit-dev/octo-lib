@@ -6,8 +6,10 @@ export type { ErrorCode, Rect, RgbaImage };
 
 /**
  * Loads `octobit-document.wasm`, as `init` of the main entry loads `octobit.wasm`. Call it once
- * and await it before anything else; later calls return the same promise. The two modules are
- * separate: a `Canvas` cannot be passed to a `Document`.
+ * and await it before anything else; later calls return the same promise. After a crash it starts
+ * a new module, as for the main entry, and every `Document`, its undo history and every
+ * `OctoInfo` are lost. The two modules are separate: each has its own `init` and crashes on its
+ * own, and a `Canvas` cannot be passed to a `Document`.
  *
  * Without an argument it fetches `octobit-document.wasm` next to this file. In Node, pass the
  * bytes:
@@ -94,6 +96,9 @@ export interface Cel {
  * every frame. `layer`: a name, visibility, lock, opacity or blend mode changed. `layers`: the
  * layer tree changed. `frames`: frames were added, removed or moved, or a duration changed.
  * `canvas`: the size changed. `palette`: the palette or the transparent index changed.
+ *
+ * An edit that worked but has no memory for its list returns one change of each of the last
+ * five kinds: read and draw everything again.
  */
 export type Change =
   | { kind: 'pixels'; layer: number; frame: number; rect: Rect }
@@ -164,10 +169,10 @@ export class Document {
   readonly canRedo: boolean;
 
   /** The palette, 4 bytes (RGBA) per color. A copy. */
-  palette(): Uint8Array;
+  palette(): Uint8Array<ArrayBuffer>;
 
   /** How long each frame shows, in milliseconds. A copy. */
-  frameDurations(): Uint32Array;
+  frameDurations(): Uint32Array<ArrayBuffer>;
 
   /**
    * Every layer, depth first: each list bottom to top, a layer before its children.
@@ -198,14 +203,14 @@ export class Document {
    * ctx.putImageData(new ImageData(rgba, rect.width), rect.x, rect.y);
    * ```
    */
-  composite(frame?: number, rect?: Rect): Uint8ClampedArray;
+  composite(frame?: number, rect?: Rect): Uint8ClampedArray<ArrayBuffer>;
 
   /**
    * The pixels of a cel's whole image, `cel().width * cel().height` pixels, 1 byte each for an
    * indexed layer and 4 for RGBA. A copy: change pixels with `writeIndexed` or `writeRgba`.
    * `null` for no cel or a group.
    */
-  celPixels(layer: number, frame: number): Uint8Array | null;
+  celPixels(layer: number, frame: number): Uint8Array<ArrayBuffer> | null;
 
   /**
    * Adds a layer of `kind`, the color mode by default, and returns its id. Its change is
@@ -347,4 +352,4 @@ export function readOcto(
  * const bytes = writeOcto(document, info);
  * ```
  */
-export function writeOcto(document: Document, info?: OctoInfo): Uint8Array;
+export function writeOcto(document: Document, info?: OctoInfo): Uint8Array<ArrayBuffer>;

@@ -1,7 +1,7 @@
 use octobit_core::{LinearRgb, Rgba8, RgbaBuffer};
 
-use crate::PixelError;
 use crate::linear::{add, scale};
+use crate::{PixelError, filled, with_room};
 
 /// Shrinks `image` to `width` x `height` pixels.
 ///
@@ -15,25 +15,27 @@ use crate::linear::{add, scale};
 /// # Errors
 ///
 /// Returns [`PixelError::InvalidSize`] if `width` or `height` is zero or larger than the image,
-/// and [`PixelError::Buffer`] if the output does not fit in memory.
+/// and [`PixelError::Buffer`] if the output or the row sums do not fit in memory.
 pub fn downscale(image: &RgbaBuffer, width: u32, height: u32) -> Result<RgbaBuffer, PixelError> {
     if width == 0 || height == 0 || width > image.width() || height > image.height() {
         return Err(PixelError::InvalidSize { width, height });
     }
-    let columns = spans(image.width(), width);
-    let rows = spans(image.height(), height);
+    let sums = || filled(width as usize, Sum::default(), width, height);
+    let mut columns = with_room(image.width() as usize, width, height)?;
+    columns.extend(spans(image.width(), width));
     // Weights count in units of 1 / (target size) of a source pixel, so a whole output pixel
     // collects a weight of `image.width() * image.height()`.
     let area = (f64::from(image.width()) * f64::from(image.height())) as f32;
 
     let mut output = RgbaBuffer::new(width, height, Rgba8::TRANSPARENT)?;
-    let mut row_sums = vec![Sum::default(); width as usize];
-    let mut current = vec![Sum::default(); width as usize];
-    let mut next = vec![Sum::default(); width as usize];
+    let mut row_sums = sums()?;
+    let mut current = sums()?;
+    let mut next = sums()?;
     let mut output_row = 0;
 
     let (pixels, _) = image.as_bytes().as_chunks::<4>();
-    for (source_row, row) in pixels.chunks_exact(image.width() as usize).zip(&rows) {
+    let rows = spans(image.height(), height);
+    for (source_row, row) in pixels.chunks_exact(image.width() as usize).zip(rows) {
         // A new output row starts, so the previous one has all its source rows.
         if row.index > output_row {
             write_row(&mut output, output_row, &current, area)?;
@@ -75,21 +77,19 @@ struct Span {
 /// Splits `source` pixels into `target` output pixels. In units of 1 / `target` of a source
 /// pixel, source pixel `i` covers `[i * target, (i + 1) * target)` and output pixel `j`
 /// covers `[j * source, (j + 1) * source)`, so all borders are whole numbers.
-fn spans(source: u32, target: u32) -> Vec<Span> {
+fn spans(source: u32, target: u32) -> impl Iterator<Item = Span> {
     let (source, target) = (u64::from(source), u64::from(target));
-    (0..source)
-        .map(|i| {
-            let start = i * target;
-            let index = start / source;
-            let border = (index + 1) * source;
-            let first = border.min(start + target) - start;
-            Span {
-                index: index as u32,
-                first: first as f32,
-                second: (target - first) as f32,
-            }
-        })
-        .collect()
+    (0..source).map(move |i| {
+        let start = i * target;
+        let index = start / source;
+        let border = (index + 1) * source;
+        let first = border.min(start + target) - start;
+        Span {
+            index: index as u32,
+            first: first as f32,
+            second: (target - first) as f32,
+        }
+    })
 }
 
 /// A weighted sum of premultiplied linear colors: red, green and blue times alpha, and alpha.
@@ -149,7 +149,7 @@ mod tests {
             second,
         };
         assert_eq!(
-            spans(5, 2),
+            spans(5, 2).collect::<Vec<_>>(),
             vec![
                 span(0, 2.0, 0.0),
                 span(0, 2.0, 0.0),

@@ -202,14 +202,6 @@ def test_png_round_trip(palette):
         octobit.decode_png(b"nope")
 
 
-def test_to_png_refuses_more_than_64_mi_pixels():
-    canvas = Canvas(8193, 8192, Palette([(0, 0, 0)]))
-    with pytest.raises(OctoError) as excinfo:
-        canvas.to_png()
-    assert excinfo.value.code == "invalid-argument"
-    assert str(excinfo.value) == "a 8193x8192 image has more than 67108864 pixels"
-
-
 # Template, checked against the golden files of octobit-pixel.
 
 
@@ -766,7 +758,7 @@ def test_set_palette(palette):
         ([0, 0], "uses index 2"),
         ([0, 1, 256], "outside the range 0 to 255"),
         ([0, 1, -1], "outside the range 0 to 255"),
-        (np.array([0, 1, 2**63], dtype=np.uint64), "outside the range 0 to 255"),
+        (np.array([0, 1, 2**63], dtype=np.uint64), "holds 9223372036854775808, outside the range"),
         ([[0, 1, 1]], "shape"),
         (None, "outside the palette"),
     ],
@@ -1005,3 +997,121 @@ def test_replay_keeps_its_own_copy_of_the_changes():
     steps = octobit.replay(canvas, changes, 1)
     changes[:, 2] = 0
     assert [pixels.tolist() for _, pixels in steps] == [[[1, 0]], [[1, 1]]]
+
+
+# Limits and unusual arrays
+
+MIB = 1024 * 1024
+
+
+def broadcast(width, height, channels=None):
+    """An array of the given size that takes no memory of its own."""
+    shape = (height, width) if channels is None else (height, width, channels)
+    return np.broadcast_to(np.uint8(1), shape)
+
+
+@pytest.mark.parametrize("width, height", [(8193, 8192), (64 * MIB + 1, 1), (10**6, 10**6)])
+def test_images_above_64_mi_pixels_raise(palette, width, height):
+    dot = Canvas(1, 1, palette)
+    side = Canvas(1, 4096, palette)
+    document = octobit.Document(4, 4)
+    ink = document.add_layer("ink")
+    paint = document.add_layer("paint", "rgba")
+    for call in [
+        lambda: Canvas(width, height, palette),
+        lambda: Canvas(height, width, palette, fill=1),
+        lambda: Canvas.from_array(broadcast(width, height), palette),
+        lambda: dot.upscale(8193),
+        lambda: dot.upscale(10**6),
+        lambda: side.upscale(2**20),
+        lambda: dot.upscale(2**32 - 1),
+        lambda: dot.template(broadcast(width, height, 4), width, height),
+        lambda: octobit.mask(width, height, "full"),
+        lambda: octobit.mask(width, height, "circle"),
+        lambda: octobit.mask_from_alpha(broadcast(width, height, 4)),
+        lambda: octobit.Template(broadcast(width, height), 0, 0),
+        lambda: document.write_indexed(ink, 0, 0, 0, broadcast(width, height)),
+        lambda: document.write_rgba(paint, 0, 0, 0, broadcast(width, height, 4)),
+    ]:
+        with pytest.raises(OctoError, match="64 Mi pixels") as excinfo:
+            call()
+        assert excinfo.value.code == "out-of-memory"
+
+
+def test_results_above_64_mi_pixels_raise(palette):
+    canvas = Canvas(8192, 4096, palette)
+    for call in [canvas.scale2x, lambda: canvas.upscale(2)]:
+        with pytest.raises(OctoError, match="16384x8192.*64 Mi pixels") as excinfo:
+            call()
+        assert excinfo.value.code == "out-of-memory"
+
+
+def test_images_of_64_mi_pixels_work(palette):
+    canvas = Canvas(8192, 8192, palette)
+    assert canvas.copy() == canvas
+    assert octobit.mask(8192, 8192, "full").shape == (8192, 8192)
+    with pytest.raises(OctoError, match="at least 1"):
+        Canvas(0, 10**6, palette)
+
+
+def misaligned(array):
+    """A copy of array whose data starts at an odd address."""
+    raw = np.frombuffer(b"x" + array.tobytes(), dtype=array.dtype, offset=1)
+    raw = raw.reshape(array.shape)
+    assert not raw.flags.aligned
+    return raw
+
+
+def test_misaligned_arrays(palette):
+    canvas = Canvas(4, 4, palette)
+    rows = misaligned(np.array([[1, 1, 2]], dtype=np.int64))
+    assert canvas.apply(rows) == (1, 1, 1, 1)
+    assert canvas.get(1, 1) == 2
+    indices = misaligned(np.array([[0, 1], [2, 1]], dtype=np.int64))
+    assert Canvas.from_array(indices, palette).pixels().tolist() == [[0, 1], [2, 1]]
+    assert [n for n, _ in octobit.replay(canvas, rows, every=1)] == [1]
+    big_endian = np.array([[1, 2, 1]], dtype=">i8")
+    assert canvas.apply(big_endian) == (1, 2, 1, 1)
+
+
+@pytest.mark.parametrize("value", [2**63, 2**64, -(2**63) - 1, 2**200])
+def test_lists_with_integers_outside_int64(palette, value):
+    canvas = Canvas(4, 4, palette)
+    for call in [
+        lambda: canvas.apply([(value, 0, 1)]),
+        lambda: canvas.apply([(0, 0, 1), (value, -1, 1)]),
+        lambda: canvas.apply(np.array([(0, 0, value)], dtype=object)),
+        lambda: Canvas.from_array([[value]], palette),
+        lambda: Canvas.from_array([[1, value]], palette),
+        lambda: canvas.set_palette(palette, [0, value, 1]),
+        lambda: octobit.fix_orphan_pixels(canvas, [(0, value)]),
+        lambda: octobit.Template([[value]], 0, 0),
+    ]:
+        with pytest.raises(OctoError, match=rf"{value}, outside the range -2\^63") as excinfo:
+            call()
+        assert excinfo.value.code == "invalid-argument"
+    assert canvas == Canvas(4, 4, palette)
+
+
+def test_uint64_values_are_reported_as_given(palette):
+    rows = np.array([[0, 0, 2**63 + 1]], dtype=np.uint64)
+    with pytest.raises(OctoError, match="9223372036854775809, outside the range"):
+        Canvas(4, 4, palette).apply(rows)
+    small = np.array([[0, 0, 1]], dtype=np.uint64)
+    assert Canvas(4, 4, palette).apply(small) == (0, 0, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "value", [[[0, 0, 2**64], [0, 0.5, 1]], [["a", 0, 2**64]], [[None, 0, 2**64]], [[True, False, True]]]
+)
+def test_lists_with_other_types_still_raise_type_error(palette, value):
+    with pytest.raises(TypeError):
+        Canvas(4, 4, palette).apply(value)
+
+
+@pytest.mark.parametrize("index", [256, -1, 3])
+def test_remap_outside_the_palette_has_the_npm_code(palette, index):
+    canvas = Canvas(1, 1, palette)
+    with pytest.raises(OctoError) as excinfo:
+        canvas.set_palette(palette, [index])
+    assert excinfo.value.code == "index-out-of-palette"

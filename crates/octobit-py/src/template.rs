@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use octobit_core::{IndexedBuffer, Template};
 
 use crate::arrays;
-use crate::canvas::{PyCanvas, coordinate};
+use crate::canvas::{PyCanvas, coordinate, copy_pixels};
 use crate::errors::{Code, Int, error, octo_error};
 
 /// An image of palette indices placed on a canvas at (`x`, `y`), to compare canvases with.
@@ -23,12 +23,13 @@ pub struct PyTemplate {
 #[pymethods]
 impl PyTemplate {
     /// Places `image` with its top left corner at (`x`, `y`). `image` is a `Canvas` or a 2D
-    /// integer array of palette indices of shape `(height, width)`, each from 0 to 255.
+    /// integer array of at most 64 Mi palette indices of shape `(height, width)`, each from 0 to
+    /// 255.
     #[new]
     #[pyo3(signature = (image, x, y, skip = None))]
     fn new(image: &Bound<'_, PyAny>, x: Int, y: Int, skip: Option<Int>) -> PyResult<Self> {
         let image = match image.cast::<PyCanvas>() {
-            Ok(canvas) => canvas.borrow().pixels.clone(),
+            Ok(canvas) => copy_pixels(&canvas.try_borrow()?.pixels)?,
             Err(_) => arrays::indexed(image, 256, Code::InvalidArgument, "image")?,
         };
         let skip = skip
@@ -77,7 +78,10 @@ impl PyTemplate {
         py: Python<'py>,
         canvas: &PyCanvas,
     ) -> PyResult<(usize, usize, Bound<'py, PyArray2<u32>>)> {
-        let progress = self.template().progress(&canvas.pixels);
+        let progress = self
+            .template()
+            .progress(&canvas.pixels)
+            .map_err(octo_error)?;
         let remaining = arrays::changes_table(py, &progress.remaining)?;
         Ok((progress.matched, progress.total, remaining))
     }

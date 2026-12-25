@@ -1,5 +1,6 @@
 //! Reading version 2 files into a document.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::container::{Chunk, Chunks, Fields, is_critical};
@@ -13,6 +14,7 @@ use crate::document::{
     CelData, Content, FrameKeys, Layer, MAX_DEPTH, MAX_DURATION, Model, Pixels, Props,
     check_canvas_size, position,
 };
+use crate::memory::{push, room};
 use crate::octo::{Limit, OctoError, ReadOptions};
 use crate::{BlendMode, Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat};
 
@@ -37,6 +39,8 @@ pub(super) fn read_within(
     }
     let mut state = State::new(&first, limits)?;
     loop {
+        // For the state of the inflater, map nodes and small lists.
+        room(&[])?;
         let chunk = chunks.next_chunk()?;
         if chunk.tag != ITIL {
             state.end_tiles()?;
@@ -201,8 +205,17 @@ impl State {
             .checked_add(chunk.raw_len())
             .filter(|&kept| kept <= self.limits.unknown)
             .ok_or(OctoError::Limit(Limit::UnknownChunks))?;
-        let payload = chunk.payload()?.into_owned();
-        self.info.unknown_chunks.push((chunk.tag, payload));
+        let payload = match chunk.payload()? {
+            Cow::Owned(payload) => payload,
+            Cow::Borrowed(bytes) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(bytes.len())
+                    .map_err(|_| OctoError::OutOfMemory)?;
+                copy.extend_from_slice(bytes);
+                copy
+            }
+        };
+        push(&mut self.info.unknown_chunks, (chunk.tag, payload))?;
         Ok(())
     }
 
@@ -275,6 +288,7 @@ impl State {
         if count == 0 {
             return Err(f.error("a document has no frames"));
         }
+        room(&[(count, 4)])?;
         let mut durations = Vec::with_capacity(count);
         for _ in 0..count {
             let duration = f.u32()?;
@@ -364,13 +378,14 @@ impl State {
         props.opacity = opacity;
         props.blend = blend;
         self.layer_index.insert(id, self.layers.len());
-        self.layers.push(LayerRecord {
+        let record = LayerRecord {
             id,
             parent,
             format,
             props,
             depth,
-        });
+        };
+        push(&mut self.layers, record)?;
         Ok(())
     }
 
@@ -395,7 +410,7 @@ impl State {
         self.add_id(id)?;
         let mut cel = CelData::new(id, image, x, y);
         cel.opacity = opacity;
-        self.cels.push((layer, frame, cel));
+        push(&mut self.cels, (layer, frame, cel))?;
         Ok(())
     }
 
@@ -460,6 +475,7 @@ impl State {
         } else {
             image.bytes_mut().copy_from_slice(f.take(len)?);
         }
+        room(&[])?;
         self.images.insert(ImageId::new(id), image);
         Ok(())
     }
@@ -585,6 +601,7 @@ impl State {
         let secondary = f.rgba()?;
         let count = usize::from(f.u16()?);
         f.check_count(count, 4, usize::from(u16::MAX), Limit::RecentColors)?;
+        room(&[(count, 12)])?;
         let recent = (0..count).map(|_| f.rgba()).collect::<Result<_, _>>()?;
         self.info.view = Some(View {
             active_layer: (layer != 0).then_some(LayerId::new(layer)),
@@ -602,6 +619,12 @@ impl State {
         let palette = self.palette.take().ok_or(OctoError::ChunkOrder(PALT))?;
         let durations = self.durations.take().ok_or(OctoError::ChunkOrder(FRAM))?;
         let frames = durations.len();
+        // Map nodes, child lists and frame keys. Pixels, names and lists only move.
+        room(&[
+            (self.layers.len(), 3 * size_of::<Layer>()),
+            (self.cels.len(), 256),
+            (frames, 16),
+        ])?;
         let mut model = Model::new(
             self.width,
             self.height,

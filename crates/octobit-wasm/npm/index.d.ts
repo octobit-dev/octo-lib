@@ -39,6 +39,7 @@ export type ErrorCode =
   | 'invalid-png'
   | 'invalid-palette'
   | 'invalid-palette-file'
+  | 'crashed'
   | 'unknown-layer'
   | 'not-pixel-layer'
   | 'locked'
@@ -60,10 +61,16 @@ export type ErrorCode =
  * The codes from `unknown-layer` on come from `@octobit-dev/lib/document`, whose messages
  * name the layer, frame or chunk.
  *
+ * A call in which the WebAssembly module crashes throws `WebAssembly.RuntimeError`, or
+ * `RangeError` when the JavaScript stack was full. Every later call into that module throws
+ * `crashed`, also while `init()` starts a new one and after an `init()` that failed. Objects
+ * from before the crash are lost: with the new module they throw `invalid-handle`, and
+ * `free()` does nothing. The two entries have a module each and crash separately.
+ *
  * Arguments of the wrong form throw `RangeError` before the engine runs: a size, coordinate,
  * index or count, or a value in a list of them, that is not an integer from 0 to 2^32 - 1,
- * color bytes that are not integers from 0 to 255, a list with the wrong number of values per
- * item or an unknown option name.
+ * image or color bytes that are not integers from 0 to 255, image data of the wrong length, a
+ * list with the wrong number of values per item or an unknown option name.
  */
 export class OctoError extends Error {
   readonly name: 'OctoError';
@@ -72,7 +79,8 @@ export class OctoError extends Error {
 
 /**
  * Loads the WebAssembly module. Call it once and await it before anything else; later calls
- * return the same promise.
+ * return the same promise. After a crash (see `OctoError`) it starts a new module from the file
+ * it has already loaded, so `await init()` is enough, whatever the first call took.
  *
  * Without an argument it fetches `octobit.wasm` next to this file, which works in browsers and
  * bundlers. In Node, pass the bytes:
@@ -110,16 +118,20 @@ export const NEAR_DUPLICATE_DISTANCE: number;
  */
 export interface PaletteFix {
   /** The new palette, 4 bytes (RGBA) per color. A copy. */
-  palette: Uint8Array;
+  palette: Uint8Array<ArrayBuffer>;
   /**
    * 256 bytes: the new index for every old index. Removed colors map to the nearest or merged
    * remaining color. A copy.
    */
-  remap: Uint8Array;
+  remap: Uint8Array<ArrayBuffer>;
 }
 
 /** Decodes any PNG of at most 64 Mi pixels to RGBA. Returns a copy. */
-export function decodePng(png: Uint8Array): { width: number; height: number; data: Uint8ClampedArray };
+export function decodePng(png: Uint8Array | ArrayBuffer): {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray<ArrayBuffer>;
+};
 
 /**
  * How much of a template a canvas already shows. `Canvas.progress` returns it.
@@ -133,7 +145,7 @@ export interface Progress {
    * The canvas pixels that still differ, in row order, as x, y and template index for every
    * pixel: the format `Canvas.apply` takes. Applying them completes the template. A copy.
    */
-  remaining: Uint32Array;
+  remaining: Uint32Array<ArrayBuffer>;
 }
 
 /**
@@ -144,20 +156,20 @@ export interface Progress {
  * `triangle` has its base along the bottom edge and its apex at the middle of the top edge.
  * Returns a copy.
  */
-export function mask(width: number, height: number, shape: Shape): Uint8Array;
+export function mask(width: number, height: number, shape: Shape): Uint8Array<ArrayBuffer>;
 
 /**
  * Returns the mask of an image, in the format of `mask`: a pixel is usable when its alpha is
  * 128 or more. Returns a copy.
  */
-export function maskFromAlpha(image: RgbaImage): Uint8Array;
+export function maskFromAlpha(image: RgbaImage): Uint8Array<ArrayBuffer>;
 
 /**
  * Reads a palette file: GIMP `.gpl` if the first non-empty line is `GIMP Palette`, JASC `.pal`
  * if it is `JASC-PAL`, otherwise Lospec `.hex`. Returns the colors, 4 bytes (RGBA) each, in
  * the form `Canvas.create` takes. Throws `invalid-palette-file` with the line in the message.
  */
-export function readPalette(text: string): Uint8Array;
+export function readPalette(text: string): Uint8Array<ArrayBuffer>;
 
 /**
  * Writes a Lospec `.hex` file: one line per color, `rrggbb`, or `rrggbbaa` for colors that are
@@ -187,7 +199,7 @@ export function writePal(colors: ArrayLike<number>): string;
  * integers and may be negative, for a line that starts or ends off the canvas; other numbers
  * throw `RangeError`. Returns a copy.
  */
-export function line(x0: number, y0: number, x1: number, y1: number): Int32Array;
+export function line(x0: number, y0: number, x1: number, y1: number): Int32Array<ArrayBuffer>;
 
 /**
  * A canvas of palette indices and its palette, stored in WebAssembly memory. Free it with
@@ -207,7 +219,7 @@ export class Canvas {
   static create(width: number, height: number, palette: ArrayLike<number>): Canvas;
 
   /** Creates a canvas from an indexed PNG, with the PNG's palette. At most 64 Mi pixels. */
-  static decodePng(png: Uint8Array): Canvas;
+  static decodePng(png: Uint8Array | ArrayBuffer): Canvas;
 
   readonly width: number;
   readonly height: number;
@@ -226,20 +238,20 @@ export class Canvas {
    * Returns the RGBA colors of a rectangle, the whole canvas by default, as a view. For a
    * browser canvas: `ctx.putImageData(new ImageData(canvas.rgba(rect), rect.width), rect.x, rect.y)`.
    */
-  rgba(rect?: Rect): Uint8ClampedArray;
+  rgba(rect?: Rect): Uint8ClampedArray<ArrayBuffer>;
 
   /** Returns the palette indices, row by row, as a view. */
-  pixels(): Uint8Array;
+  pixels(): Uint8Array<ArrayBuffer>;
 
   /** Returns a copy of the palette, 4 bytes (RGBA) per color. */
-  palette(): Uint8Array;
+  palette(): Uint8Array<ArrayBuffer>;
 
   /**
    * Encodes the canvas as an indexed PNG. Returns a copy. Throws `invalid-argument` for a
    * canvas of more than 64 Mi pixels, such as 8193x8192, which no function here would read
    * back.
    */
-  encodePng(): Uint8Array;
+  encodePng(): Uint8Array<ArrayBuffer>;
 
   /**
    * Turns an image, for example a photo, into a new canvas in this canvas's palette:
@@ -266,7 +278,7 @@ export class Canvas {
    * example from `pixels().slice()`. Pass a copy, not a view.
    * @param skip a palette index of the template, 0 to 255, that does not count.
    */
-  damage(template: Canvas, x: number, y: number, before: Uint8Array, skip?: number): Uint32Array;
+  damage(template: Canvas, x: number, y: number, before: Uint8Array, skip?: number): Uint32Array<ArrayBuffer>;
 
   /**
    * Replaces the palette. With `remap`, every pixel first takes `remap[index]`, as after
@@ -294,16 +306,16 @@ export class Canvas {
    * Finds orphan pixels: pixels with no neighbour of their own index among the 8 around them.
    * Returns x and y for every pixel, in row order. A copy. Rule id `orphan-pixel`.
    */
-  orphanPixels(): Uint32Array;
+  orphanPixels(): Uint32Array<ArrayBuffer>;
 
   /**
    * Finds doubles: the corner pixel of an L in a 1-pixel line, which makes the line look 2
    * pixels thick. Returns x and y for every pixel, in row order. A copy. Rule id `double-pixel`.
    */
-  doublePixels(): Uint32Array;
+  doublePixels(): Uint32Array<ArrayBuffer>;
 
   /** Returns the palette indices no pixel uses, in order. A copy. Rule id `unused-color`. */
-  unusedColors(): Uint32Array;
+  unusedColors(): Uint32Array<ArrayBuffer>;
 
   /**
    * Returns the changes that fix orphan findings: each orphan takes the most common index
@@ -312,7 +324,7 @@ export class Canvas {
    * @param findings x and y for every pixel, as `orphanPixels` returns them. Each must lie
    * inside the canvas; pixels that are not orphans are skipped.
    */
-  fixOrphanPixels(findings: ArrayLike<number>): Uint32Array;
+  fixOrphanPixels(findings: ArrayLike<number>): Uint32Array<ArrayBuffer>;
 
   /**
    * Returns the changes that fix double findings: each double takes the most common other
@@ -321,7 +333,7 @@ export class Canvas {
    * @param findings x and y for every pixel, as `doublePixels` returns them. Each must lie
    * inside the canvas; pixels that are not doubles are skipped.
    */
-  fixDoublePixels(findings: ArrayLike<number>): Uint32Array;
+  fixDoublePixels(findings: ArrayLike<number>): Uint32Array<ArrayBuffer>;
 
   /** Frees the canvas. Later calls on it throw `invalid-handle`; `free()` again does nothing. */
   free(): void;
@@ -335,7 +347,7 @@ export class Canvas {
  * per pixel. Returns the colors, 4 bytes (RGBA) each, in the form `Canvas.create` takes. A
  * copy.
  */
-export function generatePalette(image: RgbaImage, colors: number): Uint8Array;
+export function generatePalette(image: RgbaImage, colors: number): Uint8Array<ArrayBuffer>;
 
 /**
  * Finds pixels of an image whose exact RGBA color is not in `palette`. A fully transparent
@@ -343,13 +355,13 @@ export function generatePalette(image: RgbaImage, colors: number): Uint8Array;
  * for every pixel, in row order. A copy. Rule id `off-palette`.
  * @param palette 1 to 256 colors, 4 bytes (RGBA) each.
  */
-export function offPalette(image: RgbaImage, palette: ArrayLike<number>): Uint32Array;
+export function offPalette(image: RgbaImage, palette: ArrayLike<number>): Uint32Array<ArrayBuffer>;
 
 /**
  * Finds pixels with alpha between 1 and 254. Returns x and y for every pixel, in row order.
  * A copy. Rule id `semi-transparent-pixel`.
  */
-export function semiTransparentPixels(image: RgbaImage): Uint32Array;
+export function semiTransparentPixels(image: RgbaImage): Uint32Array<ArrayBuffer>;
 
 /**
  * Returns the changes that fix off-palette findings: each pixel takes the nearest palette
@@ -362,7 +374,7 @@ export function fixOffPalette(
   image: RgbaImage,
   palette: ArrayLike<number>,
   findings: ArrayLike<number>,
-): Uint32Array;
+): Uint32Array<ArrayBuffer>;
 
 /**
  * Returns the changes that fix semi-transparent findings: alpha 128 and above becomes 255,
@@ -371,7 +383,7 @@ export function fixOffPalette(
  * @param findings x and y for every pixel, as `semiTransparentPixels` returns them. Each must
  * lie inside the image; pixels that are not semi-transparent are skipped.
  */
-export function fixSemiTransparentPixels(image: RgbaImage, findings: ArrayLike<number>): Uint32Array;
+export function fixSemiTransparentPixels(image: RgbaImage, findings: ArrayLike<number>): Uint32Array<ArrayBuffer>;
 
 /**
  * Finds pairs of palette colors with the same alpha and an OKLab distance below `threshold`.
@@ -380,7 +392,7 @@ export function fixSemiTransparentPixels(image: RgbaImage, findings: ArrayLike<n
  * `near-duplicate-color`. Throws `invalid-argument` for a threshold below 0 or NaN.
  * @param palette 1 to 256 colors, 4 bytes (RGBA) each.
  */
-export function nearDuplicateColors(palette: ArrayLike<number>, threshold?: number): Uint32Array;
+export function nearDuplicateColors(palette: ArrayLike<number>, threshold?: number): Uint32Array<ArrayBuffer>;
 
 /**
  * Returns the palette without the unused colors in `findings`. Later colors move down to fill

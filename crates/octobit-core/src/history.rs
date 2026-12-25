@@ -654,6 +654,14 @@ impl History {
         self.trim();
     }
 
+    /// Returns how many edits the open step makes room for when it takes a few more.
+    pub(crate) fn growth(&self) -> usize {
+        if self.open.capacity() - self.open.len() > 4 {
+            return 0;
+        }
+        self.open.capacity() * 2
+    }
+
     /// Returns whether [`pop_undo`](Self::pop_undo) returns a step. Closing an open step
     /// keeps it only if the limit is above 0.
     pub(crate) fn can_undo(&self) -> bool {
@@ -724,7 +732,7 @@ pub(crate) fn prepare(step: &mut [Edit]) -> Result<(), BufferError> {
 }
 
 /// Frees the buffers [`prepare`] allocated.
-fn release(step: &mut [Edit]) {
+pub(crate) fn release(step: &mut [Edit]) {
     for edit in step {
         if let Edit::Resize { buffer, .. } = edit
             && let Buffer::Blank(image) = buffer

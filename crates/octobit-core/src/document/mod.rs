@@ -250,7 +250,9 @@ impl Touched {
 /// [`Change`]s it made, and [`undo`](Self::undo) and [`redo`](Self::redo) report what they
 /// changed. A method that changes nothing returns no changes and records no step. A method
 /// that fails changes nothing, with one exception described under
-/// [`begin_step`](Self::begin_step). Changes inside [`step`](Self::step), or between
+/// [`begin_step`](Self::begin_step). Every method that returns a [`DocumentError`] and
+/// allocates can also return [`DocumentError::Buffer`] when memory runs out, for lists as
+/// well as for pixels. Changes inside [`step`](Self::step), or between
 /// [`begin_step`](Self::begin_step) and [`end_step`](Self::end_step), for example the
 /// pixel writes of one stroke, form one step. Pixel changes store only the changed
 /// rectangle. History keeps 50 steps unless [`set_history_limit`](Self::set_history_limit)

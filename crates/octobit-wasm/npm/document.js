@@ -4,12 +4,23 @@
 // do not download it. It works like index.js: handles for objects in Rust, buffers for bytes
 // and words, OctoError for negative return values.
 
-import { OctoError, bind, choose, integer, load, rgbaBytes } from './internal.js';
+import {
+  OctoError,
+  bind,
+  byteArray,
+  checkHome,
+  checkImage,
+  choose,
+  crashed,
+  decoder,
+  integer,
+  loader,
+  rgbaBytes,
+} from './internal.js';
 
 export { OctoError };
 
-let wasm = null;
-let loading = null;
+const engine = loader('octobit-document.wasm');
 
 const COLOR_MODES = { indexed: 0, rgba: 1 };
 const LAYER_KINDS = { indexed: 0, rgba: 1, group: 2 };
@@ -36,22 +47,13 @@ const LAYER_WORDS = 8;
 const CHANGE_WORDS = 7;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 export function init(source = new URL('./octobit-document.wasm', import.meta.url)) {
-  loading ??= load(source, 'octobit-document.wasm').then(
-    (exports) => {
-      wasm = exports;
-    },
-    (error) => {
-      loading = null;
-      throw error;
-    },
-  );
-  return loading;
+  return engine.init(source);
 }
 
 function lib() {
+  const wasm = engine.current();
   if (wasm === null) {
     throw new Error('@octobit-dev/lib/document: await init() before the first call');
   }
@@ -131,16 +133,6 @@ function layerList(length) {
   return result;
 }
 
-// Checks the size and length of an image for writeIndexed or writeRgba.
-function pixels(image, bytesPerPixel) {
-  integer(image.width, 'image width');
-  integer(image.height, 'image height');
-  if (image.data.length !== image.width * image.height * bytesPerPixel) {
-    throw new RangeError(`image data must hold width * height * ${bytesPerPixel} bytes`);
-  }
-  input(image.data);
-}
-
 function rect(value, document) {
   const { x, y, width, height } = value ?? { x: 0, y: 0, width: document.width, height: document.height };
   for (const [part, what] of [[x, 'x'], [y, 'y'], [width, 'width'], [height, 'height']]) {
@@ -159,6 +151,7 @@ let infoHandle;
 
 export class Document {
   #handle;
+  #home = engine.current(); // the module that has the object
 
   /** @private Use Document.create, Document.withPalette or readOcto. */
   constructor(token, handle) {
@@ -168,9 +161,14 @@ export class Document {
     this.#handle = handle;
   }
 
+  get #id() {
+    checkHome(this.#home, engine.current());
+    return this.#handle;
+  }
+
   static {
     wrapDocument = (handle) => new Document(created, handle);
-    documentHandle = (document) => document.#handle;
+    documentHandle = (document) => document.#id;
   }
 
   static create(width, height, colorMode = 'indexed') {
@@ -190,48 +188,48 @@ export class Document {
   }
 
   get width() {
-    return check(lib().octo_document_width(this.#handle));
+    return check(lib().octo_document_width(this.#id));
   }
 
   get height() {
-    return check(lib().octo_document_height(this.#handle));
+    return check(lib().octo_document_height(this.#id));
   }
 
   get colorMode() {
-    return check(lib().octo_document_color_mode(this.#handle)) === 0 ? 'indexed' : 'rgba';
+    return check(lib().octo_document_color_mode(this.#id)) === 0 ? 'indexed' : 'rgba';
   }
 
   get transparentIndex() {
-    const index = check(lib().octo_document_transparent_index(this.#handle));
+    const index = check(lib().octo_document_transparent_index(this.#id));
     return index === NO_TRANSPARENT_INDEX ? null : index;
   }
 
   get frameCount() {
-    return check(lib().octo_document_frame_count(this.#handle));
+    return check(lib().octo_document_frame_count(this.#id));
   }
 
   get canUndo() {
-    return check(lib().octo_document_can_undo(this.#handle)) === 1;
+    return check(lib().octo_document_can_undo(this.#id)) === 1;
   }
 
   get canRedo() {
-    return check(lib().octo_document_can_redo(this.#handle)) === 1;
+    return check(lib().octo_document_can_redo(this.#id)) === 1;
   }
 
   palette() {
-    return output(check(lib().octo_document_palette(this.#handle))).slice();
+    return output(check(lib().octo_document_palette(this.#id))).slice();
   }
 
   frameDurations() {
-    return words(check(lib().octo_document_durations(this.#handle))).slice();
+    return words(check(lib().octo_document_durations(this.#id))).slice();
   }
 
   layers() {
-    return layerList(check(lib().octo_document_layers(this.#handle)));
+    return layerList(check(lib().octo_document_layers(this.#id)));
   }
 
   layer(layer) {
-    return layerList(check(lib().octo_document_layer(this.#handle, id(layer))))[0];
+    return layerList(check(lib().octo_document_layer(this.#id, id(layer))))[0];
   }
 
   cel(layer, frame) {
@@ -258,14 +256,14 @@ export class Document {
   #cel(layer, frame) {
     id(layer);
     integer(frame, 'frame');
-    const length = check(lib().octo_document_cel(this.#handle, layer, frame));
+    const length = check(lib().octo_document_cel(this.#id, layer, frame));
     return length === 0 ? null : words(length).slice();
   }
 
   composite(frame = 0, area = undefined) {
     integer(frame, 'frame');
     const [x, y, width, height] = rect(area, this);
-    const length = check(lib().octo_document_composite(this.#handle, frame, x, y, width, height));
+    const length = check(lib().octo_document_composite(this.#id, frame, x, y, width, height));
     return new Uint8ClampedArray(memory(), address(words(1)[0]), length);
   }
 
@@ -274,71 +272,71 @@ export class Document {
     const [placeCode, target] = place(where);
     const bytes = encoder.encode(name);
     input(bytes);
-    check(lib().octo_document_add_layer(this.#handle, code, placeCode, target, bytes.length));
+    check(lib().octo_document_add_layer(this.#id, code, placeCode, target, bytes.length));
     return words(1)[0];
   }
 
   removeLayer(layer) {
-    return changes(check(lib().octo_document_remove_layer(this.#handle, id(layer))));
+    return changes(check(lib().octo_document_remove_layer(this.#id, id(layer))));
   }
 
   renameLayer(layer, name) {
     id(layer);
     const bytes = encoder.encode(name);
     input(bytes);
-    return changes(check(lib().octo_document_rename_layer(this.#handle, layer, bytes.length)));
+    return changes(check(lib().octo_document_rename_layer(this.#id, layer, bytes.length)));
   }
 
   moveLayer(layer, where = undefined) {
     id(layer);
     const [placeCode, target] = place(where);
-    return changes(check(lib().octo_document_move_layer(this.#handle, layer, placeCode, target)));
+    return changes(check(lib().octo_document_move_layer(this.#id, layer, placeCode, target)));
   }
 
   setVisible(layer, visible) {
     id(layer);
     const flag = boolean(visible, 'visible');
-    return changes(check(lib().octo_document_set_visible(this.#handle, layer, flag)));
+    return changes(check(lib().octo_document_set_visible(this.#id, layer, flag)));
   }
 
   setLocked(layer, locked) {
     id(layer);
     const flag = boolean(locked, 'locked');
-    return changes(check(lib().octo_document_set_locked(this.#handle, layer, flag)));
+    return changes(check(lib().octo_document_set_locked(this.#id, layer, flag)));
   }
 
   setOpacity(layer, opacity) {
     id(layer);
     integer(opacity, 'opacity', 0, 255);
-    return changes(check(lib().octo_document_set_opacity(this.#handle, layer, opacity)));
+    return changes(check(lib().octo_document_set_opacity(this.#id, layer, opacity)));
   }
 
   setBlendMode(layer, mode) {
     id(layer);
     const code = choose(BLEND_MODES, mode, 'blend mode');
-    return changes(check(lib().octo_document_set_blend_mode(this.#handle, layer, code)));
+    return changes(check(lib().octo_document_set_blend_mode(this.#id, layer, code)));
   }
 
   addFrame(index = this.frameCount) {
     integer(index, 'index');
-    return changes(check(lib().octo_document_add_frame(this.#handle, index)));
+    return changes(check(lib().octo_document_add_frame(this.#id, index)));
   }
 
   removeFrame(index) {
     integer(index, 'index');
-    return changes(check(lib().octo_document_remove_frame(this.#handle, index)));
+    return changes(check(lib().octo_document_remove_frame(this.#id, index)));
   }
 
   moveFrame(from, to) {
     integer(from, 'from');
     integer(to, 'to');
-    return changes(check(lib().octo_document_move_frame(this.#handle, from, to)));
+    return changes(check(lib().octo_document_move_frame(this.#id, from, to)));
   }
 
   setFrameDuration(frame, duration) {
     integer(frame, 'frame');
     integer(duration, 'duration');
-    return changes(check(lib().octo_document_set_frame_duration(this.#handle, frame, duration)));
+    return changes(check(lib().octo_document_set_frame_duration(this.#id, frame, duration)));
   }
 
   writeIndexed(layer, frame, x, y, image) {
@@ -354,13 +352,14 @@ export class Document {
     integer(frame, 'frame');
     integer(x, 'x');
     integer(y, 'y');
-    pixels(image, bytesPerPixel);
-    return changes(check(write(this.#handle, layer, frame, x, y, image.width, image.height)));
+    checkImage(image, bytesPerPixel);
+    input(image.data);
+    return changes(check(write(this.#id, layer, frame, x, y, image.width, image.height)));
   }
 
   setPalette(palette) {
     input(rgbaBytes(palette));
-    return changes(check(lib().octo_document_set_palette(this.#handle, palette.length / 4)));
+    return changes(check(lib().octo_document_set_palette(this.#id, palette.length / 4)));
   }
 
   resizeCanvas(width, height, offsetX = 0, offsetY = 0) {
@@ -368,48 +367,59 @@ export class Document {
     integer(height, 'height');
     integer(offsetX, 'offsetX', -0x80000000, 0x7fffffff);
     integer(offsetY, 'offsetY', -0x80000000, 0x7fffffff);
-    return changes(check(lib().octo_document_resize_canvas(this.#handle, width, height, offsetX, offsetY)));
+    return changes(check(lib().octo_document_resize_canvas(this.#id, width, height, offsetX, offsetY)));
   }
 
   undo() {
-    return changes(check(lib().octo_document_undo(this.#handle)));
+    return changes(check(lib().octo_document_undo(this.#id)));
   }
 
   redo() {
-    return changes(check(lib().octo_document_redo(this.#handle)));
+    return changes(check(lib().octo_document_redo(this.#id)));
   }
 
   beginStep() {
-    check(lib().octo_document_begin_step(this.#handle));
+    check(lib().octo_document_begin_step(this.#id));
   }
 
   endStep() {
-    check(lib().octo_document_end_step(this.#handle));
+    check(lib().octo_document_end_step(this.#id));
   }
 
   step(fn) {
     this.beginStep();
+    let result;
     try {
-      return fn();
-    } finally {
-      this.endStep();
+      result = fn();
+    } catch (error) {
+      try {
+        this.endStep();
+      } catch {
+        // The document is freed or the module crashed. The callback's error says more.
+      }
+      throw error;
     }
+    this.endStep();
+    return result;
   }
 
   equals(other) {
-    return check(lib().octo_document_equals(this.#handle, other.#handle)) === 1;
+    return check(lib().octo_document_equals(this.#id, other.#id)) === 1;
   }
 
   free() {
-    if (this.#handle !== 0) {
-      check(lib().octo_document_free(this.#handle));
-      this.#handle = 0;
+    const handle = this.#handle;
+    this.#handle = 0;
+    // A crash took the object with it, so there is nothing left to free.
+    if (handle !== 0 && this.#home === engine.current() && !crashed(this.#home)) {
+      check(lib().octo_document_free(handle));
     }
   }
 }
 
 export class OctoInfo {
   #handle;
+  #home = engine.current(); // the module that has the object
 
   /** @private readOcto returns it. */
   constructor(token, handle) {
@@ -419,30 +429,33 @@ export class OctoInfo {
     this.#handle = handle;
   }
 
+  get #id() {
+    checkHome(this.#home, engine.current());
+    return this.#handle;
+  }
+
   static {
     wrapInfo = (handle) => new OctoInfo(created, handle);
-    infoHandle = (info) => info.#handle;
+    infoHandle = (info) => info.#id;
   }
 
   get version() {
-    return check(lib().octo_info_version(this.#handle));
+    return check(lib().octo_info_version(this.#id));
   }
 
   free() {
-    if (this.#handle !== 0) {
-      check(lib().octo_info_free(this.#handle));
-      this.#handle = 0;
+    const handle = this.#handle;
+    this.#handle = 0;
+    // A crash took the object with it, so there is nothing left to free.
+    if (handle !== 0 && this.#home === engine.current() && !crashed(this.#home)) {
+      check(lib().octo_info_free(handle));
     }
   }
 }
 
-export function readOcto(bytes, options = {}) {
-  if (bytes instanceof ArrayBuffer) {
-    bytes = new Uint8Array(bytes);
-  } else if (!(bytes instanceof Uint8Array)) {
-    throw new TypeError('readOcto takes a Uint8Array or an ArrayBuffer');
-  }
-  const allowDraft = boolean(options.allowDraft ?? false, 'allowDraft');
+export function readOcto(data, options = undefined) {
+  const bytes = byteArray(data, 'readOcto');
+  const allowDraft = boolean(options?.allowDraft ?? false, 'allowDraft');
   input(bytes);
   check(lib().octo_read(bytes.length, allowDraft));
   const [document, info] = words(2);

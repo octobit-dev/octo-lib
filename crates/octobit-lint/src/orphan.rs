@@ -1,5 +1,6 @@
-use octobit_core::{IndexedBuffer, PixelChange};
+use octobit_core::{BufferError, IndexedBuffer, PixelChange};
 
+use crate::memory::Lists;
 use crate::neighbours::{Grid, NEIGHBOURS, confirmed_with, most_common};
 use crate::{Finding, Rule};
 
@@ -12,18 +13,22 @@ use crate::{Finding, Rule};
 /// pixel of a 1x1 image, so a 1x1 image has no orphans.
 ///
 /// Returns one [`Rule::OrphanPixel`] finding per orphan, in row-major order.
-pub fn orphan_pixels(image: &IndexedBuffer) -> Vec<Finding> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the findings do not fit in memory.
+pub fn orphan_pixels(image: &IndexedBuffer) -> Result<Vec<Finding>, BufferError> {
     // `IndexedBuffer` is never empty, so `width` is at least 1.
     let width = image.width() as usize;
     let mut findings = Vec::new();
     if image.width() == 1 && image.height() == 1 {
-        return findings;
+        return Ok(findings);
     }
-    let rows: Vec<&[u8]> = image.pixels().chunks_exact(width).collect();
-    for (y, row) in (0u32..).zip(&rows) {
-        let index = y as usize;
-        let above = index.checked_sub(1).and_then(|i| rows.get(i));
-        let below = rows.get(index + 1);
+    let lists = Lists::new(image.width(), image.height());
+    let rows = image.pixels().chunks_exact(width);
+    let aboves = std::iter::once(None).chain(rows.clone().map(Some));
+    let belows = rows.clone().skip(1).map(Some).chain([None]);
+    for (((y, row), above), below) in (0u32..).zip(rows).zip(aboves).zip(belows) {
         for (x, &value) in (0u32..).zip(row.iter()) {
             let column = x as usize;
             let left = column.saturating_sub(1);
@@ -38,18 +43,14 @@ pub fn orphan_pixels(image: &IndexedBuffer) -> Vec<Finding> {
                 .into_iter()
                 .chain(row.get(column + 1))
                 .any(|&v| v == value);
-            let orphan =
-                !beside && !above.is_some_and(|r| same(r)) && !below.is_some_and(|r| same(r));
+            let orphan = !beside && !above.is_some_and(same) && !below.is_some_and(same);
             if orphan {
-                findings.push(Finding {
-                    rule: Rule::OrphanPixel,
-                    x,
-                    y,
-                });
+                let rule = Rule::OrphanPixel;
+                lists.push(&mut findings, Finding { rule, x, y })?;
             }
         }
     }
-    findings
+    Ok(findings)
 }
 
 /// Returns `true` if the pixel at `(x, y)` is an orphan, as [`orphan_pixels`] decides.
@@ -79,16 +80,26 @@ fn is_orphan(grid: &Grid<'_>, x: i64, y: i64) -> bool {
 ///
 /// Findings of other rules and pixels that are not orphans in `image` are skipped. Returns the
 /// changes in row-major order, only for pixels whose index changes.
-pub fn fix_orphan_pixels(image: &IndexedBuffer, findings: &[Finding]) -> Vec<PixelChange> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the changes or a copy of the pixels do not fit in memory.
+pub fn fix_orphan_pixels(
+    image: &IndexedBuffer,
+    findings: &[Finding],
+) -> Result<Vec<PixelChange>, BufferError> {
+    let lists = Lists::new(image.width(), image.height());
     let grid = Grid::new(image);
     let orphan = |x, y| is_orphan(&grid, i64::from(x), i64::from(y));
-    let targets = confirmed_with(findings, Rule::OrphanPixel, orphan, || orphan_pixels(image));
+    let targets = confirmed_with(lists, findings, Rule::OrphanPixel, orphan, || {
+        orphan_pixels(image)
+    })?;
     let (width, height) = (i64::from(image.width()), i64::from(image.height()));
     let offset = |x: i64, y: i64| {
         (x >= 0 && y >= 0 && x < width && y < height).then(|| (y * width + x) as usize)
     };
-    let mut pixels = image.pixels().to_vec();
-    let mut pending = vec![false; pixels.len()];
+    let mut pixels = lists.copy(image.pixels())?;
+    let mut pending = lists.flags(pixels.len())?;
     for &(x, y) in &targets {
         if let Some(i) = offset(i64::from(x), i64::from(y)) {
             pending[i] = true;
@@ -123,10 +134,10 @@ pub fn fix_orphan_pixels(image: &IndexedBuffer, findings: &[Finding]) -> Vec<Pix
         };
         if value != pixels[center] {
             pixels[center] = value;
-            changes.push(PixelChange { x, y, index: value });
+            lists.push(&mut changes, PixelChange { x, y, index: value })?;
         }
     }
-    changes
+    Ok(changes)
 }
 
 #[cfg(test)]
@@ -178,12 +189,12 @@ mod tests {
 
     #[test]
     fn single_pixel_image_has_no_orphans() {
-        assert!(orphan_pixels(&image(1, &[&[3]])).is_empty());
+        assert!(orphan_pixels(&image(1, &[&[3]])).unwrap().is_empty());
     }
 
     #[test]
     fn two_different_pixels_are_both_orphans() {
-        let findings = orphan_pixels(&image(2, &[&[0, 1]]));
+        let findings = orphan_pixels(&image(2, &[&[0, 1]])).unwrap();
         assert_eq!(positions(&findings), [(0, 0), (1, 0)]);
         assert!(findings.iter().all(|f| f.rule == Rule::OrphanPixel));
     }
@@ -194,7 +205,7 @@ mod tests {
             4,
             &[&[1, 0, 0, 0], &[0, 1, 0, 0], &[0, 0, 1, 0], &[0, 0, 0, 1]],
         );
-        assert!(orphan_pixels(&img).is_empty());
+        assert!(orphan_pixels(&img).unwrap().is_empty());
     }
 
     #[test]
@@ -210,7 +221,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            positions(&orphan_pixels(&img)),
+            positions(&orphan_pixels(&img).unwrap()),
             [(0, 0), (4, 1), (2, 2), (3, 4)]
         );
     }
@@ -218,11 +229,11 @@ mod tests {
     #[test]
     fn single_row_and_column() {
         assert_eq!(
-            positions(&orphan_pixels(&image(5, &[&[0, 0, 1, 0, 0]]))),
+            positions(&orphan_pixels(&image(5, &[&[0, 0, 1, 0, 0]])).unwrap()),
             [(2, 0)]
         );
         assert_eq!(
-            positions(&orphan_pixels(&image(1, &[&[0], &[1], &[1], &[2]]))),
+            positions(&orphan_pixels(&image(1, &[&[0], &[1], &[1], &[2]])).unwrap()),
             [(0, 0), (0, 3)]
         );
     }
@@ -237,7 +248,7 @@ mod tests {
         }];
         // Neighbours: 2, 2, 1, 1, 2, 3, 3, 1. Indices 1 and 2 tie, the lower wins.
         assert_eq!(
-            fix_orphan_pixels(&img, &findings),
+            fix_orphan_pixels(&img, &findings).unwrap(),
             [PixelChange {
                 x: 1,
                 y: 1,
@@ -249,10 +260,10 @@ mod tests {
     #[test]
     fn fix_of_two_orphans_side_by_side() {
         let img = image(2, &[&[0, 1]]);
-        let findings = orphan_pixels(&img);
+        let findings = orphan_pixels(&img).unwrap();
         // The left pixel has no settled neighbour, takes the right one's index, and the right
         // one keeps it.
-        let changes = fix_orphan_pixels(&img, &findings);
+        let changes = fix_orphan_pixels(&img, &findings).unwrap();
         assert_eq!(
             changes,
             [PixelChange {
@@ -271,7 +282,7 @@ mod tests {
             x: 1,
             y: 1,
         };
-        assert!(fix_orphan_pixels(&img, &[other]).is_empty());
+        assert!(fix_orphan_pixels(&img, &[other]).unwrap().is_empty());
     }
 
     fn any_image() -> impl Strategy<Value = IndexedBuffer> {
@@ -284,7 +295,7 @@ mod tests {
     proptest! {
         #[test]
         fn matches_naive_neighbour_check(image in any_image()) {
-            let findings = orphan_pixels(&image);
+            let findings = orphan_pixels(&image).unwrap();
             prop_assert_eq!(positions(&findings), naive(&image));
             prop_assert!(findings.iter().all(|f| f.rule == Rule::OrphanPixel));
         }
@@ -300,21 +311,21 @@ mod tests {
                     }
                 }
             }
-            prop_assert_eq!(positions(&orphan_pixels(&image)), expected);
+            prop_assert_eq!(positions(&orphan_pixels(&image).unwrap()), expected);
         }
 
         /// Findings out of order or repeated give the same changes as in row-major order.
         #[test]
         fn fix_ignores_the_order_of_findings(image in any_image(), extra in (0u32..13, 0u32..13)) {
-            let mut findings = orphan_pixels(&image);
-            let expected = fix_orphan_pixels(&image, &findings);
+            let mut findings = orphan_pixels(&image).unwrap();
+            let expected = fix_orphan_pixels(&image, &findings).unwrap();
             let extra = Finding { rule: Rule::OrphanPixel, x: extra.0, y: extra.1 };
             if !findings.contains(&extra) {
                 findings.push(extra);
             }
             findings.extend(findings.clone());
             findings.reverse();
-            prop_assert_eq!(fix_orphan_pixels(&image, &findings), expected);
+            prop_assert_eq!(fix_orphan_pixels(&image, &findings).unwrap(), expected);
         }
 
         #[test]
@@ -324,19 +335,19 @@ mod tests {
             color in any::<u8>(),
         ) {
             let image = IndexedBuffer::new(width, height, color).unwrap();
-            prop_assert!(orphan_pixels(&image).is_empty());
+            prop_assert!(orphan_pixels(&image).unwrap().is_empty());
         }
 
         #[test]
         fn findings_are_row_major_without_duplicates(image in any_image()) {
-            let keys: Vec<(u32, u32)> = orphan_pixels(&image).iter().map(|f| (f.y, f.x)).collect();
+            let keys: Vec<(u32, u32)> = orphan_pixels(&image).unwrap().iter().map(|f| (f.y, f.x)).collect();
             prop_assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
         }
 
         #[test]
         fn fix_leaves_no_orphans_at_the_fixed_pixels(image in any_image()) {
-            let findings = orphan_pixels(&image);
-            let changes = fix_orphan_pixels(&image, &findings);
+            let findings = orphan_pixels(&image).unwrap();
+            let changes = fix_orphan_pixels(&image, &findings).unwrap();
             let keys: Vec<(u32, u32)> = changes.iter().map(|c| (c.y, c.x)).collect();
             prop_assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
             let used: Vec<u8> = image.pixels().to_vec();
@@ -344,7 +355,7 @@ mod tests {
 
             let mut fixed = image.clone();
             fixed.apply(&changes).unwrap();
-            let after = orphan_pixels(&fixed);
+            let after = orphan_pixels(&fixed).unwrap();
             for finding in &findings {
                 prop_assert!(!after.iter().any(|a| (a.x, a.y) == (finding.x, finding.y)));
             }
@@ -353,8 +364,8 @@ mod tests {
         #[test]
         fn fix_skips_pixels_that_are_not_orphans(image in any_image(), x in 0u32..12, y in 0u32..12) {
             let finding = Finding { rule: Rule::OrphanPixel, x, y };
-            if !orphan_pixels(&image).contains(&finding) {
-                prop_assert!(fix_orphan_pixels(&image, &[finding]).is_empty());
+            if !orphan_pixels(&image).unwrap().contains(&finding) {
+                prop_assert!(fix_orphan_pixels(&image, &[finding]).unwrap().is_empty());
             }
         }
     }

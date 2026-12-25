@@ -1,3 +1,4 @@
+use crate::indexed::push;
 use crate::{BufferError, IndexedBuffer, PixelChange};
 
 /// An image placed on a canvas at an offset, to compare the canvas with.
@@ -13,11 +14,11 @@ use crate::{BufferError, IndexedBuffer, PixelChange};
 /// let mut canvas = IndexedBuffer::new(4, 4, 0)?;
 /// let template = Template::new(&image, 1, 1).skip(0);
 ///
-/// let progress = template.progress(&canvas);
+/// let progress = template.progress(&canvas)?;
 /// assert_eq!((progress.matched, progress.total), (0, 1));
 ///
 /// canvas.apply(&progress.remaining)?;
-/// assert_eq!(template.progress(&canvas).matched, 1);
+/// assert_eq!(template.progress(&canvas)?.matched, 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Copy)]
@@ -60,7 +61,12 @@ impl<'a> Template<'a> {
     }
 
     /// Compares the template with `canvas`.
-    pub fn progress(&self, canvas: &IndexedBuffer) -> Progress {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BufferError::TooLarge`] if the pixels that differ do not fit in memory. A
+    /// change takes 12 bytes, so their list can be 12 times as large as the canvas.
+    pub fn progress(&self, canvas: &IndexedBuffer) -> Result<Progress, BufferError> {
         let mut progress = Progress {
             matched: 0,
             total: 0,
@@ -75,11 +81,13 @@ impl<'a> Template<'a> {
                 if c == t {
                     progress.matched += 1;
                 } else {
-                    progress.remaining.push(PixelChange { x, y, index: t });
+                    let change = PixelChange { x, y, index: t };
+                    push(&mut progress.remaining, change, canvas)?;
                 }
             }
-        });
-        progress
+            Ok(())
+        })?;
+        Ok(progress)
     }
 
     /// Returns the pixels that matched the template in `before` and differ in `after`, in row
@@ -87,7 +95,8 @@ impl<'a> Template<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`BufferError::SizeMismatch`] if `before` and `after` have different sizes.
+    /// Returns [`BufferError::SizeMismatch`] if `before` and `after` have different sizes and
+    /// [`BufferError::TooLarge`] if the changes do not fit in memory.
     pub fn damage(
         &self,
         before: &IndexedBuffer,
@@ -101,24 +110,29 @@ impl<'a> Template<'a> {
         self.for_each_row(before, |y, x, template_row, before_row| {
             let start = y as usize * width + x as usize;
             let Some(after_row) = after.pixels().get(start..start + template_row.len()) else {
-                return;
+                return Ok(());
             };
             for (((&t, &b), &a), x) in template_row.iter().zip(before_row).zip(after_row).zip(x..) {
                 if Some(t) != self.skip && b == t && a != t {
-                    changes.push(PixelChange { x, y, index: t });
+                    push(&mut changes, PixelChange { x, y, index: t }, after)?;
                 }
             }
-        });
+            Ok(())
+        })?;
         Ok(changes)
     }
 
     /// Calls `f` for every template row that overlaps `canvas`, with the canvas row, the
     /// canvas column of the first pixel, the visible part of the template row and the
-    /// canvas pixels under it.
-    fn for_each_row(&self, canvas: &IndexedBuffer, mut f: impl FnMut(u32, u32, &[u8], &[u8])) {
+    /// canvas pixels under it. Stops at the first error.
+    fn for_each_row(
+        &self,
+        canvas: &IndexedBuffer,
+        mut f: impl FnMut(u32, u32, &[u8], &[u8]) -> Result<(), BufferError>,
+    ) -> Result<(), BufferError> {
         let (canvas_width, canvas_height) = (canvas.width(), canvas.height());
         if self.x >= canvas_width || self.y >= canvas_height {
-            return;
+            return Ok(());
         }
         // Both differences are positive, so the visible part never overflows.
         let cols = self.image.width().min(canvas_width - self.x) as usize;
@@ -136,9 +150,10 @@ impl<'a> Template<'a> {
             template_rows.zip(canvas_rows).zip(self.y..self.y + rows)
         {
             if let (Some(t), Some(c)) = (template_row.get(..cols), canvas_row.get(x..x + cols)) {
-                f(y, self.x, t, c);
+                f(y, self.x, t, c)?;
             }
         }
+        Ok(())
     }
 }
 
@@ -162,7 +177,7 @@ mod tests {
         let template = Template::new(&image, 1, 1).skip(SKIP);
 
         assert_eq!(
-            template.progress(&canvas),
+            template.progress(&canvas).unwrap(),
             Progress {
                 matched: 1,
                 total: 3,
@@ -187,11 +202,15 @@ mod tests {
         let image = buffer(2, 1, &[SKIP, SKIP]);
         let canvas = IndexedBuffer::new(2, 1, 0).unwrap();
 
-        assert_eq!(Template::new(&image, 0, 0).progress(&canvas).total, 2);
+        assert_eq!(
+            Template::new(&image, 0, 0).progress(&canvas).unwrap().total,
+            2
+        );
         assert_eq!(
             Template::new(&image, 0, 0)
                 .skip(SKIP)
                 .progress(&canvas)
+                .unwrap()
                 .total,
             0
         );
@@ -202,7 +221,7 @@ mod tests {
         let image = buffer(3, 2, &[1, 1, 1, 1, 1, 1]);
         let canvas = IndexedBuffer::new(4, 3, 0).unwrap();
 
-        let progress = Template::new(&image, 2, 2).progress(&canvas);
+        let progress = Template::new(&image, 2, 2).progress(&canvas).unwrap();
         assert_eq!((progress.matched, progress.total), (0, 2));
         assert_eq!(
             progress.remaining,
@@ -234,7 +253,7 @@ mod tests {
             (u32::MAX, u32::MAX),
         ] {
             let template = Template::new(&image, x, y);
-            assert_eq!(template.progress(&canvas).total, 0);
+            assert_eq!(template.progress(&canvas).unwrap().total, 0);
             assert_eq!(template.damage(&canvas, &canvas), Ok(Vec::new()));
         }
     }
@@ -301,7 +320,7 @@ mod tests {
             (image, x, y, mut canvas, _) in case()
         ) {
             let template = Template::new(&image, x, y).skip(SKIP);
-            let progress = template.progress(&canvas);
+            let progress = template.progress(&canvas).unwrap();
             prop_assert_eq!(progress.matched + progress.remaining.len(), progress.total);
             prop_assert!(progress.remaining.iter().all(|c| c.index != SKIP));
             let mut total = 0;
@@ -313,7 +332,7 @@ mod tests {
             prop_assert_eq!(progress.total, total);
 
             canvas.apply(&progress.remaining).unwrap();
-            let done = template.progress(&canvas);
+            let done = template.progress(&canvas).unwrap();
             prop_assert_eq!(done.matched, done.total);
             prop_assert_eq!(done.total, progress.total);
             prop_assert!(done.remaining.is_empty());

@@ -215,7 +215,7 @@ impl OctoFile {
     pub fn into_parts(self) -> (Document, Info) {
         match self {
             Self::V1(doc, studio) => {
-                let info = v1::v2_info(&doc, &studio);
+                let info = v1::v2_info(&doc, studio);
                 (doc, info)
             }
             Self::V2(doc, info) => (doc, info),
@@ -239,7 +239,9 @@ impl OctoFile {
 /// [`OctoError::Draft`] for a draft without [`ReadOptions::allow_draft`],
 /// [`OctoError::Limit`] for a file past a limit of the format, and another [`OctoError`]
 /// for every other kind of malformed or unsupported file described in the
-/// [module documentation](self).
+/// [module documentation](self). If memory runs out it is [`OctoError::OutOfMemory`], or for
+/// the pixels of an image [`OctoError::Document`] or [`OctoError::Png`] with
+/// [`BufferError::TooLarge`](crate::BufferError::TooLarge) inside.
 pub fn read(bytes: &[u8], options: &ReadOptions) -> Result<OctoFile, OctoError> {
     match bytes.first() {
         Some(b'O') => {
@@ -270,9 +272,9 @@ pub fn read(bytes: &[u8], options: &ReadOptions) -> Result<OctoFile, OctoError> 
 /// such as more than 65535 layers or frames, a name longer than 64 KiB, names and texts that
 /// together hold more than 64 MiB or cropped images of more than 256 Mi pixels together,
 /// [`OctoError::InvalidChunkType`] for an entry of [`Info::unknown_chunks`] that is not an
-/// unknown safe-to-copy ancillary chunk, and [`OctoError::Document`] with
-/// [`DocumentError::Buffer`](crate::DocumentError::Buffer) if a cropped image does not fit
-/// in memory.
+/// unknown safe-to-copy ancillary chunk, [`OctoError::OutOfMemory`] if memory runs out, and
+/// [`OctoError::Document`] with [`DocumentError::Buffer`](crate::DocumentError::Buffer) if a
+/// cropped image does not fit in memory.
 pub fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
     v2::write(doc, info)
 }

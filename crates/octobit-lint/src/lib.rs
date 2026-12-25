@@ -24,8 +24,9 @@
 //! their findings, so pass them findings for the current palette. No fix uses a color or index
 //! outside the palette, and pixel fixes leave no finding of their rule at the pixels they change.
 //!
-//! The rules and fixes only read their input and cannot fail. They give the same results on
-//! every target, `wasm32` included.
+//! The rules and fixes only read their input. They fail only when their result does not fit in
+//! memory, with [`BufferError::TooLarge`](octobit_core::BufferError::TooLarge). [`unused_colors`]
+//! and the palette fixes always work, since a palette has at most 256 colors. All of them give the same results on every target, `wasm32` included.
 //!
 //! ```
 //! use octobit_core::{IndexedBuffer, Palette, Rgba8};
@@ -36,7 +37,7 @@
 //! image.set(1, 1, 1)?;
 //! image.set(3, 2, 2)?;
 //!
-//! let orphans = orphan_pixels(&image);
+//! let orphans = orphan_pixels(&image)?;
 //! assert_eq!(orphans, [
 //!     Finding { rule: Rule::OrphanPixel, x: 1, y: 1 },
 //!     Finding { rule: Rule::OrphanPixel, x: 3, y: 2 },
@@ -44,7 +45,7 @@
 //!
 //! // The palette has two colors, so index 2 is outside it.
 //! let palette = Palette::new(vec![Rgba8::opaque(0, 0, 0), Rgba8::opaque(255, 255, 255)])?;
-//! let off = off_palette_indexed(&image, &palette);
+//! let off = off_palette_indexed(&image, &palette)?;
 //! assert_eq!(off, [Finding { rule: Rule::OffPalette, x: 3, y: 2 }]);
 //! assert_eq!(off[0].rule.id(), "off-palette");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -54,6 +55,7 @@
 #![deny(missing_docs)]
 
 mod double;
+mod memory;
 mod nearest;
 mod neighbours;
 mod off_palette;

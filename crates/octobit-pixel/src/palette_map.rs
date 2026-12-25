@@ -1,7 +1,7 @@
-use octobit_core::{BufferError, IndexedBuffer, LinearRgb, Oklab, Palette, Rgba8, RgbaBuffer};
+use octobit_core::{IndexedBuffer, LinearRgb, Oklab, Palette, Rgba8, RgbaBuffer};
 
-use crate::PixelError;
 use crate::linear::{add, clamp, scale, sub};
+use crate::{PixelError, filled, with_room};
 
 /// How [`map_to_palette`] handles colors that fall between palette colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -42,14 +42,15 @@ pub fn map_to_palette(
     dither: Dither,
 ) -> Result<IndexedBuffer, PixelError> {
     let (width, height) = (image.width(), image.height());
-    let mut indices = Vec::new();
-    indices
-        .try_reserve_exact(image.as_bytes().len() / 4)
-        .map_err(|_| BufferError::TooLarge { width, height })?;
+    let mut indices = with_room(image.as_bytes().len() / 4, width, height)?;
 
-    let matcher = Matcher::new(palette);
+    let matcher = Matcher::new(palette, width, height)?;
     let (pixels, _) = image.as_bytes().as_chunks::<4>();
-    let mut errors = Errors::new(width as usize);
+    // Only error diffusion needs the two rows.
+    let mut errors = match dither {
+        Dither::FloydSteinberg => Errors::new(width, height)?,
+        Dither::None | Dither::Bayer => Errors::default(),
+    };
     for (y, row) in (0..).zip(pixels.chunks_exact(width as usize)) {
         for (x, &[r, g, b, a]) in (0..).zip(row) {
             let pixel = Rgba8::new(r, g, b, a);
@@ -96,37 +97,29 @@ struct Matcher {
 }
 
 impl Matcher {
-    fn new(palette: &Palette) -> Self {
-        let entries: Vec<(Rgba8, Entry)> = (0..=u8::MAX)
-            .zip(palette.colors())
-            .map(|(index, &color)| {
+    /// Fails for an image of `width` x `height` if the colors do not fit in memory.
+    fn new(palette: &Palette, width: u32, height: u32) -> Result<Self, PixelError> {
+        let colors = palette.colors();
+        let all_transparent = colors.iter().all(|c| c.a == 0);
+        let mut candidates = with_room(colors.len(), width, height)?;
+        let mut transparent = None;
+        for (index, color) in (0..=u8::MAX).zip(colors) {
+            if color.a == 0 && transparent.is_none() {
+                transparent = Some(index);
+            }
+            if color.a > 0 || all_transparent {
                 let linear = color.to_linear();
-                let entry = Entry {
+                candidates.push(Entry {
                     index,
                     lab: linear.to_oklab(),
                     linear,
-                };
-                (color, entry)
-            })
-            .collect();
-        let transparent = entries
-            .iter()
-            .find(|(color, _)| color.a == 0)
-            .map(|(_, entry)| entry.index);
-        let visible: Vec<Entry> = entries
-            .iter()
-            .filter(|(color, _)| color.a > 0)
-            .map(|&(_, entry)| entry)
-            .collect();
-        let candidates = if visible.is_empty() {
-            entries.into_iter().map(|(_, entry)| entry).collect()
-        } else {
-            visible
-        };
-        Self {
+                });
+            }
+        }
+        Ok(Self {
             candidates,
             transparent,
-        }
+        })
     }
 
     /// Returns the candidate nearest to `color` in OKLab, the first one on a tie.
@@ -162,17 +155,22 @@ impl Matcher {
 
 /// Floyd-Steinberg errors for the current and the next row, with one extra column on each
 /// side so that pixels at the edges need no special case.
+#[derive(Default)]
 struct Errors {
     current: Vec<LinearRgb>,
     next: Vec<LinearRgb>,
 }
 
 impl Errors {
-    fn new(width: usize) -> Self {
-        Self {
-            current: vec![LinearRgb::default(); width + 2],
-            next: vec![LinearRgb::default(); width + 2],
-        }
+    fn new(width: u32, height: u32) -> Result<Self, PixelError> {
+        let row = || {
+            let len = (width as usize).saturating_add(2);
+            filled(len, LinearRgb::default(), width, height)
+        };
+        Ok(Self {
+            current: row()?,
+            next: row()?,
+        })
     }
 
     /// Spreads the error of pixel `x`: 7/16 to the right, 3/16 below left, 5/16 below and

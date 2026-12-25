@@ -10,7 +10,7 @@ use octobit_core::{
     BlendMode, Change, Document, DocumentError, Layer, LayerId, Palette, PixelFormat, Place, Rect,
 };
 
-use super::{State, address, output_len, put_palette, put_words};
+use super::{State, address, output_len, put_palette, put_words, reserve, room};
 use crate::Code;
 
 /// What `.octo` reading returns next to the document, for writing it back.
@@ -104,10 +104,14 @@ impl State {
     pub(crate) fn document_layers(&mut self, document: i32) -> Result<i32, Code> {
         let doc = self.documents.get(document)?;
         let mut order = Vec::new();
-        let mut stack: Vec<LayerId> = doc.roots().iter().rev().copied().collect();
+        let mut stack: Vec<LayerId> = Vec::new();
+        reserve(&mut stack, doc.roots().len())?;
+        stack.extend(doc.roots().iter().rev());
         while let Some(id) = stack.pop() {
             let Some(layer) = doc.layer(id) else { continue };
+            reserve(&mut order, 1)?;
             order.push(layer);
+            reserve(&mut stack, layer.children().len())?;
             stack.extend(layer.children().iter().rev());
         }
         put_layers(&mut self.word_output, &mut self.output, &order)
@@ -185,6 +189,8 @@ impl State {
     ) -> Result<i32, Code> {
         let place = place_from(place, at)?;
         let name = text(&self.input, name_len)?;
+        // A layer that is there must not end in an error.
+        make_room_for_changes(&mut self.word_output)?;
         let doc = self.documents.get_mut(document)?;
         let added = match kind {
             0 => doc.add_layer(name, place, PixelFormat::Indexed),
@@ -207,8 +213,11 @@ impl State {
         id: u32,
         name_len: u32,
     ) -> Result<i32, Code> {
-        let name = text(&self.input, name_len)?.to_owned();
-        self.edit(document, |doc| doc.rename_layer(LayerId::new(id), &name))
+        let name = text(&self.input, name_len)?;
+        make_room_for_changes(&mut self.word_output)?;
+        let doc = self.documents.get_mut(document)?;
+        let renamed = doc.rename_layer(LayerId::new(id), name);
+        changes(&mut self.word_output, &mut self.output, renamed)
     }
 
     pub(crate) fn document_move_layer(
@@ -314,6 +323,7 @@ impl State {
             width,
             height,
         };
+        make_room_for_changes(&mut self.word_output)?;
         let (layer, frame) = (LayerId::new(id), frame as usize);
         let written = if format == PixelFormat::Indexed {
             doc.write_indexed(layer, frame, rect, pixels, None)
@@ -379,6 +389,9 @@ impl State {
             // Version 2 is the only other version this library reads.
             _ => 2,
         };
+        make_room_for_changes(&mut self.word_output)?;
+        // Version 1 turns up to 65535 recent colors into a new list.
+        room(1 << 20)?;
         let (doc, info) = file.into_parts();
         let document = self.documents.insert(doc)?;
         let info = match self.infos.insert(OctoInfo { version, info }) {
@@ -426,9 +439,25 @@ impl State {
         document: i32,
         f: impl FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError>,
     ) -> Result<i32, Code> {
+        make_room_for_changes(&mut self.word_output)?;
         let doc = self.documents.get_mut(document)?;
         changes(&mut self.word_output, &mut self.output, f(doc))
     }
+}
+
+/// The changes of an edit that may have changed everything.
+const EVERYTHING: [Change; 5] = [
+    Change::Layers,
+    Change::Frames,
+    Change::Canvas,
+    Change::Palette,
+    Change::ColorMode,
+];
+
+/// Makes room for [`EVERYTHING`] before an edit, so that afterwards it always fits.
+fn make_room_for_changes(words: &mut Vec<u32>) -> Result<(), Code> {
+    words.clear();
+    reserve(words, EVERYTHING.len() * CHANGE_WORDS)
 }
 
 /// Puts the changes of a successful edit into `words`, or the message of an error into
@@ -439,7 +468,9 @@ fn changes(
     result: Result<Vec<Change>, DocumentError>,
 ) -> Result<i32, Code> {
     match result {
-        Ok(changes) => put_changes(words, &changes),
+        // The edit is done, so it cannot fail any more. Without memory for the list, the
+        // changes say to read and draw everything again.
+        Ok(changes) => put_changes(words, &changes).or_else(|_| put_changes(words, &EVERYTHING)),
         Err(error) => Err(fail(output, &error)),
     }
 }
@@ -627,6 +658,7 @@ fn octo_code(error: &OctoError) -> Code {
         OctoError::TooDeep => Code::TooDeep,
         OctoError::Draft => Code::Draft,
         OctoError::Limit(_) => Code::Limit,
+        OctoError::OutOfMemory => Code::OutOfMemory,
         OctoError::UnsupportedVersion(_)
         | OctoError::UnknownCriticalChunk(_)
         | OctoError::UnsupportedValue { .. }
