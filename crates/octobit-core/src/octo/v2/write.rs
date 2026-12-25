@@ -3,27 +3,29 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::container::{CHUNK_OVERHEAD, Deflater, HEADER_LEN, Out, OutChunk, Tag, header};
+use super::container::{
+    CHUNK_OVERHEAD, Deflater, HEADER_LEN, Out, OutChunk, Tag, header, parts_len,
+};
 use super::tag::{self, CELL, FRAM, HEAD, IMAG, INDX, ITIL, LAYR, META, OEND, PALT, VIEW};
 use super::{
-    COLOR_NAMED, Info, LAYER_COLLAPSED, LAYER_LOCKED, LAYER_VISIBLE, LIMITS, Limits,
+    COLOR_NAMED, Grid, Info, LAYER_COLLAPSED, LAYER_LOCKED, LAYER_VISIBLE, LIMITS, Limits,
     NO_TRANSPARENT, NONE, TILE, VALUE_TEXT, View, is_safe_to_copy, is_tiled, tiles,
 };
-use crate::document::{CelData, Content, Model};
-use crate::memory::{OutOfMemory, room};
+use crate::document::{CelData, Content, Model, Props};
+use crate::memory::{self, OutOfMemory, list, push, room};
 use crate::octo::{Limit, OctoError};
-use crate::{BufferError, Document, DocumentError, Image, ImageId, LayerId, PixelFormat};
+use crate::{BufferError, Document, DocumentError, Image, ImageId, LayerId, Palette, PixelFormat};
 
 /// What `iNDX` lists about a chunk besides its type, offset and size.
 #[derive(Clone, Copy)]
-struct Entry {
+pub(super) struct Entry {
     object: u32,
     frame: u32,
     tile: u32,
 }
 
 impl Entry {
-    const NONE: Self = Self {
+    pub(super) const NONE: Self = Self {
         object: 0,
         frame: NONE,
         tile: NONE,
@@ -37,7 +39,7 @@ impl Entry {
     }
 }
 
-/// An image cropped to its visible pixels.
+/// An image as it is written, usually cropped to its visible pixels.
 struct Cropped<'a> {
     id: ImageId,
     format: PixelFormat,
@@ -49,14 +51,43 @@ struct Cropped<'a> {
     dy: i32,
 }
 
-impl Cropped<'_> {
-    /// Returns how many tiles the image is stored as at most, 0 for one stored whole.
-    fn tiles(&self) -> usize {
-        if is_tiled(self.width, self.height) {
-            tiles(self.width) as usize * tiles(self.height) as usize
-        } else {
-            0
-        }
+/// Takes the critical chunks of a document in canonical order, `HEAD` first and without
+/// `iNDX` and `OEND`: a file compresses them, a state hash feeds them to SHA-256 and a
+/// keyframe stores them.
+pub(super) trait Sink {
+    /// Takes a chunk whose raw payload is `parts` one after the other.
+    fn chunk(&mut self, tag: Tag, entry: Entry, parts: &[&[u8]]) -> Result<(), OctoError>;
+}
+
+/// What [`critical_chunks`] does with the empty pixels around the content of an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Margins {
+    /// Leaves them out, and cels without a visible pixel too, as a file does.
+    Cropped,
+    /// Keeps images and cels as they are, so later history edits fit them.
+    Kept,
+}
+
+/// The chunks of a file.
+struct FileChunks {
+    chunks: Vec<(OutChunk, Entry)>,
+    deflater: Deflater,
+}
+
+impl Sink for FileChunks {
+    fn chunk(&mut self, tag: Tag, entry: Entry, parts: &[&[u8]]) -> Result<(), OctoError> {
+        let chunk = match tag {
+            IMAG | ITIL => OutChunk::deflated(tag, parts, &mut self.deflater)?,
+            _ => {
+                let mut payload = list(parts_len(parts)?)?;
+                for part in parts {
+                    payload.extend_from_slice(part);
+                }
+                OutChunk::stored(tag, payload)?
+            }
+        };
+        push(&mut self.chunks, (chunk, entry))?;
+        Ok(())
     }
 }
 
@@ -71,14 +102,6 @@ pub(super) fn write_within(
     info: &Info,
     limits: &Limits,
 ) -> Result<Vec<u8>, OctoError> {
-    let model = doc.model();
-    if model.durations.len() > limits.frames {
-        return Err(OctoError::Limit(Limit::Frames));
-    }
-    let order = tree_order(model)?;
-    if order.len() > limits.layers {
-        return Err(OctoError::Limit(Limit::Layers));
-    }
     // The document never hands out u32::MAX, so its next id fits.
     let next_id = u32::try_from(doc.next_id()).map_err(|_| DocumentError::IdsExhausted)?;
     for &(tag, _) in &info.unknown_chunks {
@@ -87,11 +110,89 @@ pub(super) fn write_within(
             return Err(OctoError::InvalidChunkType(tag));
         }
     }
+    let model = doc.model();
     let texts = check_info(model, info, limits)?;
+    let mut sink = FileChunks {
+        chunks: Vec::new(),
+        deflater: Deflater::new()?,
+    };
+    critical_chunks(model, info, next_id, Margins::Cropped, limits, &mut sink)?;
+    let mut chunks = sink.chunks;
     small_parts(model, info, texts)?;
+    if !info.meta.is_empty() {
+        push(&mut chunks, (meta(info)?, Entry::NONE))?;
+    }
+    if let Some(view) = &info.view {
+        push(&mut chunks, (view_chunk(view, model)?, Entry::NONE))?;
+    }
+    // A log that does not end at this document gets a gap (spec/octo.md, section 6.2).
+    let (log, gap) = match &info.history {
+        Some(log) => log.for_file(doc, info)?,
+        None => (&[][..], Vec::new()),
+    };
+    let mut unknown = list(info.unknown_chunks.len())?;
+    for (tag, payload) in &info.unknown_chunks {
+        unknown.push(OutChunk::stored(*tag, memory::copy(payload)?)?);
+    }
 
-    // Cels and images in tree order of their layers, then by frame. Images and cels without
-    // visible pixels are left out.
+    // `HEAD` comes before the index, which lists everything after itself.
+    let ((head, _), chunks) = chunks.split_first().ok_or(OctoError::ChunkOrder(HEAD))?;
+    let after = || {
+        let log = log.iter().chain(&gap).map(AsRef::as_ref);
+        let extra = log.chain(&unknown).map(|chunk| (chunk, Entry::NONE));
+        chunks
+            .iter()
+            .map(|(chunk, entry)| (chunk, *entry))
+            .chain(extra)
+    };
+    if after().count() + 3 > limits.chunks {
+        return Err(OctoError::Limit(Limit::Chunks));
+    }
+    let index = index(after(), HEADER_LEN + head.size())?;
+    let oend = OutChunk::stored(OEND, Vec::new())?;
+    let total = HEADER_LEN
+        + head.size()
+        + index.size()
+        + after().map(|(c, _)| c.size()).sum::<usize>()
+        + oend.size();
+    let mut out = list(total)?;
+    out.extend_from_slice(&header());
+    head.append_to(&mut out)?;
+    index.append_to(&mut out)?;
+    for (chunk, _) in after() {
+        chunk.append_to(&mut out)?;
+    }
+    oend.append_to(&mut out)?;
+    Ok(out)
+}
+
+/// Gives `sink` the critical chunks of a document in canonical order, with `next_id` in
+/// `HEAD`. The names must fit the string limit.
+pub(super) fn critical_chunks(
+    model: &Model,
+    info: &Info,
+    next_id: u32,
+    margins: Margins,
+    limits: &Limits,
+    sink: &mut dyn Sink,
+) -> Result<(), OctoError> {
+    if model.durations.len() > limits.frames {
+        return Err(OctoError::Limit(Limit::Frames));
+    }
+    let order = tree_order(model)?;
+    if order.len() > limits.layers {
+        return Err(OctoError::Limit(Limit::Layers));
+    }
+
+    let names = names_len(model, info);
+    if names > limits.strings as u64 {
+        return Err(OctoError::Limit(Limit::Strings));
+    }
+    // The names are in memory, so their length fits.
+    let names = names as usize;
+    small_parts(model, info, names)?;
+
+    // Cels and images in tree order of their layers, then by frame.
     let (count, image_count) = totals(model);
     let mut cels = list(count)?;
     let mut images: Vec<(usize, Cropped<'_>)> = list(image_count)?;
@@ -109,7 +210,7 @@ pub(super) fn write_within(
                 Some(&offset) => offset,
                 None => {
                     room(&[])?;
-                    let cropped = crop(cel.image, image, model.transparent)?;
+                    let cropped = crop(cel.image, image, model.transparent, margins)?;
                     let offset = cropped.as_ref().map(|c| (c.dx, c.dy));
                     if let Some(cropped) = cropped {
                         let count = u64::from(cropped.width) * u64::from(cropped.height);
@@ -140,83 +241,53 @@ pub(super) fn write_within(
         return Err(OctoError::Limit(Limit::TotalPixels));
     }
     // The crops are done, so what is left of memory is for the chunks.
-    small_parts(model, info, texts)?;
+    small_parts(model, info, names)?;
     let by_frame = by_frame(&images, model.durations.len())?;
 
-    let tiles = images.iter().map(|(_, image)| image.tiles()).sum::<usize>();
-    // Two for the palette and the frames, two for the metadata and the editor state.
-    let count = order.len() + cels.len() + images.len() + tiles + info.unknown_chunks.len() + 4;
-    let mut chunks = list(count)?;
-    chunks.push((palette(model, info)?, Entry::object(model.palette_id)));
-    chunks.push((frames(model)?, Entry::NONE));
+    sink.chunk(HEAD, Entry::NONE, &[&head(model, info, next_id)?])?;
+    let palette = palette(model, info)?;
+    sink.chunk(PALT, Entry::object(model.palette_id), &[&palette])?;
+    sink.chunk(FRAM, Entry::NONE, &[&frames(model)?])?;
     for &id in &order {
         if let Some(layer) = model.layers.get(&id) {
-            chunks.push((layer_chunk(layer)?, Entry::object(id.get())));
+            sink.chunk(LAYR, Entry::object(id.get()), &[&layer_payload(layer)?])?;
         }
     }
     for &(layer, frame, cel) in &cels {
         let mut out = Out::default();
-        out.u32(cel.id);
-        out.u32(layer.get());
-        out.count(frame)?;
-        out.u32(cel.image.get());
-        out.i32(cel.x);
-        out.i32(cel.y);
-        out.u8(cel.opacity);
-        out.u8(0);
-        out.i16(0);
+        write_cel(&mut out, layer, frame, cel)?;
         let entry = Entry {
             object: cel.id,
             frame: u32::try_from(frame).map_err(|_| OctoError::Limit(Limit::Frames))?,
             tile: NONE,
         };
-        chunks.push((OutChunk::stored(CELL, out.bytes)?, entry));
+        sink.chunk(CELL, entry, &[&out.bytes])?;
     }
-    let mut deflater = Deflater::new()?;
     let mut tile = Vec::new();
     for (frame, image) in by_frame.iter().filter_map(|&at| images.get(at)) {
         let frame = u32::try_from(*frame).map_err(|_| OctoError::Limit(Limit::Frames))?;
-        let context = Images {
-            transparent: model.transparent,
-            deflater: &mut deflater,
-            tile: &mut tile,
-        };
-        image_chunks(image, frame, context, &mut chunks)?;
+        image_chunks(image, frame, model.transparent, &mut tile, sink)?;
     }
-    small_parts(model, info, texts)?;
-    if !info.meta.is_empty() {
-        chunks.push((meta(info)?, Entry::NONE));
-    }
-    if let Some(view) = &info.view {
-        chunks.push((view_chunk(view, model)?, Entry::NONE));
-    }
-    for (tag, payload) in &info.unknown_chunks {
-        let mut copy = list(payload.len())?;
-        copy.extend_from_slice(payload);
-        chunks.push((OutChunk::stored(*tag, copy)?, Entry::NONE));
-    }
-    // HEAD, iNDX and OEND.
-    if chunks.len() + 3 > limits.chunks {
-        return Err(OctoError::Limit(Limit::Chunks));
-    }
+    Ok(())
+}
 
-    let head = head(model, info, next_id)?;
-    let index = index(&chunks, HEADER_LEN + head.size())?;
-    let oend = OutChunk::stored(OEND, Vec::new())?;
-    let total = HEADER_LEN
-        + head.size()
-        + index.size()
-        + chunks.iter().map(|(c, _)| c.size()).sum::<usize>()
-        + oend.size();
-    let mut out = list(total)?;
-    out.extend_from_slice(&header());
-    head.append_to(&mut out)?;
-    index.append_to(&mut out)?;
-    for (chunk, _) in &chunks {
-        chunk.append_to(&mut out)?;
-    }
-    oend.append_to(&mut out)?;
-    Ok(out)
+/// Writes the fields of a `CELL` record.
+pub(super) fn write_cel(
+    out: &mut Out,
+    layer: LayerId,
+    frame: usize,
+    cel: CelData,
+) -> Result<(), OctoError> {
+    out.u32(cel.id);
+    out.u32(layer.get());
+    out.count(frame)?;
+    out.u32(cel.image.get());
+    out.i32(cel.x);
+    out.i32(cel.y);
+    out.u8(cel.opacity);
+    out.u8(0);
+    out.i16(0);
+    Ok(())
 }
 
 /// Checks that memory has room for the small allocations of writing: the layers, frames, cels,
@@ -274,14 +345,6 @@ fn totals(model: &Model) -> (usize, usize) {
     totals
 }
 
-/// Returns an empty list with room for `len` items.
-fn list<T>(len: usize) -> Result<Vec<T>, OctoError> {
-    let mut list = Vec::new();
-    list.try_reserve_exact(len)
-        .map_err(|_| OctoError::OutOfMemory)?;
-    Ok(list)
-}
-
 /// Checks what the names, metadata and unknown chunks of a file hold together. Returns the
 /// bytes of all names and metadata.
 fn check_info(model: &Model, info: &Info, limits: &Limits) -> Result<usize, OctoError> {
@@ -289,21 +352,29 @@ fn check_info(model: &Model, info: &Info, limits: &Limits) -> Result<usize, Octo
         return Err(OctoError::Limit(Limit::MapEntries));
     }
     let unknown = info.unknown_chunks.iter().map(|(_, payload)| payload.len());
+    if info.unknown_chunks.len() > limits.kept_chunks {
+        return Err(OctoError::Limit(Limit::Chunks));
+    }
     if total(unknown) > limits.unknown as u64 {
         return Err(OctoError::Limit(Limit::UnknownChunks));
     }
-    // Names past the last color are not written.
-    let colors = info.color_names.iter().take(model.palette.colors().len());
-    let strings = [info.name.len(), info.palette_name.len()]
-        .into_iter()
-        .chain(colors.flatten().map(String::len))
-        .chain(model.layers.values().map(|layer| layer.props.name.len()))
-        .chain(info.meta.iter().map(|(key, value)| key.len() + value.len()));
-    let strings = total(strings);
+    let meta = info.meta.iter().map(|(key, value)| key.len() + value.len());
+    let strings = names_len(model, info) + total(meta);
     if strings > limits.strings as u64 {
         return Err(OctoError::Limit(Limit::Strings));
     }
     Ok(strings as usize)
+}
+
+/// Returns how many bytes the names in the critical chunks hold.
+pub(super) fn names_len(model: &Model, info: &Info) -> u64 {
+    // Names past the last color are not written.
+    let colors = info.color_names.iter().take(model.palette.colors().len());
+    let names = [info.name.len(), info.palette_name.len()]
+        .into_iter()
+        .chain(colors.flatten().map(String::len))
+        .chain(model.layers.values().map(|layer| layer.props.name.len()));
+    total(names)
 }
 
 /// Adds up lengths of data in memory, which fits in 64 bits.
@@ -326,15 +397,21 @@ fn tree_order(model: &Model) -> Result<Vec<LayerId>, OctoError> {
     Ok(out)
 }
 
-/// Crops an image to its visible pixels, with RGBA pixels of alpha 0 as `[0, 0, 0, 0]`.
-/// Returns `None` if no pixel is visible.
+/// Crops an image to its visible pixels, or keeps its size, with RGBA pixels of alpha 0 as
+/// `[0, 0, 0, 0]`. Returns `None` if nothing is left.
 fn crop(
     id: ImageId,
     image: &Image,
     transparent: Option<u8>,
+    margins: Margins,
 ) -> Result<Option<Cropped<'_>>, OctoError> {
-    let Some(area) = image.content(transparent) else {
-        return Ok(None);
+    let own = image.area_at(0, 0);
+    let area = match margins {
+        Margins::Kept => own,
+        Margins::Cropped => match image.content(transparent) {
+            Some(area) => area,
+            None => return Ok(None),
+        },
     };
     let format = image.format();
     let bpp = format.bytes_per_pixel();
@@ -344,7 +421,7 @@ fn crop(
         return Err(DocumentError::PositionOutOfRange.into());
     };
     let rgba = format == PixelFormat::Rgba;
-    let whole = area == image.area_at(0, 0);
+    let whole = area == own;
     let bytes = if whole && !(rgba && has_hidden_colors(image.bytes())) {
         Cow::Borrowed(image.bytes())
     } else {
@@ -392,34 +469,64 @@ fn has_hidden_colors(bytes: &[u8]) -> bool {
         .any(|pixel| pixel[3] == 0 && *pixel != [0; 4])
 }
 
-fn head(model: &Model, info: &Info, next_id: u32) -> Result<OutChunk, OctoError> {
+fn head(model: &Model, info: &Info, next_id: u32) -> Result<Vec<u8>, OctoError> {
     let mut out = Out::default();
     out.u32(model.width);
     out.u32(model.height);
-    out.u8(format_code(model.color_mode));
-    out.u8(0);
-    out.u16(model.transparent.map_or(NO_TRANSPARENT, u16::from));
+    write_mode(&mut out, model.color_mode, model.transparent);
     out.u32(model.palette_id);
-    out.u8(info.pixel_width);
-    out.u8(info.pixel_height);
-    out.i16(info.grid.x);
-    out.i16(info.grid.y);
-    out.u16(info.grid.width);
-    out.u16(info.grid.height);
+    write_shape(&mut out, info.pixel_width, info.pixel_height, info.grid);
     out.u32(next_id);
     out.name(&info.name)?;
-    OutChunk::stored(HEAD, out.bytes)
+    Ok(out.bytes)
 }
 
-fn palette(model: &Model, info: &Info) -> Result<OutChunk, OctoError> {
-    let colors = model.palette.colors();
+/// Writes the color mode and the transparent index of `HEAD`.
+pub(super) fn write_mode(out: &mut Out, color_mode: PixelFormat, transparent: Option<u8>) {
+    out.u8(format_code(color_mode));
+    out.u8(0);
+    out.u16(transparent.map_or(NO_TRANSPARENT, u16::from));
+}
+
+/// Writes the pixel aspect ratio and the grid of `HEAD`.
+pub(super) fn write_shape(out: &mut Out, pixel_width: u8, pixel_height: u8, grid: Grid) {
+    out.u8(pixel_width);
+    out.u8(pixel_height);
+    out.i16(grid.x);
+    out.i16(grid.y);
+    out.u16(grid.width);
+    out.u16(grid.height);
+}
+
+fn palette(model: &Model, info: &Info) -> Result<Vec<u8>, OctoError> {
     let mut out = Out::default();
-    out.u32(model.palette_id);
-    out.name(&info.palette_name)?;
+    let names = &info.color_names;
+    write_palette(
+        &mut out,
+        model.palette_id,
+        &info.palette_name,
+        &model.palette,
+        names,
+    )?;
+    Ok(out.bytes)
+}
+
+/// Writes the fields of a `PALT` record without ramps.
+pub(super) fn write_palette(
+    out: &mut Out,
+    id: u32,
+    name: &str,
+    palette: &Palette,
+    color_names: &[Option<String>],
+) -> Result<(), OctoError> {
+    let colors = palette.colors();
+    out.u32(id);
+    out.name(name)?;
     out.u16(u16::try_from(colors.len()).map_err(|_| OctoError::Limit(Limit::Colors))?);
     for (i, &color) in colors.iter().enumerate() {
+        out.reserve(0)?;
         out.rgba(color);
-        match info.color_names.get(i).and_then(Option::as_deref) {
+        match color_names.get(i).and_then(Option::as_deref) {
             Some(name) => {
                 out.u8(COLOR_NAMED);
                 out.name(name)?;
@@ -429,24 +536,47 @@ fn palette(model: &Model, info: &Info) -> Result<OutChunk, OctoError> {
     }
     // No ramps.
     out.u16(0);
-    OutChunk::stored(PALT, out.bytes)
+    Ok(())
 }
 
-fn frames(model: &Model) -> Result<OutChunk, OctoError> {
+fn frames(model: &Model) -> Result<Vec<u8>, OctoError> {
     let mut out = Out::default();
     out.count(model.durations.len())?;
     for &duration in &model.durations {
         out.u32(duration);
     }
-    OutChunk::stored(FRAM, out.bytes)
+    Ok(out.bytes)
 }
 
-fn layer_chunk(layer: &crate::Layer) -> Result<OutChunk, OctoError> {
-    let (kind, format) = match &layer.content {
-        Content::Pixel(pixels) => (0, format_code(pixels.format)),
-        Content::Group => (1, 0),
-    };
-    let props = &layer.props;
+fn layer_payload(layer: &crate::Layer) -> Result<Vec<u8>, OctoError> {
+    let mut out = Out::default();
+    write_layer(
+        &mut out,
+        layer.id,
+        layer.parent,
+        layer.format(),
+        &layer.props,
+    )?;
+    Ok(out.bytes)
+}
+
+/// Writes the fields of a `LAYR` record of a pixel layer, or of a group for `None`.
+pub(super) fn write_layer(
+    out: &mut Out,
+    id: LayerId,
+    parent: Option<LayerId>,
+    format: Option<PixelFormat>,
+    props: &Props,
+) -> Result<(), OctoError> {
+    out.u32(id.get());
+    out.u32(parent.map_or(0, LayerId::get));
+    out.u8(u8::from(format.is_none()));
+    out.u8(format.map_or(0, format_code));
+    write_props(out, props)
+}
+
+/// Writes the fields of a `LAYR` record from the flags to the name.
+pub(super) fn write_props(out: &mut Out, props: &Props) -> Result<(), OctoError> {
     let flags = [
         (props.visible, LAYER_VISIBLE),
         (props.locked, LAYER_LOCKED),
@@ -455,11 +585,6 @@ fn layer_chunk(layer: &crate::Layer) -> Result<OutChunk, OctoError> {
     .iter()
     .filter(|(set, _)| *set)
     .fold(0, |flags, (_, bit)| flags | bit);
-    let mut out = Out::default();
-    out.u32(layer.id.get());
-    out.u32(layer.parent.map_or(0, LayerId::get));
-    out.u8(kind);
-    out.u8(format);
     out.u16(flags);
     out.u8(props.opacity);
     out.u8(props.blend.octo());
@@ -472,31 +597,18 @@ fn layer_chunk(layer: &crate::Layer) -> Result<OutChunk, OctoError> {
     out.i32(0);
     out.u8(0);
     out.u8(0);
-    out.name(&props.name)?;
-    OutChunk::stored(LAYR, out.bytes)
-}
-
-/// What writing images shares: the transparent index, the compressor and a buffer for
-/// tiles.
-struct Images<'a> {
-    transparent: Option<u8>,
-    deflater: &'a mut Deflater,
-    tile: &'a mut Vec<u8>,
+    out.name(&props.name)
 }
 
 /// Adds `IMAG` and, for an image larger than 256x256, its `ITIL` chunks without the tiles
-/// whose pixels are all empty.
+/// whose pixels are all empty. `tile` is a buffer to reuse.
 fn image_chunks(
     image: &Cropped<'_>,
     frame: u32,
-    context: Images<'_>,
-    chunks: &mut Vec<(OutChunk, Entry)>,
+    transparent: Option<u8>,
+    tile: &mut Vec<u8>,
+    sink: &mut dyn Sink,
 ) -> Result<(), OctoError> {
-    let Images {
-        transparent,
-        deflater,
-        tile,
-    } = context;
     let id = image.id.get();
     let tiled = is_tiled(image.width, image.height);
     room(&[])?;
@@ -513,11 +625,9 @@ fn image_chunks(
         tile: NONE,
     };
     if !tiled {
-        let parts = [out.bytes.as_slice(), &image.bytes];
-        chunks.push((OutChunk::deflated(IMAG, &parts, deflater)?, entry));
-        return Ok(());
+        return sink.chunk(IMAG, entry, &[&out.bytes, &image.bytes]);
     }
-    chunks.push((OutChunk::deflated(IMAG, &[&out.bytes], deflater)?, entry));
+    sink.chunk(IMAG, entry, &[&out.bytes])?;
     let bpp = image.format.bytes_per_pixel();
     let stride = image.width as usize * bpp;
     let columns = tiles(image.width);
@@ -552,7 +662,7 @@ fn image_chunks(
                 frame,
                 tile: row * columns + column,
             };
-            chunks.push((OutChunk::deflated(ITIL, &[tile], deflater)?, entry));
+            sink.chunk(ITIL, entry, &[tile])?;
         }
     }
     Ok(())
@@ -598,15 +708,19 @@ fn view_chunk(view: &View, model: &Model) -> Result<OutChunk, OctoError> {
 }
 
 /// Builds `iNDX` for chunks that start at `start` plus the size of the index itself.
-fn index(chunks: &[(OutChunk, Entry)], start: usize) -> Result<OutChunk, OctoError> {
+fn index<'a>(
+    chunks: impl Iterator<Item = (&'a OutChunk, Entry)> + Clone,
+    start: usize,
+) -> Result<OutChunk, OctoError> {
     // Type, object, frame, tile, offset and size.
     const ENTRY: usize = 28;
-    let size = CHUNK_OVERHEAD + 4 + ENTRY * chunks.len();
+    let count = chunks.clone().count();
+    let size = CHUNK_OVERHEAD + 4 + ENTRY * count;
     let mut offset = (start + size) as u64;
     let mut out = Out {
-        bytes: list(4 + ENTRY * chunks.len())?,
+        bytes: list(4 + ENTRY * count)?,
     };
-    out.count(chunks.len())?;
+    out.count(count)?;
     for (chunk, entry) in chunks {
         let tag: Tag = chunk.tag;
         out.bytes.extend_from_slice(&tag);
@@ -621,7 +735,7 @@ fn index(chunks: &[(OutChunk, Entry)], start: usize) -> Result<OutChunk, OctoErr
     OutChunk::stored(INDX, out.bytes)
 }
 
-fn format_code(format: PixelFormat) -> u8 {
+pub(super) fn format_code(format: PixelFormat) -> u8 {
     match format {
         PixelFormat::Indexed => 0,
         _ => 1,

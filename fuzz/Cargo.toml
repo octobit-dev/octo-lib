@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 octobit-core = { path = "../crates/octobit-core" }
+sha2 = { version = "0.11.3", default-features = false }
 
 # Its own workspace, so the main workspace and its checks never build the fuzz targets.
 [workspace]

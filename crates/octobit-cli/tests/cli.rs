@@ -1450,6 +1450,30 @@ fn convert_writes_pngs_as_octo_version_2() {
 }
 
 #[test]
+fn convert_leaves_the_history_out_on_request() {
+    let dir = out_dir("convert_leaves_the_history_out_on_request");
+    let source = "../../octo/history.octo";
+    let (kept, bare) = (dir.join("kept.octo"), dir.join("bare.octo"));
+    let options = |path| ["convert", source, path, "--allow-draft", "--no-history"];
+    assert_ok(&octo(&options(arg(&kept))[..4]), 0);
+    assert_ok(&octo(&options(arg(&bare))), 0);
+    let open = |path: &Path| {
+        let mut options = ReadOptions::default();
+        options.allow_draft = true;
+        octo::read(&read(path), &options).unwrap().into_parts()
+    };
+    let (doc, mut info) = open(&kept);
+    assert!(info.history.as_ref().unwrap().verify(&doc, &info).is_ok());
+    assert_eq!(read(&kept), read(&Path::new(FIXTURES).join(source)));
+    info.history = None;
+    assert_eq!(open(&bare), (doc, info));
+    assert_error(
+        &octo(&options(arg(&dir.join("frame.png")))),
+        "octo: --no-history applies only to .octo input and .octo output",
+    );
+}
+
+#[test]
 fn convert_reads_octo_version_1_without_allow_draft() {
     let dir = out_dir("convert-octo-v1");
     let mut doc = octobit_core::Document::new(2, 1).unwrap();

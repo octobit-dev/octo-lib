@@ -16,6 +16,7 @@
 mod octo_support;
 
 use octo_support::{RawChunk, find, join, split};
+use octobit_core::octo::history::{Entry, Event, HistoryFault, Recorder, Session, Source};
 use octobit_core::octo::{self, Info, Limit, OctoError, OctoFile, ReadOptions, V1Info, View};
 use octobit_core::{BlendMode, Document, Palette, PixelFormat, Place, Rect, Rgba8};
 
@@ -527,6 +528,344 @@ fn meta_values() {
     entry(&mut p, "title", 5, &str_bytes("Spark"));
     find(&mut chunks, b"mETa").set_payload(&p);
     check_file("meta-values", &join(&header, &chunks), &doc, &info);
+}
+
+/// A recorder whose log does not name the version of the library, which would change the file
+/// with every release.
+fn recorder(doc: &Document, info: &Info) -> Recorder {
+    let mut recorder = Recorder::new(doc, info).unwrap();
+    let mut session = Session::default();
+    session.engine = "0.8.0".to_owned();
+    recorder.set_session(session).unwrap();
+    recorder
+}
+
+/// A document of two frames with a log of two sessions and a keyframe between them: layers,
+/// strokes, one of them growing its cel, a linked cel, undo and redo, and a last step that
+/// is undone.
+fn history() -> (Document, Info) {
+    let mut info = Info::default();
+    info.name = "history".to_owned();
+    let mut doc = Document::with_palette(12, 8, palette(), Some(0)).unwrap();
+    let mut r = recorder(&doc, &info);
+    let record = |r: &mut Recorder, doc: &mut Document, info: &Info, tool: &str| {
+        let source = if tool.is_empty() {
+            Source::Script
+        } else {
+            Source::Tool
+        };
+        r.record(doc, info, source, tool).unwrap();
+    };
+
+    let ink = doc
+        .add_layer("ink", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    record(&mut r, &mut doc, &info, "");
+    doc.write_indexed(ink, 0, rect(2, 2, 4, 3), &[1; 12], None)
+        .unwrap();
+    record(&mut r, &mut doc, &info, "pencil");
+    doc.step(|doc| {
+        for i in 0..5 {
+            doc.write_indexed(ink, 0, rect(4 + i, 2 + i, 2, 1), &[6, 6], None)?;
+        }
+        Ok::<_, octobit_core::DocumentError>(())
+    })
+    .unwrap();
+    record(&mut r, &mut doc, &info, "pencil");
+    doc.undo().unwrap();
+    record(&mut r, &mut doc, &info, "");
+    doc.redo().unwrap();
+    record(&mut r, &mut doc, &info, "");
+    doc.write_indexed(ink, 0, rect(2, 2, 1, 3), &[0; 3], None)
+        .unwrap();
+    record(&mut r, &mut doc, &info, "eraser");
+    r.save(&mut doc, &mut info).unwrap();
+
+    // The image has an empty column now, which the next recorder keeps with a keyframe.
+    let mut r = recorder(&doc, &info);
+    doc.add_frame(1).unwrap();
+    record(&mut r, &mut doc, &info, "");
+    doc.link_cel(ink, 0, 1).unwrap();
+    record(&mut r, &mut doc, &info, "");
+    doc.set_cel_position(ink, 1, 0, 1).unwrap();
+    record(&mut r, &mut doc, &info, "move");
+    let glow = doc
+        .add_layer("glow", Place::Below(ink), PixelFormat::Rgba)
+        .unwrap();
+    record(&mut r, &mut doc, &info, "");
+    doc.write_rgba(
+        glow,
+        1,
+        rect(0, 0, 12, 2),
+        &[255, 236, 39, 128].repeat(24),
+        None,
+    )
+    .unwrap();
+    record(&mut r, &mut doc, &info, "rectangle");
+    doc.remove_layer(ink).unwrap();
+    record(&mut r, &mut doc, &info, "");
+    doc.undo().unwrap();
+    r.save(&mut doc, &mut info).unwrap();
+    (doc, info)
+}
+
+/// A file with a log. `history-step-<n>-<frame>.png` are the frames after step n of the
+/// replay, and the replay ends at the document.
+#[test]
+fn history_log() {
+    let (doc, info) = history();
+    let bytes = octo::write(&doc, &info).unwrap();
+    check_file(
+        "history",
+        &bytes,
+        &octo::read(&bytes, &drafts()).unwrap().into_parts().0,
+        &info,
+    );
+
+    let stored = octobit_golden::read_bytes("../octo/history.octo");
+    let (doc, info) = octo::read(&stored, &drafts()).unwrap().into_parts();
+    let log = info.history.as_ref().unwrap();
+    log.verify(&doc, &info).unwrap();
+    let mut replay = log.replay().unwrap();
+    while let Some(event) = replay.advance().unwrap() {
+        let Event::Step { number, .. } = event else {
+            continue;
+        };
+        if [2, 3, 7].contains(&number) {
+            for frame in 0..replay.document().frame_count() {
+                let composite = replay
+                    .document()
+                    .composite(frame, rect(0, 0, 12, 8))
+                    .unwrap();
+                let name = format!("../octo/history-step-{number}-{frame}.png");
+                octobit_golden::check_rgba(&name, &composite);
+            }
+        }
+    }
+}
+
+/// The same log after an edit that nobody recorded: the document of the first file with its
+/// ink made half transparent, a gap and a keyframe, and then a session that takes back a
+/// step from before the gap.
+#[test]
+fn history_with_a_gap() {
+    let (mut doc, mut info) = history();
+    let ink = doc.roots()[1];
+    doc.set_opacity(ink, 128).unwrap();
+    let mut r = recorder(&doc, &info);
+    r.save(&mut doc, &mut info).unwrap();
+    doc.undo().unwrap();
+    r.add_delay(1500);
+    r.save(&mut doc, &mut info).unwrap();
+    // A script opens the file, changes it and knows nothing of the log.
+    let bytes = octo::write(&doc, &info).unwrap();
+    let (mut doc, info) = octo::read(&bytes, &drafts()).unwrap().into_parts();
+    let glow = doc.roots()[0];
+    doc.write_rgba(
+        glow,
+        0,
+        rect(1, 1, 3, 1),
+        &[200, 30, 60, 255].repeat(3),
+        None,
+    )
+    .unwrap();
+    let bytes = octo::write(&doc, &info).unwrap();
+    let (doc, info) = octo::read(&bytes, &drafts()).unwrap().into_parts();
+    check_file("history-gap", &bytes, &doc, &info);
+    let log = info.history.as_ref().unwrap();
+    log.verify(&doc, &info).unwrap();
+    let mut replay = log.replay().unwrap();
+    let mut gaps = 0;
+    while let Some(event) = replay.advance().unwrap() {
+        gaps += usize::from(matches!(event, Event::Gap { checked: true, .. }));
+    }
+    assert_eq!(gaps, 2);
+}
+
+/// What the other log does not have: ops 5, 7, 8, 9, 10, 12, 15 and 17, names for colors, an
+/// image of more than 256 pixels, which `IMAG` would tile, edits of a linked cel, a file that
+/// was opened again, and an undo of a step from before that.
+#[test]
+fn history_edits() {
+    let mut info = Info::default();
+    let mut doc = Document::with_palette(300, 6, palette(), Some(0)).unwrap();
+    let mut r = recorder(&doc, &info);
+    let ink = doc
+        .add_layer("ink", Place::Top, PixelFormat::Indexed)
+        .unwrap();
+    let step = |r: &mut Recorder, doc: &mut Document, info: &Info| {
+        r.record(doc, info, Source::Script, "").unwrap();
+    };
+    step(&mut r, &mut doc, &info);
+    let wide: Vec<u8> = (0..600).map(|i| (i / 7 % 5) as u8 + 1).collect();
+    doc.write_indexed(ink, 0, rect(0, 2, 300, 2), &wide, None)
+        .unwrap();
+    step(&mut r, &mut doc, &info);
+    let sky = doc.add_group("sky", Place::Top).unwrap();
+    step(&mut r, &mut doc, &info);
+    doc.move_layer(ink, Place::Inside(sky)).unwrap();
+    step(&mut r, &mut doc, &info);
+    for frame in 1..4 {
+        doc.add_frame(frame).unwrap();
+        step(&mut r, &mut doc, &info);
+        doc.write_indexed(ink, frame, rect(40 * frame as u32, 0, 9, 5), &[3; 45], None)
+            .unwrap();
+        step(&mut r, &mut doc, &info);
+    }
+    doc.link_cel(ink, 0, 2).unwrap();
+    step(&mut r, &mut doc, &info);
+    doc.write_indexed(ink, 2, rect(250, 1, 9, 2), &[7; 18], None)
+        .unwrap();
+    step(&mut r, &mut doc, &info);
+    doc.move_frame(0, 3).unwrap();
+    step(&mut r, &mut doc, &info);
+    doc.remove_frame(0).unwrap();
+    step(&mut r, &mut doc, &info);
+    doc.set_frame_duration(1, 40).unwrap();
+    step(&mut r, &mut doc, &info);
+    doc.resize_canvas(290, 5, -4, 1).unwrap();
+    step(&mut r, &mut doc, &info);
+    doc.remove_cel(ink, 0).unwrap();
+    step(&mut r, &mut doc, &info);
+    let mut colors = palette().colors().to_vec();
+    colors.push(Rgba8::opaque(1, 2, 3));
+    info.color_names = names();
+    doc.set_palette(Palette::new(colors).unwrap()).unwrap();
+    step(&mut r, &mut doc, &info);
+    info.name = "edits".to_owned();
+    info.pixel_width = 2;
+    doc.set_transparent_index(Some(5)).unwrap();
+    step(&mut r, &mut doc, &info);
+    r.save(&mut doc, &mut info).unwrap();
+
+    let bytes = octo::write(&doc, &info).unwrap();
+    let (mut doc, mut info) = octo::read(&bytes, &drafts()).unwrap().into_parts();
+    let mut r = recorder(&doc, &info);
+    doc.set_opacity(sky, 99).unwrap();
+    step(&mut r, &mut doc, &info);
+    r.save(&mut doc, &mut info).unwrap();
+    // The document still has the step, and a replay cannot undo it after this.
+    let mut r = recorder(&doc, &info);
+    doc.undo().unwrap();
+    r.save(&mut doc, &mut info).unwrap();
+    let log = info.history.as_ref().unwrap();
+    let entries = log
+        .segments()
+        .flat_map(|s| s.unwrap().entries().collect::<Vec<_>>());
+    let undone = |entry: &Entry| matches!(entry, Entry::Step(step) if step.source == Source::Undo);
+    assert_eq!(entries.map(Result::unwrap).filter(undone).count(), 1);
+    let bytes = octo::write(&doc, &info).unwrap();
+    let (doc, info) = octo::read(&bytes, &drafts()).unwrap().into_parts();
+    check_file("history-edits", &bytes, &doc, &info);
+    info.history.as_ref().unwrap().verify(&doc, &info).unwrap();
+}
+
+/// The same log as a later version might write it: stored chunks, a keyframe in several
+/// parts, a note of a kind that no version has yet, an unknown source, an edit that leaves
+/// the picture alone, fields after the known ones in every edit and entry, and a signature
+/// that no reader knows.
+#[test]
+fn history_of_a_later_version() {
+    let (doc, info) = history();
+    let (header, mut chunks) = split(&octo::write(&doc, &info).unwrap());
+    chunks.retain(|chunk| &chunk.tag != b"iNDX");
+    let u32_at = |p: &[u8], at: usize| u32::from_le_bytes(p[at..at + 4].try_into().unwrap());
+    let longer = |out: &mut Vec<u8>, body: &[u8], extra: &[u8]| {
+        out.extend_from_slice(&((body.len() + extra.len()) as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(extra);
+    };
+    let mut hash: Option<[u8; 32]> = None;
+    let mut later: Vec<RawChunk> = Vec::new();
+    for chunk in chunks {
+        let payload = chunk.payload();
+        match &chunk.tag {
+            b"hKEY" => {
+                // One part for every chunk of the keyframe.
+                let (_, inner) = split(&[&[0; 16][..], &payload[12..]].concat());
+                let mut whole = Vec::new();
+                for (i, chunk) in inner.iter().enumerate() {
+                    let mut part = payload[..10].to_vec();
+                    part.extend_from_slice(&u16::from(i + 1 < inner.len()).to_le_bytes());
+                    let stream = join(&[0; 16], std::slice::from_ref(chunk));
+                    part.extend_from_slice(&stream[16..]);
+                    whole.extend_from_slice(&part);
+                    later.push(RawChunk::new(b"hKEY", &part));
+                }
+                hash.get_or_insert_with(|| sha256(&whole));
+            }
+            b"hIST" => {
+                let mut p = payload[..48].to_vec();
+                p[8..12].copy_from_slice(&(u32_at(&payload, 8) + 1).to_le_bytes());
+                p[16..48].copy_from_slice(&hash.unwrap());
+                // Kind 200 with a body of 3 bytes.
+                p.extend_from_slice(&[200, 3, 0, 0, 0, 1, 2, 3]);
+                let mut at = 48;
+                while at < payload.len() {
+                    let (kind, len) = (payload[at], u32_at(&payload, at + 1) as usize);
+                    let body = &payload[at + 5..at + 5 + len];
+                    at += 5 + len;
+                    p.push(kind);
+                    if kind != 1 {
+                        longer(&mut p, body, &[7; 12]);
+                        continue;
+                    }
+                    // Delay, source, the tool as a `str`, and the edits.
+                    let edits = 9 + u32_at(body, 5) as usize;
+                    let mut step = body[..edits].to_vec();
+                    step[4] = 77;
+                    step.extend_from_slice(&(u32_at(body, edits) + 1).to_le_bytes());
+                    let mut at = edits + 4;
+                    while at < body.len() {
+                        let len = u32_at(body, at + 2) as usize;
+                        step.extend_from_slice(&body[at..at + 2]);
+                        longer(&mut step, &body[at + 6..at + 6 + len], &[5; 3]);
+                        at += 6 + len;
+                    }
+                    step.extend_from_slice(&0x8001u16.to_le_bytes());
+                    longer(&mut step, b"tags", &[]);
+                    longer(&mut p, &step, &[7; 12]);
+                }
+                hash = Some(sha256(&p));
+                later.push(RawChunk::new(b"hIST", &p));
+            }
+            _ => later.push(chunk),
+        }
+    }
+    let mut chunks = later;
+    before_end(&mut chunks, RawChunk::new(b"hSIG", b"unknown"));
+    let bytes = join(&header, &chunks);
+    let (doc, info) = octo::read(&bytes, &drafts()).unwrap().into_parts();
+    check_file("history-later", &bytes, &doc, &info);
+    info.history.as_ref().unwrap().verify(&doc, &info).unwrap();
+}
+
+/// A log whose first segment was changed. The document opens, and the check of the log
+/// stops at the second segment.
+#[test]
+fn history_with_a_broken_chain() {
+    let (doc, info) = history();
+    let (header, mut chunks) = split(&octo::write(&doc, &info).unwrap());
+    chunks.retain(|chunk| &chunk.tag != b"iNDX");
+    // The last byte of the session's start time: 48 bytes of segment header, 5 of the
+    // entry, two strings of 9 and 4 bytes.
+    find(&mut chunks, b"hIST").edit(|payload| payload[48 + 5 + 9 + 4 + 7] = 1);
+    let bytes = join(&header, &chunks);
+    let (doc, info) = octo::read(&bytes, &drafts()).unwrap().into_parts();
+    check_file("history-broken-chain", &bytes, &doc, &info);
+    let error = info
+        .history
+        .as_ref()
+        .unwrap()
+        .verify(&doc, &info)
+        .unwrap_err();
+    assert_eq!((error.segment, error.step), (2, 4));
+    assert_eq!(error.reason, HistoryFault::Chain);
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).into()
 }
 
 /// Invalid files, each with the error this reader gives, and whether it is read with

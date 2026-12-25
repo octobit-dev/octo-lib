@@ -100,6 +100,11 @@ fn check_options(args: &ConvertArgs, jobs: &[Job<'_>]) -> Result<(), CliError> {
                 "--frame applies only to .octo input and PNG or palette output",
             ));
         }
+        if args.no_history && (input, output) != (Kind::Octo, Kind::Octo) {
+            return Err(CliError::usage(
+                "--no-history applies only to .octo input and .octo output",
+            ));
+        }
         let mapping = args.palette.is_some() || args.dither != DitherName::None;
         if input != Kind::Png && (mapping || args.colors.is_some()) {
             return Err(CliError::usage(
@@ -195,7 +200,10 @@ fn convert<'a>(args: &ConvertArgs, job: &Job<'a>) -> Result<Vec<Output<'a>>, Cli
                 .collect()
         }
         (_, Kind::Octo) => {
-            let (doc, info) = files::read_octo(input, args.allow_draft)?;
+            let (doc, mut info) = files::read_octo(input, args.allow_draft)?;
+            if args.no_history {
+                info.history = None;
+            }
             one(files::encode_octo(output, &doc, &info)?)
         }
         _ => {

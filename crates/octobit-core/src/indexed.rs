@@ -110,6 +110,8 @@ impl IndexedBuffer {
     /// [`BufferError::TooLarge`] if the pixels do not fit in memory.
     pub fn new(width: u32, height: u32, fill: u8) -> Result<Self, BufferError> {
         let len = pixel_count(width, height)?;
+        #[cfg(test)]
+        crate::memory::failing::check().map_err(|_| BufferError::TooLarge { width, height })?;
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(len)

@@ -1,6 +1,7 @@
 //! The state of a document without its history: layers, cels, images and the palette.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::ops::RangeInclusive;
 
 use super::{DEFAULT_DURATION, LayerId, LayerKind};
@@ -66,7 +67,7 @@ impl Cels {
         self.0.get(&frame).copied()
     }
 
-    /// Returns the number of cels.
+    /// Returns how many frames have a cel.
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
@@ -274,6 +275,31 @@ impl Layer {
     }
 }
 
+/// Identifies a [`Cel`] of a [`Document`](crate::Document).
+///
+/// Cels take their ids from the same sequence as layers and images, and an id is never
+/// reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CelId(u32);
+
+impl CelId {
+    /// Creates an id from its number, for example one that crossed a language boundary.
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the number of the id.
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl fmt::Display for CelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// The cel of a pixel layer in one frame: an image placed on the canvas with an opacity.
 ///
 /// Returned by [`Layer::cel`]. Cels whose [`image_id`](Self::image_id) is the same are
@@ -285,6 +311,13 @@ pub struct Cel<'a> {
 }
 
 impl<'a> Cel<'a> {
+    /// Returns the id of the cel, from the same sequence as layers and images. It stays
+    /// when the cel moves or shows another image, and names the cel in the history log of
+    /// a `.octo` file.
+    pub fn id(&self) -> CelId {
+        CelId(self.data.id)
+    }
+
     /// Returns the id of the image the cel shows.
     pub fn image_id(&self) -> ImageId {
         self.data.image

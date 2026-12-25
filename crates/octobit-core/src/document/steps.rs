@@ -1,10 +1,88 @@
 //! Steps, undo and redo, and the cropping of images written in a step.
 
-use super::{Change, Content, Document, DocumentError, Layer, TouchedImages, change, position};
+#[cfg(feature = "octo")]
+use super::Model;
+use super::change::Changes;
+use super::{Change, Content, Document, DocumentError, Layer, TouchedImages, position};
 use crate::BufferError;
 use crate::history::{self, Buffer, Edit, Mark};
+#[cfg(feature = "octo")]
+use crate::history::{History, Step};
 use crate::image::Area;
-use crate::memory;
+#[cfg(feature = "octo")]
+use crate::memory::OutOfMemory;
+use crate::memory::{self, Room};
+
+/// Which edits [`Document::visit_last`] visits.
+#[cfg(feature = "octo")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Last {
+    /// Those of the newest undo step.
+    Step,
+    /// Those of the undo that was made last.
+    Undo,
+}
+
+/// Undo and redo mirror each other: what one applies, the other takes back.
+#[cfg(feature = "octo")]
+impl Last {
+    fn newest(self, history: &History) -> Option<&Step> {
+        match self {
+            Self::Step => history.last_undo(),
+            Self::Undo => history.last_redo(),
+        }
+    }
+
+    fn pop(self, history: &mut History) -> Option<Step> {
+        match self {
+            Self::Step => history.pop_undo(),
+            Self::Undo => history.pop_redo(),
+        }
+    }
+
+    /// Puts back a step from [`pop`](Self::pop).
+    fn put_back(self, history: &mut History, step: Step) {
+        match self {
+            Self::Step => history.unpop_undo(step),
+            Self::Undo => history.push_redo(step),
+        }
+    }
+
+    /// Takes a step from the stack that a step goes to when it is taken back.
+    fn pop_other(self, history: &mut History) -> Option<Step> {
+        match self {
+            Self::Step => history.pop_redo(),
+            Self::Undo => history.pop_undo(),
+        }
+    }
+
+    fn put_other(self, history: &mut History, step: Step) {
+        match self {
+            Self::Step => history.push_redo(step),
+            Self::Undo => history.unpop_undo(step),
+        }
+    }
+}
+
+/// Looks at the edits of a step in [`Document::visit_last`].
+#[cfg(feature = "octo")]
+pub(crate) trait Visitor {
+    /// Takes an edit about to be made on `m`.
+    fn visit(&mut self, m: &Model, edit: &Edit) -> Result<(), OutOfMemory>;
+
+    /// Frees everything taken so far, because memory ran out. No edit comes after this.
+    fn give_up(&mut self);
+}
+
+/// Bytes of the images that left the document in a step.
+#[cfg(feature = "octo")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Removed {
+    /// When the step was made.
+    pub(crate) made: u64,
+    /// When it is taken back.
+    pub(crate) taken_back: u64,
+}
 
 /// Names one open step of a [`Document`], from [`Document::step_token`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,7 +165,7 @@ impl Document {
             self.touched = touched;
         }
         self.close_step();
-        Ok(change::merge(changes))
+        Ok(changes.into_vec())
     }
 
     /// Returns whether a step is open.
@@ -191,7 +269,7 @@ impl Document {
     /// lists fit too.
     fn prepare(&self, step: &mut [Edit]) -> Result<(), BufferError> {
         history::prepare(step)?;
-        self.check_room(step.len(), 8 * size_of::<Edit>())
+        self.check_edits(step.len())
             .inspect_err(|_| history::release(step))
     }
 
@@ -207,13 +285,13 @@ impl Document {
         let Some(mut step) = self.history.pop_undo() else {
             return Ok(Vec::new());
         };
-        if let Err(error) = self.prepare(&mut step) {
+        if let Err(error) = self.prepare(&mut step.edits) {
             self.history.unpop_undo(step);
             return Err(error.into());
         }
-        let (redo, changes) = history::apply_step(step, &mut self.model);
-        self.history.push_redo(redo);
-        Ok(change::merge(changes))
+        let changes = step.reverse(&mut self.model);
+        self.history.push_redo(step);
+        Ok(changes.into_vec())
     }
 
     /// Redoes the last undone step and returns what changed, or no changes if there is
@@ -228,13 +306,114 @@ impl Document {
         let Some(mut step) = self.history.pop_redo() else {
             return Ok(Vec::new());
         };
-        if let Err(error) = self.prepare(&mut step) {
+        if let Err(error) = self.prepare(&mut step.edits) {
             self.history.push_redo(step);
             return Err(error.into());
         }
-        let (undo, changes) = history::apply_step(step, &mut self.model);
-        self.history.push_undo(undo);
-        Ok(change::merge(changes))
+        let changes = step.reverse(&mut self.model);
+        self.history.push_undo(step);
+        Ok(changes.into_vec())
+    }
+
+    /// Shows `visitor` each edit of the newest undo step in the order they were made, or of
+    /// the undo that was made last, with the model as it was right before that edit. To see
+    /// those states it takes the edits back and makes them again. An open step is ended
+    /// first. Returns `None` if there was no step.
+    ///
+    /// The document is the same afterwards, with the same undo and redo steps, also if memory
+    /// runs out.
+    #[cfg(feature = "octo")]
+    pub(crate) fn visit_last(
+        &mut self,
+        last: Last,
+        visitor: &mut dyn Visitor,
+    ) -> Result<Option<Removed>, DocumentError> {
+        self.end_all_steps();
+        let bytes = |edits: &[Edit]| edits.iter().map(Edit::image_bytes).sum();
+        let Some(made) = last.newest(&self.history).map(|step| bytes(&step.edits)) else {
+            return Ok(None);
+        };
+        let after = self.small_parts(0, 0);
+        self.step_back(last)?;
+        // From here on the document must get back to where it was. The step holds the buffers
+        // for that, and the visitor gives back what it took before the small parts do not fit.
+        let Some(mut step) = last.pop_other(&mut self.history) else {
+            return Ok(None);
+        };
+        let taken_back = bytes(&step.edits);
+        // Added up once: a step can have many edits, and a document many layers and cels.
+        let before = self.small_parts(step.edits.len(), 8 * size_of::<Edit>());
+        let check = || memory::room(&before).and_then(|()| memory::room(&after));
+        let mut ignored = Changes::default();
+        let mut result = Ok(());
+        for slot in step.edits.iter_mut().rev() {
+            let edit = std::mem::replace(slot, Edit::Nothing);
+            if result.is_ok() {
+                let visited = visitor.visit(&self.model, &edit).and_then(|()| check());
+                result = visited.map_err(|_| self.too_large());
+                if result.is_err() {
+                    visitor.give_up();
+                }
+            }
+            *slot = edit.apply(&mut self.model, &mut ignored);
+        }
+        step.edits.reverse();
+        last.put_back(&mut self.history, step);
+        result?;
+        Ok(Some(Removed { made, taken_back }))
+    }
+
+    /// Undoes the newest step, or redoes the undo that was made last, and keeps all pixels
+    /// that [`step_forward`](Self::step_forward) needs. If memory runs out, nothing changes.
+    #[cfg(feature = "octo")]
+    pub(crate) fn step_back(&mut self, last: Last) -> Result<(), DocumentError> {
+        self.history.reserve().map_err(|_| self.too_large())?;
+        let Some(mut step) = last.pop(&mut self.history) else {
+            return Ok(());
+        };
+        let taken_back = self
+            .check_edits(step.edits.len())
+            .and_then(|()| step.take_back(&mut self.model));
+        match taken_back {
+            Ok(()) => last.put_other(&mut self.history, step),
+            Err(_) => last.put_back(&mut self.history, step),
+        }
+        Ok(taken_back?)
+    }
+
+    /// Takes a [`step_back`](Self::step_back) back. It cannot fail: the step has its pixels,
+    /// and the caller drops the [`Room`] for its small parts right before.
+    #[cfg(feature = "octo")]
+    pub(crate) fn step_forward(&mut self, last: Last) {
+        if let Some(mut step) = last.pop_other(&mut self.history) {
+            step.reverse(&mut self.model);
+            last.put_back(&mut self.history, step);
+        }
+    }
+
+    /// Sets memory aside for the small parts of `count` edits.
+    #[cfg(feature = "octo")]
+    pub(crate) fn hold_edits(&self, count: usize) -> Result<Room, DocumentError> {
+        Ok(self.hold_room(count, 8 * size_of::<Edit>())?)
+    }
+
+    /// Checks that the small parts of a step of `count` edits fit in memory.
+    fn check_edits(&self, count: usize) -> Result<(), BufferError> {
+        self.check_room(count, 8 * size_of::<Edit>())
+    }
+
+    /// Returns the error for lists that do not fit in memory.
+    fn too_large(&self) -> BufferError {
+        BufferError::TooLarge {
+            width: self.model.width,
+            height: self.model.height,
+        }
+    }
+
+    /// Returns the history, for the recorder of a log.
+    #[cfg(feature = "octo")]
+    pub(crate) fn history(&self) -> &History {
+        &self.history
     }
 
     /// Returns whether [`undo`](Self::undo) would change something.
@@ -317,7 +496,7 @@ impl Document {
     }
 
     /// Applies an edit, adds what changed to `changes` and keeps its inverse in history.
-    pub(super) fn record(&mut self, edit: Edit, changes: &mut Vec<Change>) {
+    pub(super) fn record(&mut self, edit: Edit, changes: &mut Changes) {
         let inverse = edit.apply(&mut self.model, changes);
         if !matches!(inverse, Edit::Nothing) {
             self.history.record(inverse);
@@ -328,10 +507,21 @@ impl Document {
     /// step, and the cels, layers and frames that move, and besides them `count` items of
     /// `size` bytes. Call it after the pixels of the edit are allocated and before the document
     /// changes.
-    pub(super) fn check_room(&self, count: usize, size: usize) -> Result<(), BufferError> {
-        // The sizes take time to add up, and only WebAssembly checks them.
+    pub(crate) fn check_room(&self, count: usize, size: usize) -> Result<(), BufferError> {
+        self.hold_room(count, size).map(drop)
+    }
+
+    /// Sets the memory aside that [`check_room`](Self::check_room) checks.
+    fn hold_room(&self, count: usize, size: usize) -> Result<Room, BufferError> {
+        memory::hold(&self.small_parts(count, size)).map_err(|_| self.too_large())
+    }
+
+    /// Returns the small parts of an edit, and of `count` items of `size` bytes: how many
+    /// there are of each kind, and their size.
+    fn small_parts(&self, count: usize, size: usize) -> [(usize, usize); 5] {
+        // They take time to add up, and only WebAssembly checks them.
         if !cfg!(target_family = "wasm") {
-            return Ok(());
+            return Default::default();
         }
         let mut cels = 0;
         for layer in self.model.layers.values() {
@@ -339,17 +529,13 @@ impl Document {
                 cels += pixels.cels.len();
             }
         }
-        memory::room(&[
+        [
             (count, size),
             (self.model.layers.len(), 3 * size_of::<Layer>()),
             (cels, 256),
             (self.model.durations.len(), 36),
             (self.history.growth(), size_of::<Edit>()),
-        ])
-        .map_err(|_| BufferError::TooLarge {
-            width: self.model.width,
-            height: self.model.height,
-        })
+        ]
     }
 
     /// Applies one edit as its own step and returns what changed. If memory runs out it
@@ -362,16 +548,16 @@ impl Document {
 
     /// Applies one edit as its own step and returns what changed.
     pub(super) fn record_one(&mut self, edit: Edit) -> Vec<Change> {
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         self.record(edit, &mut changes);
-        change::merge(changes)
+        changes.into_vec()
     }
 
     /// Crops every image written in the open step to the area a write without a step gives
     /// it. Crops happen in place and change no pixel, so nothing is reported.
     pub(super) fn settle(&mut self) {
         let touched = std::mem::take(&mut self.touched);
-        let mut ignored = Vec::new();
+        let mut ignored = Changes::default();
         for ((layer, image), written) in touched {
             let target = written.target();
             let Some(pixels) = self.model.pixels(layer) else {

@@ -21,6 +21,8 @@ impl RgbaBuffer {
     /// [`BufferError::TooLarge`] if the pixels do not fit in memory.
     pub fn new(width: u32, height: u32, fill: Rgba8) -> Result<Self, BufferError> {
         let len = byte_count(width, height)?;
+        #[cfg(test)]
+        crate::memory::failing::check().map_err(|_| BufferError::TooLarge { width, height })?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(len)

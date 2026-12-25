@@ -410,17 +410,30 @@ impl State {
     }
 
     /// Writes a document as a version 2 `.octo` file into the output and returns its
-    /// length. `info` is the handle from [`Self::octo_read`], or 0 for none.
-    pub(crate) fn octo_write(&mut self, document: i32, info: i32) -> Result<i32, Code> {
+    /// length. `info` is the handle from [`Self::octo_read`], or 0 for none. `history` is 0
+    /// to leave the history log out and 1 to keep it.
+    pub(crate) fn octo_write(
+        &mut self,
+        document: i32,
+        info: i32,
+        history: u32,
+    ) -> Result<i32, Code> {
         let doc = self.documents.get(document)?;
-        let empty;
-        let info = if info == 0 {
-            empty = Info::default();
-            &empty
+        let keep = flag(history)?;
+        let empty = Info::default();
+        let result = if info == 0 {
+            octo::write(doc, &empty)
         } else {
-            &self.infos.get(info)?.info
+            let info = &mut self.infos.get_mut(info)?.info;
+            // The log only leaves for the call: a copy of the rest could run out of memory.
+            let log = if keep { None } else { info.history.take() };
+            let result = octo::write(doc, info);
+            if log.is_some() {
+                info.history = log;
+            }
+            result
         };
-        self.output = octo::write(doc, info).map_err(|e| octo_fail(&mut self.output, &e))?;
+        self.output = result.map_err(|e| octo_fail(&mut self.output, &e))?;
         output_len(&self.output)
     }
 
@@ -1015,7 +1028,7 @@ mod tests {
         state
             .document_write(doc, [ink, 0], [3, 3, 1, 1], PixelFormat::Rgba)
             .unwrap();
-        let len = state.octo_write(doc, 0).unwrap();
+        let len = state.octo_write(doc, 0, 1).unwrap();
         let file = state.output.clone();
         assert_eq!(file.len(), len as usize);
 
@@ -1030,12 +1043,13 @@ mod tests {
         let [copy, info] = [state.word_output[0], state.word_output[1]].map(u32::cast_signed);
         assert_eq!(state.document_equals(doc, copy), Ok(1));
         assert_eq!(state.octo_info_version(info), Ok(2));
-        assert_eq!(state.octo_write(copy, info), Ok(len));
+        assert_eq!(state.octo_write(copy, info, 1), Ok(len));
         assert_eq!(state.output, file);
 
         assert_eq!(state.octo_info_free(info), Ok(0));
         assert_eq!(state.octo_info_version(info), Err(Code::InvalidHandle));
-        assert_eq!(state.octo_write(copy, info), Err(Code::InvalidHandle));
+        assert_eq!(state.octo_write(copy, info, 1), Err(Code::InvalidHandle));
+        assert_eq!(state.octo_write(copy, 0, 2), Err(Code::InvalidArgument));
         // The input was used up.
         assert_eq!(state.octo_read(len as u32, 1), Err(Code::InvalidArgument));
         set_input(&mut state, b"hello");
@@ -1133,6 +1147,6 @@ mod tests {
         assert_eq!(state.document_layers(doc), Err(Code::InvalidHandle));
         assert_eq!(state.document_undo(doc), Err(Code::InvalidHandle));
         assert_eq!(state.document_equals(doc, doc), Err(Code::InvalidHandle));
-        assert_eq!(state.octo_write(doc, 0), Err(Code::InvalidHandle));
+        assert_eq!(state.octo_write(doc, 0, 1), Err(Code::InvalidHandle));
     }
 }

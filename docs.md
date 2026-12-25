@@ -217,7 +217,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 - **Changelog.** Every pull request that changes behavior adds a line to `CHANGELOG.md` under Unreleased. The release pull request turns Unreleased into the new version, and the release workflow publishes that section as the GitHub release.
 - **1.0** comes no earlier than M3, when Studio runs on the engine and the API has met a real UI.
 - **A release per milestone part.** Unreleased stays under about 20 lines. Fixes and features Tessera needs in between go out as patch releases.
-- **Planned versions:** 0.5.0 closes M1 with the document model and `.octo` version 2. 0.6.0 adds `octobit-tools`, the `octo` CLI, and documents in npm and Python. 0.7.0 adds the `octobit-editor` facade and undoable selections. 0.8.0 adds history in `.octo` with the hash chain and signatures. Selection undo steps live only in the editor's history for now; the 0.8.0 `.octo` history decides whether to store them. 0.9.x holds fixes from moving Studio onto the engine. 1.0.0 comes with M3 and freezes `.octo` 2.0.
+- **Planned versions:** 0.5.0 closes M1 with the document model and `.octo` version 2. 0.6.0 adds `octobit-tools`, the `octo` CLI, and documents in npm and Python. 0.7.0 adds the `octobit-editor` facade and undoable selections. 0.8.0 adds history in `.octo` with the hash chain and the place for signatures; signing and checking them come later. Selection undo steps live only in the editor's history; the `.octo` history does not store them, because a selection belongs to one person. 0.9.x holds fixes from moving Studio onto the engine. 1.0.0 comes with M3 and freezes `.octo` 2.0.
 
 ## Non-goals
 
@@ -383,6 +383,27 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-24 | The end of a Python step waits for reads in other threads, for which the module keeps the GIL on free-threaded Python, and new reads wait for it; other edits still raise `RuntimeError` | a failed end would leave the step open, and a thread that reads in a loop must not block it forever |
 | 2026-12-24 | `octo` compares output names without case and with accents split from their letters (`unicode-normalization`), on every system | macOS and Windows disks take such names for one file, and a script must not lose files only there; the rare pair a disk keeps apart is an error too |
 | 2026-12-24 | `octo lint --fix` runs every fix again until nothing changes, at most one pass per pixel and 32 more, and stops when an image comes back | a fixed pixel can make a new double, which can travel along stripes; a search on 24 sizes from 3x3 to 64x6 and 32x32 found images that need almost one pass for every 2 pixels, such as 62 on 32x4, and none that never ends |
+| 2026-12-24 | The history log of `.octo` keeps its stored bytes and is checked only by `octo::history` | a broken log must not keep a file from opening |
+| 2026-12-24 | A document that changed without a record keeps its history with a marked gap and a keyframe; a gap right after a gap replaces it | one edit by a script should not cost the whole history, and 100 of them should not add 100 keyframes |
+| 2026-12-24 | A history log whose end cannot be read is written back unchanged | the writer cannot continue it, and throwing it away would lose what a later version may read |
+| 2026-12-24 | State hashes of the `.octo` history have the frozen form of 2.0, and take `HEAD.next_id` as 0 | later fields join only when used, so old checkpoints match in every version; a cancelled stroke uses up ids without a step |
+| 2026-12-24 | Checkpoints, gaps and keyframes carry the lowest minor version of their state; the file header covers only the document | an older reader says "newer version" and not "diverged" |
+| 2026-12-24 | Edits of the `.octo` history carry their length, and unknown ops from 0x8000 are skipped because they never touch critical chunks | tags, slices and user data can come in a minor version without stopping the replay of older readers |
+| 2026-12-24 | `.octo` history chunks use codecs 0 and 1 in all of 2.x | every 2.x editor must read the end of a log to continue it |
+| 2026-12-24 | History keyframes keep images uncropped and come in parts of about 16 MiB | recording goes on with the live document and its undo, and 1 GiB of pixels does not fit one chunk of 256 MiB |
+| 2026-12-24 | A history segment may have the 256 MiB of any chunk and a log 4 GiB; a larger step becomes a gap | a step above 256 MiB is rare, and a log holds more than three keyframes of the largest document |
+| 2026-12-24 | The undo limit of a history replay counts step entries and removed images by a formula in the format | an undo past the limit is an error, so 32-bit and 64-bit readers must agree on it |
+| 2026-12-24 | An undo that the log cannot reach is a step with the source "undo" | undo in an editor goes on over keyframes and gaps |
+| 2026-12-24 | `.octo` history has a resize-image edit in place of remove-image | a stroke that grows its cel stores its own pixels, 9 KB against 147 KB for 200 strokes; images leave with their last cel |
+| 2026-12-24 | Entries of the `.octo` history carry their length, kinds from 128 never change the document, and selection steps are left out | logs with several people can come in a minor version |
+| 2026-12-24 | The npm document entry may have 240 KB gzipped | history adds 15 KB, mostly SHA-256 and keyframes, and the npm editor will need it in the same module |
+| 2026-12-24 | Going on with the `.octo` history of a file adds a "reopened" entry; a keyframe comes only after 1 MiB of entries, or more for large documents | a keyframe of the document for every opening cost more than the edits |
+| 2026-12-24 | One step of the `.octo` history may take 512 Mi of work, counted by a formula in the format | a short entry could keep a reader busy for minutes |
+| 2026-12-24 | A history signature covers the segment before it, and one in a wrong place is reported and never stops a replay (replaces "sessions can be signed") | several people can sign one file, and a signature says nothing about whether a log replays |
+| 2026-12-24 | `history::Recorder` is the only public way to record history in `octobit-core`; `octo::write` only adds a gap and a keyframe | it compares the document with the log, so a wrong call gives a gap and never a broken log |
+| 2026-12-24 | A `.octo` file holds at most 1 Mi history and unknown chunks together | a file that opens can also be saved after an edit |
+| 2026-12-24 | `sha2` (MIT OR Apache-2.0), without default features, hashes the history | the most used implementation, and `no_std` |
+| 2026-12-25 | A replay of `.octo` history ignores color locks and the layer flags 3 to 5, which state hashes of version 0 leave out | a file of a later version that keeps them must not lose its history in 0.8.0 |
 
 ## Links
 

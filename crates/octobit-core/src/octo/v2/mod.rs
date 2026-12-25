@@ -1,6 +1,7 @@
 //! Version 2, specified in `spec/octo.md`.
 
 mod container;
+pub mod history;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -14,8 +15,8 @@ pub(super) use write::write;
 use crate::{LayerId, Rgba8};
 
 /// What a version 2 file keeps next to the [`Document`](crate::Document): the document name,
-/// pixel shape, grid, palette and color names, metadata, editor state and the unknown
-/// chunks that are safe to copy.
+/// pixel shape, grid, palette and color names, metadata, editor state, the unknown
+/// chunks that are safe to copy and the history log.
 ///
 /// All names, keys and texts of a file, layer names included, together hold at most
 /// 64 MiB, and the metadata at most 1 Mi entries.
@@ -61,11 +62,21 @@ pub struct Info {
     /// without compression. Unknown chunks that are unsafe to copy are dropped on reading,
     /// because this library cannot tell whether an edit broke what they refer to.
     pub unknown_chunks: Vec<([u8; 4], Vec<u8>)>,
+    /// The log of how the document was made, if the file has one, kept as stored and not
+    /// checked when read. It holds everything that was ever painted, deleted drafts
+    /// included; set it to `None` to save a copy without history.
+    ///
+    /// Writing puts the log back. If it does not end at the document being written, because
+    /// something changed the document without recording it, the file gets a marked gap and
+    /// the document as it is now after it; see [`history::Log::ends_at`]. A log without room
+    /// for that, which takes 4 GiB or 1 Mi chunks, starts over at the document and loses
+    /// what it had. [`history::Recorder`] records changes.
+    pub history: Option<history::Log>,
 }
 
 impl Default for Info {
-    /// Empty names, square pixels, no grid, no metadata, no editor state and no unknown
-    /// chunks.
+    /// Empty names, square pixels, no grid, no metadata, no editor state, no unknown
+    /// chunks and no history.
     fn default() -> Self {
         Self {
             name: String::new(),
@@ -77,6 +88,7 @@ impl Default for Info {
             meta: BTreeMap::new(),
             view: None,
             unknown_chunks: Vec::new(),
+            history: None,
         }
     }
 }
@@ -143,6 +155,10 @@ mod tag {
     pub(super) const ITIL: [u8; 4] = *b"ITIL";
     pub(super) const META: [u8; 4] = *b"mETa";
     pub(super) const VIEW: [u8; 4] = *b"vIEW";
+    pub(super) const PRVW: [u8; 4] = *b"pRVW";
+    pub(super) const HKEY: [u8; 4] = *b"hKEY";
+    pub(super) const HIST: [u8; 4] = *b"hIST";
+    pub(super) const HSIG: [u8; 4] = *b"hSIG";
     pub(super) const OEND: [u8; 4] = *b"OEND";
 
     /// Returns whether a chunk type is one of version 2.0, read or not.
@@ -199,6 +215,11 @@ const MAX_MAP_ENTRIES: usize = 1 << 20;
 const MAX_NESTING: usize = 16;
 /// Most ramps of a palette.
 const MAX_RAMPS: usize = 256;
+/// Most history chunks and kept unknown chunks of a file, 1 Mi. The rest of the 4 Mi chunks of
+/// a file stays free for the document, so a file that was read can be written again after an
+/// edit.
+const MAX_LOG_CHUNKS: usize = 1 << 20;
+
 /// The limits on a whole file. Reader and writer take the same ones, so a file that is
 /// written reads back; tests pass lower ones.
 #[derive(Debug, Clone, Copy)]
@@ -212,6 +233,7 @@ struct Limits {
     strings: usize,
     map_entries: usize,
     unknown: usize,
+    kept_chunks: usize,
 }
 
 const LIMITS: Limits = Limits {
@@ -224,6 +246,7 @@ const LIMITS: Limits = Limits {
     strings: MAX_STRINGS,
     map_entries: MAX_MAP_ENTRIES,
     unknown: MAX_UNKNOWN,
+    kept_chunks: MAX_LOG_CHUNKS,
 };
 
 /// `HEAD.transparent index` without a transparent index.

@@ -1006,6 +1006,10 @@ fn undo_that_runs_out_of_memory_changes_nothing() {
             buffer: Buffer::Missing(PixelFormat::Rgba),
         },
     ];
+    let step = crate::history::Step {
+        state: 0,
+        edits: step,
+    };
     doc.history.unpop_undo(step);
     let before = doc.clone();
     assert!(matches!(
@@ -1017,13 +1021,13 @@ fn undo_that_runs_out_of_memory_changes_nothing() {
     // The buffer prepared for the first edit is released again.
     let mut step = doc.history.pop_undo().unwrap();
     assert!(matches!(
-        step.first(),
+        step.edits.first(),
         Some(Edit::Resize {
             buffer: Buffer::Missing(_),
             ..
         })
     ));
-    step.clear();
+    step.edits.clear();
     assert_eq!(doc.undo().map(|c| c.len()), Ok(2));
     assert!(doc.layer(a).unwrap().cel(0).is_none());
 }

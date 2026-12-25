@@ -316,6 +316,14 @@ test('document calls without enough memory throw out-of-memory and change nothin
   const layers = document.layers();
   const picture = document.composite(0).slice();
   const v1 = readFileSync(new URL('../../../../tests/octo/v1/studio.octo', import.meta.url));
+  // A log of another document: writing adds a gap and this document after it.
+  const history = readFileSync(new URL('../../../../tests/octo/history.octo', import.meta.url));
+  const past = readOcto(history, { allowDraft: true });
+  past.document.free();
+  const painting = Document.create(256, 256);
+  painting.writeRgba(painting.addLayer('paint', 'rgba'), 0, 0, 0, pixels(256, 256, 4));
+  for (let i = 0; i < 300; i++) painting.addFrame();
+  const recorded = writeOcto(painting, past.info);
 
   // Makes an edit and takes it back. An edit that throws must leave nothing to take back. The
   // undo can run out of memory too: then the next try, with more memory, goes on with it.
@@ -377,8 +385,15 @@ test('document calls without enough memory throw out-of-memory and change nothin
       document.endStep();
     },
     octo_write: () => void writeOcto(document, info),
+    'octo_write history with a gap': () => void writeOcto(painting, past.info),
+    'octo_write without history': () => void writeOcto(painting, past.info, { history: false }),
     octo_read: () => {
       const read = readOcto(saved, { allowDraft: true });
+      read.info.free();
+      return read.document;
+    },
+    'octo_read history': () => {
+      const read = readOcto(recorded, { allowDraft: true });
       read.info.free();
       return read.document;
     },
@@ -412,7 +427,8 @@ test('document calls without enough memory throw out-of-memory and change nothin
   // The ids that failed calls took are gone, so the files differ and the documents do not.
   const read = readOcto(saved, { allowDraft: true });
   assert.ok(document.equals(read.document));
-  for (const used of [document, info, read.document, read.info]) used.free();
+  assert.deepEqual(writeOcto(painting, past.info), recorded);
+  for (const used of [document, info, painting, past.info, read.document, read.info]) used.free();
 });
 
 // Makes the module crash inside `call`: calls it deeper and deeper on the stack until the

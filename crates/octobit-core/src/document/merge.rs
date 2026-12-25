@@ -1,9 +1,8 @@
 //! Merging layers.
 
+use super::change::Changes;
 use super::model::at;
-use super::{
-    CelData, Change, Content, Document, DocumentError, LayerId, LayerKind, change, position,
-};
+use super::{CelData, Change, Content, Document, DocumentError, LayerId, LayerKind, position};
 use crate::composite::{self, mul255};
 use crate::history::Edit;
 use crate::image::{Area, for_overlap};
@@ -98,7 +97,7 @@ impl Document {
         }
 
         self.check_room(lists, 4 * size_of::<Edit>())?;
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         self.history.begin();
         for (frame, (cel, image)) in cels {
             let set = Edit::SetCel {
@@ -113,7 +112,7 @@ impl Document {
             self.record(Edit::Detach { layer: source }, &mut changes);
         }
         self.close_step();
-        Ok(change::merge(changes))
+        Ok(changes.into_vec())
     }
 
     /// Merges a layer into the sibling directly below it, as

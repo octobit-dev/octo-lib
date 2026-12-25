@@ -83,12 +83,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub use change::Change;
+pub(crate) use change::Changes;
 pub use error::DocumentError;
 #[cfg(feature = "octo")]
 pub(crate) use model::FrameKeys;
-pub use model::{Cel, Layer};
+pub use model::{Cel, CelId, Layer};
 pub(crate) use model::{CelData, Content, Model, Pixels, Props};
 pub use steps::StepToken;
+#[cfg(feature = "octo")]
+pub(crate) use steps::{Last, Removed, Visitor};
 
 use crate::history::History;
 use crate::image::Area;
@@ -111,7 +114,7 @@ pub(crate) const MAX_CANVAS_SIDE: u32 = 65535;
 pub(crate) const MAX_CANVAS_PIXELS: u64 = 1 << 26;
 
 /// Most pixels of an image on any canvas, 64 Mi.
-const MAX_IMAGE_PIXELS: i128 = 1 << 26;
+pub(crate) const MAX_IMAGE_PIXELS: i128 = 1 << 26;
 
 /// The fewest pixels a growing image may reach on any canvas, 16 Mi.
 const MIN_IMAGE_LIMIT: i128 = 1 << 24;
@@ -361,6 +364,20 @@ impl Document {
     #[cfg(any(feature = "octo", test))]
     pub(crate) fn model(&self) -> &Model {
         &self.model
+    }
+
+    /// Returns the model for a history replay, which keeps its own undo stacks. The
+    /// document must have no history of its own.
+    #[cfg(feature = "octo")]
+    pub(crate) fn model_mut(&mut self) -> &mut Model {
+        self.history.lose_track();
+        &mut self.model
+    }
+
+    /// Makes sure that `id` is not handed out.
+    #[cfg(feature = "octo")]
+    pub(crate) fn reserve_id(&mut self, id: u32) {
+        self.next_id = self.next_id.max(u64::from(id) + 1);
     }
 
     /// Returns the next id the document hands out, above every id it has handed out.

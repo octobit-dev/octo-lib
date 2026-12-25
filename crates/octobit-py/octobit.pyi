@@ -388,8 +388,9 @@ class Cel:
     opacity: int
 
 class OctoInfo:
-    """What a .octo file keeps next to the document (name, metadata, editor state, unknown
-    chunks that are safe to copy), carried from read_octo to write_octo unread."""
+    """What a .octo file keeps next to the document (name, metadata, editor state,
+    history log, unknown chunks that are safe to copy), carried from read_octo to
+    write_octo unread."""
 
     @property
     def version(self) -> int:
@@ -567,10 +568,18 @@ def read_octo(
     >>> doc, info = octobit.read_octo(open("hero.octo", "rb").read(), allow_draft=True)
     """
 
-def write_octo(document: Document, info: OctoInfo | None = None) -> bytes:
+def write_octo(
+    document: Document, info: OctoInfo | None = None, *, history: bool = True
+) -> bytes:
     """Writes a version 2 .octo file, the same bytes for the same document and info on every
-    platform. Pass the info from read_octo to keep the file's name, metadata and editor
-    state.
+    platform. Pass the info from read_octo to keep the file's name, metadata, editor
+    state and history.
+
+    The history log holds everything that was ever drawn while it was recorded, also what
+    was erased or undone since. If the document changed after read_octo, the log gets a
+    marked gap and the new state. history=False leaves the log out, for example in a file
+    to publish.
 
     >>> open("hero.octo", "wb").write(octobit.write_octo(doc, info))
+    >>> open("public.octo", "wb").write(octobit.write_octo(doc, info, history=False))
     """

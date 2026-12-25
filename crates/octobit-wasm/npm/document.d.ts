@@ -318,8 +318,8 @@ export class Document {
 
 /**
  * What a `.octo` file keeps next to the document, carried from `readOcto` to `writeOcto`
- * unread: its name, metadata, editor state and unknown chunks. `version` is that of the file,
- * 1 or 2; `writeOcto` always writes 2. Free it with `free()`.
+ * unread: its name, metadata, editor state, history log and unknown chunks. `version` is that
+ * of the file, 1 or 2; `writeOcto` always writes 2. Free it with `free()`.
  */
 export class OctoInfo {
   private constructor();
@@ -348,8 +348,18 @@ export function readOcto(
  * target. Pass the info from `readOcto` to keep what the file held next to the document. A
  * copy.
  *
+ * The history log of a file is part of that. It holds everything that was ever drawn while it
+ * was recorded, also what was erased or undone since. If the document changed after
+ * `readOcto`, the log gets a marked gap and the new state. `history: false` leaves the log
+ * out, for example in a file to publish.
+ *
  * ```js
  * const bytes = writeOcto(document, info);
+ * const toPublish = writeOcto(document, info, { history: false });
  * ```
  */
-export function writeOcto(document: Document, info?: OctoInfo): Uint8Array<ArrayBuffer>;
+export function writeOcto(
+  document: Document,
+  info?: OctoInfo | null,
+  options?: { history?: boolean },
+): Uint8Array<ArrayBuffer>;

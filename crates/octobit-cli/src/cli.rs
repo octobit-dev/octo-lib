@@ -214,6 +214,11 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub allow_draft: bool,
 
+    /// Leave the history out when a .octo file becomes another one. The history holds
+    /// everything that was drawn while it was recorded, also what was erased since.
+    #[arg(long)]
+    pub no_history: bool,
+
     /// Map a PNG to the colors of this palette file.
     #[arg(long, value_name = "FILE", conflicts_with = "colors")]
     pub palette: Option<PathBuf>,

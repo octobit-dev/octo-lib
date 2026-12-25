@@ -129,6 +129,12 @@ octo convert sprite.png sprite.octo
 octo convert sprite.octo sprite-copy.png --allow-draft
 ```
 
+`.octo` to `.octo` writes a version 2 file with the name, metadata and history of the input. The history holds everything that was drawn while it was recorded, also what was erased since. `--no-history` leaves it out of a file that you want to share:
+
+```
+octo convert sprite.octo public.octo --allow-draft --no-history
+```
+
 ## Export
 
 ```

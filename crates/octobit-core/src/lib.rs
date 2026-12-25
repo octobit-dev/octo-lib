@@ -94,7 +94,7 @@ mod trig;
 pub use color::{LinearRgb, Oklab, Rgba8};
 pub use composite::BlendMode;
 pub use document::{
-    Cel, Change, Document, DocumentError, Flip, Layer, LayerId, LayerKind, Place, StepToken,
+    Cel, CelId, Change, Document, DocumentError, Flip, Layer, LayerId, LayerKind, Place, StepToken,
 };
 pub use image::{Image, ImageId, PixelFormat};
 pub use indexed::{BufferError, IndexedBuffer, PixelChange};
