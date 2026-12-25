@@ -7,9 +7,9 @@
 From 0.6.0, every [GitHub release](https://github.com/octobit-dev/octo-lib/releases) has prebuilt binaries: `octo-<version>-<target>.tar.gz` for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin` and `aarch64-apple-darwin`, and `octo-<version>-x86_64-pc-windows-msvc.zip`. Each archive holds a folder of the same name with `octo`, this README and both licenses. `SHA256SUMS` lists the checksum of every archive. The Linux binaries need glibc 2.35 or newer, as on Ubuntu 22.04.
 
 ```
-curl -LO https://github.com/octobit-dev/octo-lib/releases/download/v0.6.0/octo-0.6.0-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf octo-0.6.0-x86_64-unknown-linux-gnu.tar.gz
-./octo-0.6.0-x86_64-unknown-linux-gnu/octo --version
+curl -LO https://github.com/octobit-dev/octo-lib/releases/download/v0.7.0/octo-0.7.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf octo-0.7.0-x86_64-unknown-linux-gnu.tar.gz
+./octo-0.7.0-x86_64-unknown-linux-gnu/octo --version
 ```
 
 With a Rust toolchain, build it from crates.io instead:
