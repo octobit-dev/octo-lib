@@ -1157,7 +1157,7 @@ fn lint_explains_images_with_too_many_colors() {
         &octo(&["lint", "gradient.png"]),
         "octo: gradient.png: the image has more than 256 colors, and orphan-pixel and \
          double-pixel need at most 256; skip them with --rules, for example --rules \
-         off-palette,semi-transparent-pixel,unused-color,near-duplicate-color",
+         semi-transparent-pixel,unused-color,near-duplicate-color",
     );
     let output = octo(&["lint", "--rules", "semi-transparent-pixel", "gradient.png"]);
     assert_ok(&output, 0);
@@ -1712,4 +1712,544 @@ fn export_checks_octo_sources() {
         "octo: animation.octo: frame 1: pixel (1, 3) is semi-transparent, which GIF cannot store",
     );
     assert!(!dir.join("x.gif").exists());
+}
+
+// Several names for one file, and writes that do all or nothing.
+
+/// Copies `lint/sprite.png` to every path below `dir`, with the folders it needs.
+fn copies(dir: &Path, names: &[&str]) {
+    for name in names {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(Path::new(FIXTURES).join("lint/sprite.png"), path).unwrap();
+    }
+}
+
+/// Runs `octo` in `dir`.
+fn octo_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_octo"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("cannot run octo")
+}
+
+#[test]
+fn outputs_that_differ_only_by_case_collide() {
+    let dir = out_dir("case-collide");
+    // Upper and lower case, one letter with two lower cases, and composed and decomposed.
+    let names = [
+        ("hero", "Hero"),
+        ("ma\u{df}", "MASS"),
+        ("\u{f3}smy", "o\u{301}smy"),
+    ];
+    for (first, second) in names {
+        copies(
+            &dir,
+            &[&format!("a/{first}.png"), &format!("b/{second}.png")],
+        );
+        let (a, b) = (format!("a/{first}.png"), format!("b/{second}.png"));
+        for args in [
+            ["convert", "--to", "hex", "--out-dir", "out", &a, &b],
+            [
+                "lint",
+                "--rules=unused-color",
+                "--fix",
+                "--out-dir",
+                "out",
+                &a,
+                &b,
+            ],
+        ] {
+            let output = octo_in(&dir, &args);
+            let message = stderr(&output);
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {message}");
+            assert!(
+                message.contains(
+                    "which is the same file on some systems; rename one or use another folder"
+                ),
+                "{message}"
+            );
+            assert!(message.contains(&a) && message.contains(&b), "{message}");
+            assert!(!dir.join("out").exists());
+        }
+    }
+    let output = octo_in(
+        &dir,
+        &[
+            "convert",
+            "--to",
+            "hex",
+            "--out-dir",
+            "out",
+            "a/hero.png",
+            "b/MASS.png",
+        ],
+    );
+    assert_ok(&output, 0);
+}
+
+#[test]
+fn lint_excludes_a_path_however_it_is_written() {
+    let dir = out_dir("exclude-styles");
+    copies(
+        &dir,
+        &["a/hero.png", "a/x.png", "b/old/y.png", "b/ol/z.png"],
+    );
+    let whole = dir.join("a/hero.png");
+    let whole_folder = dir.join("a");
+    for (path, exclude, expected) in [
+        ("a", arg(&whole), "a/x.png".to_string()),
+        (
+            arg(&whole_folder),
+            "a/hero.png",
+            format!("{}/x.png", arg(&whole_folder)),
+        ),
+        ("a", "b/../a/hero.png", "a/x.png".to_string()),
+        // Only whole names count, not the start of one.
+        ("b", "b/ol", "b/old/y.png".to_string()),
+        ("b/../a", "./a//hero.png", "b/../a/x.png".to_string()),
+    ] {
+        let output = octo_in(&dir, &["lint", "--format=json", path, "--exclude", exclude]);
+        assert_ok(&output, 1);
+        assert_eq!(linted(&output), [expected], "{path} without {exclude}");
+    }
+}
+
+#[test]
+fn lint_warns_about_an_exclude_that_matches_nothing() {
+    let dir = out_dir("exclude-nothing");
+    copies(
+        &dir,
+        &["a/hero.png", "a/old/x.png", "a/.git/y.png", "b/y.png"],
+    );
+    let missing = ["lint", "a", "--exclude", "a/her.png", "--exclude", "b"];
+    let output = octo_in(&dir, &missing);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "octo: warning: --exclude a/her.png: no such file or directory\n\
+         octo: warning: --exclude b matches nothing that is checked\n"
+    );
+    // Below another excluded folder, below a hidden one, and around the checked folder.
+    for exclude in [["a/old", "a/old/x.png"], ["a/.git", "a/.git/y.png"]] {
+        let [first, second] = exclude;
+        let output = octo_in(
+            &dir,
+            &["lint", "a", "--exclude", first, "--exclude", second],
+        );
+        assert_ok(&output, 1);
+    }
+    assert_error(
+        &octo_in(&dir, &["lint", "a/old", "--exclude", "a"]),
+        "octo: no PNG files found",
+    );
+}
+
+#[test]
+fn lint_reports_a_file_once() {
+    let dir = out_dir("lint-once");
+    copies(&dir, &["a/hero.png"]);
+    let whole = dir.join("a/hero.png");
+    let paths = [
+        "a",
+        "./a",
+        "a/hero.png",
+        "./a/hero.png",
+        "a/../a",
+        arg(&whole),
+    ];
+    let output = octo_in(&dir, &[&["lint", "--format=json"][..], &paths].concat());
+    assert_ok(&output, 1);
+    assert_eq!(linted(&output).len(), 1);
+    let output = octo_in(
+        &dir,
+        &[&["lint", "--fix", "--out-dir=out"][..], &paths].concat(),
+    );
+    assert_ok(&output, 0);
+    check_png("fixed-sprite.png", &dir.join("out/hero.png"));
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_follows_links_to_files_once() {
+    let dir = out_dir("lint-links");
+    copies(&dir, &["a/hero.png", "a/x.png"]);
+    std::os::unix::fs::symlink("hero.png", dir.join("a/link.png")).unwrap();
+    let files = |args: &[&str]| {
+        let output = octo_in(&dir, &[&["lint", "--format=json", "a"], args].concat());
+        assert_ok(&output, 1);
+        linted(&output)
+    };
+    assert_eq!(files(&[]), ["a/hero.png", "a/x.png"]);
+    // Leaving out the link keeps the file it points to; leaving out the file drops both.
+    assert_eq!(
+        files(&["--exclude", "a/link.png"]),
+        ["a/hero.png", "a/x.png"]
+    );
+    assert_eq!(files(&["--exclude", "a/hero.png"]), ["a/x.png"]);
+}
+
+/// A link to a folder is left out like a link to a file: what it points to stays.
+#[cfg(unix)]
+#[test]
+fn lint_excludes_a_link_to_a_folder_and_not_the_folder() {
+    let dir = out_dir("exclude-folder-link");
+    copies(&dir, &["art/hero.png", "other/x.png"]);
+    std::os::unix::fs::symlink("../other", dir.join("art/link")).unwrap();
+    for link in ["art/link", "art/link/", "./art/link/."] {
+        let args = ["lint", "--format=json", "art", "other", "--exclude", link];
+        let output = octo_in(&dir, &args);
+        assert_ok(&output, 1);
+        assert_eq!(linted(&output), ["art/hero.png", "other/x.png"], "{link}");
+    }
+    let output = octo_in(&dir, &["lint", "other", "--exclude", "art/link"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "octo: warning: --exclude art/link matches nothing that is checked\n"
+    );
+    // The link as the folder to check, and a path below it.
+    let output = octo_in(&dir, &["lint", "art/link", "--exclude", "art/link"]);
+    assert_error(&output, "octo: no PNG files found");
+    let output = octo_in(&dir, &["lint", "art/link", "--exclude", "art/link/x.png"]);
+    assert_error(&output, "octo: no PNG files found");
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_names_the_file_and_not_a_link_to_it() {
+    let dir = out_dir("lint-link-first");
+    copies(&dir, &["a/hero.png"]);
+    std::os::unix::fs::symlink("hero.png", dir.join("a/alias.png")).unwrap();
+    std::os::unix::fs::symlink("a", dir.join("Link")).unwrap();
+    for paths in [&["a"][..], &["Link", "a"], &["a/alias.png", "a/hero.png"]] {
+        let output = octo_in(&dir, &[&["lint", "--format=json"][..], paths].concat());
+        assert_ok(&output, 1);
+        assert_eq!(linted(&output), ["a/hero.png"], "{paths:?}");
+    }
+    assert_ok(&octo_in(&dir, &["lint", "a", "--fix", "--out-dir=out"]), 0);
+    let written: Vec<_> = fs::read_dir(dir.join("out"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(written, ["hero.png"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn outputs_below_folders_that_link_to_one_are_an_error() {
+    let dir = out_dir("linked-output-folders");
+    for folder in ["in/p/new", "in/q/new", "out/real"] {
+        fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    copies(&dir, &["in/p/new/a.png", "in/q/new/a.png"]);
+    for link in ["p", "q"] {
+        std::os::unix::fs::symlink("real", dir.join("out").join(link)).unwrap();
+    }
+    let output = octo_in(&dir, &["lint", "in", "--fix", "--out-dir", "out"]);
+    assert_error(
+        &output,
+        "octo: out/p/new/a.png: in/p/new/a.png would be written here and in/q/new/a.png to \
+         out/q/new/a.png, which is the same file; rename one or use another folder",
+    );
+    assert_eq!(fs::read_dir(dir.join("out/real")).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn outputs_through_links_to_missing_files_are_an_error() {
+    let dir = out_dir("linked-missing-outputs");
+    copies(
+        &dir,
+        &["in/a.png", "in/b.png", "in/new/c.png", "in/p/c.png"],
+    );
+    fs::create_dir(dir.join("out")).unwrap();
+    std::os::unix::fs::symlink("a.png", dir.join("out/b.png")).unwrap();
+    std::os::unix::fs::symlink("new", dir.join("out/p")).unwrap();
+    for (inputs, first, second) in [
+        (["in/a.png", "in/b.png"], "a.png", "b.png"),
+        (["in/new", "in/p"], "new/c.png", "p/c.png"),
+    ] {
+        let mut args = vec!["lint", "in", "--fix", "--out-dir", "none/../out"];
+        for other in ["in/a.png", "in/b.png", "in/new", "in/p"] {
+            if !inputs.contains(&other) {
+                args.extend(["--exclude", other]);
+            }
+        }
+        let error = format!(
+            "octo: none/../out/{first}: in/{first} would be written here and in/{second} to \
+             none/../out/{second}, which is the same file; rename one or use another folder"
+        );
+        assert_error(&octo_in(&dir, &args), &error);
+        assert_eq!(fs::read_dir(dir.join("out")).unwrap().count(), 2);
+        assert!(!dir.join("none").exists());
+    }
+}
+
+#[test]
+fn lint_fix_refuses_a_file_where_another_output_needs_a_folder() {
+    let dir = out_dir("file-and-folder");
+    copies(&dir, &["one/x.png", "two/x.png/y.png"]);
+    let output = octo_in(&dir, &["lint", "one", "two", "--fix", "--out-dir", "out"]);
+    assert_error(
+        &output,
+        "octo: out/x.png: one/x.png would be written here, but two/x.png/y.png needs a folder \
+         of this name; rename one",
+    );
+    assert!(!dir.join("out").exists());
+}
+
+#[test]
+fn exports_refuse_to_replace_their_frames() {
+    let dir = out_dir("exports-over-frames");
+    copies(&dir, &["a.png", "b.png"]);
+    let before = fs::read(dir.join("b.png")).unwrap();
+    for out in ["b.png", "./none/../b.png", "B.png"] {
+        let error = format!(
+            "octo: {out}: is an input too and would be replaced; use another name or folder"
+        );
+        let args = ["export", "sheet", "a.png", "b.png", "--out", out];
+        assert_error(&octo_in(&dir, &args), &error);
+    }
+    assert_eq!(fs::read(dir.join("b.png")).unwrap(), before);
+}
+
+#[test]
+fn a_json_path_that_ends_like_a_folder_keeps_the_old_sheet() {
+    let dir = out_dir("json-folder");
+    copies(&dir, &["a.png"]);
+    fs::write(dir.join("s.png"), b"old").unwrap();
+    let args = [
+        "export", "sheet", "a.png", "--out", "s.png", "--json", "s.json/",
+    ];
+    assert_error(
+        &octo_in(&dir, &args),
+        "octo: s.json/: cannot write: is a directory",
+    );
+    assert_eq!(fs::read(dir.join("s.png")).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn outputs_that_link_to_the_palette_are_an_error() {
+    let dir = out_dir("linked-palette");
+    copies(&dir, &["a.png"]);
+    fs::write(dir.join("pal.hex"), "ff0000\n").unwrap();
+    fs::create_dir(dir.join("out")).unwrap();
+    std::os::unix::fs::symlink("../pal.hex", dir.join("out/a.png")).unwrap();
+    let error =
+        "octo: out/a.png: is an input too and would be replaced; use another name or folder";
+    for command in [
+        &["lint", "a.png", "--fix"][..],
+        &["convert", "a.png", "--to", "png"],
+    ] {
+        let mut args = command.to_vec();
+        args.extend(["--palette", "pal.hex", "--out-dir", "out"]);
+        assert_error(&octo_in(&dir, &args), error);
+    }
+    assert_eq!(fs::read(dir.join("pal.hex")).unwrap(), b"ff0000\n");
+}
+
+/// A path can be too long only as an absolute one, and then its links cannot be looked at.
+#[cfg(target_os = "macos")]
+#[test]
+fn outputs_in_a_very_deep_folder_are_not_lost() {
+    let dir = fs::canonicalize(out_dir("deep")).unwrap();
+    let mut deep = dir.clone();
+    while deep.as_os_str().len() < 960 {
+        deep.push("d".repeat(40.min(965 - deep.as_os_str().len())));
+        fs::create_dir(&deep).unwrap();
+    }
+    copies(&deep, &["i/p/a.png", "i/q/a.png"]);
+    // Made from inside, because the absolute paths of the links are too long.
+    let out = "o".repeat(100);
+    let script = format!("mkdir -p {out}/real && ln -s real {out}/p && ln -s real {out}/q");
+    let made = Command::new("sh")
+        .current_dir(&deep)
+        .args(["-c", &script])
+        .status();
+    assert!(made.unwrap().success());
+    let output = octo_in(&deep, &["lint", "i", "--fix", "--out-dir", &out]);
+    assert_eq!(output.status.code(), Some(2));
+    let real = Command::new("ls")
+        .current_dir(&deep)
+        .arg(format!("{out}/real"))
+        .output();
+    assert!(real.unwrap().stdout.is_empty());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn lint_fix_refuses_outputs_that_replace_other_inputs() {
+    let dir = out_dir("outputs-over-inputs");
+    copies(&dir, &["in/a.png", "in/sub/a.png"]);
+    let before = fs::read(dir.join("in/sub/a.png")).unwrap();
+    let output = octo_in(&dir, &["lint", "in", "--fix", "--out-dir", "in/sub"]);
+    assert_error(
+        &output,
+        "octo: in/sub/a.png: in/a.png would be written here and replace the input in/sub/a.png; \
+         use another folder",
+    );
+    assert_eq!(fs::read(dir.join("in/sub/a.png")).unwrap(), before);
+    // A file that replaces itself is fine.
+    let output = octo_in(&dir, &["lint", "in", "--fix", "--out-dir", "in"]);
+    assert_ne!(output.status.code(), Some(2));
+    assert_ne!(fs::read(dir.join("in/sub/a.png")).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn outputs_that_link_to_one_file_are_an_error() {
+    let dir = out_dir("linked-outputs");
+    copies(&dir, &["a.png", "b.png"]);
+    fs::create_dir(dir.join("out")).unwrap();
+    fs::write(dir.join("out/z"), b"old").unwrap();
+    for link in ["a.hex", "b.hex", "a.png", "b.png"] {
+        std::os::unix::fs::symlink("z", dir.join("out").join(link)).unwrap();
+    }
+    let reason = |kind: &str| {
+        format!(
+            "octo: out/a.{kind}: a.png would be written here and b.png to out/b.{kind}, which is \
+             the same file; rename one or use another folder"
+        )
+    };
+    let convert = [
+        "convert",
+        "a.png",
+        "b.png",
+        "--to",
+        "hex",
+        "--out-dir",
+        "out",
+    ];
+    assert_error(&octo_in(&dir, &convert), &reason("hex"));
+    let fix = ["lint", "a.png", "b.png", "--fix", "--out-dir", "out"];
+    assert_error(&octo_in(&dir, &fix), &reason("png"));
+    assert_eq!(read(&dir.join("out/z")), b"old");
+
+    fs::write(dir.join("s.png"), b"old").unwrap();
+    std::os::unix::fs::symlink("s.png", dir.join("s.json")).unwrap();
+    let export = [
+        "export", "sheet", "a.png", "--out", "s.png", "--json", "s.json",
+    ];
+    assert_error(
+        &octo_in(&dir, &export),
+        "octo: s.json: is the same file as s.png",
+    );
+    assert_eq!(read(&dir.join("s.png")), b"old");
+}
+
+/// Stripes on which a double moves by one pixel per pass.
+#[test]
+fn lint_fix_follows_a_double_along_stripes() {
+    let path = out_dir("lint-fix-stripes").join("stripes.png");
+    for width in [64u32, 200] {
+        let mut image = IndexedBuffer::new(width, 2, 0).unwrap();
+        for x in 0..width {
+            image.set(x, 0, (x % 2) as u8).unwrap();
+            image.set(x, 1, (x % 2) as u8).unwrap();
+        }
+        image.set(width - 1, 0, 0).unwrap();
+        image.set(width - 2, 1, 1).unwrap();
+        let palette =
+            Palette::new(vec![Rgba8::opaque(0, 0, 0), Rgba8::opaque(255, 255, 255)]).unwrap();
+        write_indexed(&path, &image, &palette);
+        assert_ok(&octo(&["lint", "--fix", arg(&path)]), 0);
+    }
+}
+
+#[test]
+fn export_sheet_writes_both_files_or_none() {
+    let dir = out_dir("sheet-all-or-nothing");
+    copies(&dir, &["hero.png"]);
+    fs::create_dir(dir.join("folder.json")).unwrap();
+    fs::write(dir.join("old.png"), b"old").unwrap();
+    for (json, reason) in [
+        ("missing/s.json", "cannot write: no such file or directory"),
+        ("folder.json", "cannot write: is a directory"),
+    ] {
+        for out in ["sheet.png", "old.png"] {
+            let args = ["export", "sheet", "hero.png", "--out", out, "--json", json];
+            assert_error(&octo_in(&dir, &args), &format!("octo: {json}: {reason}"));
+        }
+    }
+    assert!(!dir.join("sheet.png").exists());
+    assert_eq!(read(&dir.join("old.png")), b"old");
+    // Nothing is left behind either.
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+}
+
+#[test]
+fn convert_writes_every_file_or_none() {
+    let dir = out_dir("convert-all-or-nothing");
+    copies(&dir, &["a.png", "b.png"]);
+    fs::create_dir_all(dir.join("out/b.hex")).unwrap();
+    let args = [
+        "convert",
+        "a.png",
+        "b.png",
+        "--to",
+        "hex",
+        "--out-dir",
+        "out",
+    ];
+    assert_error(
+        &octo_in(&dir, &args),
+        &format!(
+            "octo: {}: cannot write: is a directory",
+            Path::new("out").join("b.hex").display()
+        ),
+    );
+    assert_eq!(fs::read_dir(dir.join("out")).unwrap().count(), 1);
+}
+
+#[test]
+fn lint_needs_a_palette_for_off_palette() {
+    for args in [
+        &["--rules", "off-palette"][..],
+        &["--rules", "orphan-pixel,off-palette"],
+        &["--rules", "off-palette", "--format", "json"],
+        &["--rules", "off-palette", "--format", "sarif"],
+    ] {
+        let output = octo(&[&["lint", "lint"][..], args].concat());
+        assert_error(&output, "octo: --rules off-palette needs --palette FILE");
+        let document = stdout(&output);
+        assert_eq!(document.is_empty(), !args.contains(&"--format"));
+        assert_eq!(
+            document.contains("needs --palette FILE"),
+            !document.is_empty()
+        );
+    }
+}
+
+#[test]
+fn lint_fix_needs_only_one_run() {
+    let dir = out_dir("lint-fix-again");
+    let path = dir.join("noise.png");
+    let mut state = 7u32;
+    let mut again = 0;
+    for _ in 0..10 {
+        let pixels = (0..13 * 7)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 31) as u8
+            })
+            .collect();
+        let palette =
+            Palette::new(vec![Rgba8::opaque(0, 0, 0), Rgba8::opaque(255, 255, 255)]).unwrap();
+        write_indexed(
+            &path,
+            &IndexedBuffer::from_pixels(13, 7, pixels).unwrap(),
+            &palette,
+        );
+        octo(&["lint", "--fix", arg(&path)]);
+        let first = read(&path);
+        octo(&["lint", "--fix", arg(&path)]);
+        again += usize::from(read(&path) != first);
+    }
+    assert_eq!(again, 0, "files that a second run changed");
 }

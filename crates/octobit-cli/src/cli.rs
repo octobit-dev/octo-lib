@@ -109,7 +109,8 @@ pub struct LintArgs {
     #[arg(required = true, value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 
-    /// Skip this file, or every file below this folder. Repeat for more paths.
+    /// Skip this file, or every file below this folder. Repeat for more paths. A path that does
+    /// not exist or lies outside of the checked files prints a warning.
     #[arg(long, value_name = "PATH")]
     pub exclude: Vec<PathBuf>,
 
@@ -117,7 +118,8 @@ pub struct LintArgs {
     #[arg(long, value_enum, default_value_t = Format::Text)]
     pub format: Format,
 
-    /// Rules to run, separated by commas. All rules run by default.
+    /// Rules to run, separated by commas. All rules run by default; off-palette needs
+    /// --palette.
     #[arg(long, value_enum, value_delimiter = ',', value_name = "RULES")]
     pub rules: Vec<RuleName>,
 
@@ -135,8 +137,9 @@ pub struct LintArgs {
     ///
     /// Indexed PNGs get fixes for orphan pixels, doubles, unused and near-duplicate colors;
     /// RGBA PNGs for semi-transparent pixels, off-palette colors, orphan pixels and doubles.
-    /// Only files that change are written, as 8-bit indexed or RGBA PNGs: 16-bit and
-    /// grayscale depth and chunks such as pHYs, text and iCCP are not kept.
+    /// The fixes repeat until nothing changes. Only files that change are written, as 8-bit
+    /// indexed or RGBA PNGs: 16-bit and grayscale depth and chunks such as pHYs, text and iCCP
+    /// are not kept.
     #[arg(long)]
     pub fix: bool,
 
