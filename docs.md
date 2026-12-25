@@ -381,6 +381,8 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-24 | The npm package finds a crash by the module's state, which a crash leaves borrowed, and `init()` then starts a new one from the compiled file it kept; objects from before are invalid | calls that work pay almost nothing for it, and the page can go on without a reload |
 | 2026-12-24 | Canvases and masks in Python hold at most 64 Mi pixels, and a larger one is `out-of-memory`; npm has no such limit | the system promises more memory than it has, so a huge canvas would be killed later instead of failing, while a WebAssembly module ends at 4 GiB |
 | 2026-12-24 | The end of a Python step waits for reads in other threads, for which the module keeps the GIL on free-threaded Python, and new reads wait for it; other edits still raise `RuntimeError` | a failed end would leave the step open, and a thread that reads in a loop must not block it forever |
+| 2026-12-24 | `octo` compares output names without case and with accents split from their letters (`unicode-normalization`), on every system | macOS and Windows disks take such names for one file, and a script must not lose files only there; the rare pair a disk keeps apart is an error too |
+| 2026-12-24 | `octo lint --fix` runs every fix again until nothing changes, at most one pass per pixel and 32 more, and stops when an image comes back | a fixed pixel can make a new double, which can travel along stripes; a search on 24 sizes from 3x3 to 64x6 and 32x32 found images that need almost one pass for every 2 pixels, such as 62 on 32x4, and none that never ends |
 
 ## Links
 

@@ -62,7 +62,7 @@ impl fmt::Display for CliError {
 
 /// The same message for the common I/O errors on every platform; otherwise the system's
 /// message without its ` (os error N)` suffix, starting in lowercase.
-fn io_reason(error: &io::Error) -> String {
+pub fn io_reason(error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::NotFound => "no such file or directory".to_string(),
         io::ErrorKind::PermissionDenied => "permission denied".to_string(),

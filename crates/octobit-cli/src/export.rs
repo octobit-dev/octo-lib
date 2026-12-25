@@ -211,7 +211,8 @@ fn check_tags(tags: &[TagArg], count: usize) -> Result<(), CliError> {
 /// Runs `octo export sheet`. Frames that are all indexed PNGs with the same palette give an
 /// indexed sheet, with the first fully transparent palette color as the empty space. A
 /// palette without one gets a transparent color appended, and a full palette of 256 opaque
-/// colors gives an RGBA sheet. Any other frames give an RGBA sheet.
+/// colors gives an RGBA sheet. Any other frames give an RGBA sheet. Either the sheet and its
+/// JSON are both written or neither is.
 pub fn sheet(args: &SheetArgs) -> Result<(), CliError> {
     files::expect_png(&args.out)?;
     if let Some(json) = &args.json
@@ -274,7 +275,14 @@ pub fn sheet(args: &SheetArgs) -> Result<(), CliError> {
             (Image::rgba(sheet.image), sheet.meta)
         }
     };
-    files::write_png(&args.out, &image)?;
+    let png = files::encode_png(&args.out, &image)?;
+    files::check_inputs(
+        [Some(&args.out), args.json.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(PathBuf::as_path),
+        args.frames.iter().map(PathBuf::as_path),
+    )?;
 
     if let Some(json_path) = &args.json {
         let file_name = args
@@ -292,9 +300,9 @@ pub fn sheet(args: &SheetArgs) -> Result<(), CliError> {
         let json = meta
             .to_json(&options)
             .map_err(|e| CliError::file(json_path, e))?;
-        files::write(json_path, json.as_bytes())?;
+        return files::write_all(&[(&args.out, &png), (json_path, json.as_bytes())]);
     }
-    Ok(())
+    files::write(&args.out, &png)
 }
 
 /// The palette of an indexed sheet and its transparent index: the first color with alpha 0,
@@ -384,6 +392,10 @@ pub fn gif(args: &GifArgs) -> Result<(), CliError> {
         }
         None => png_gif(&read_pngs(&args.frames)?, args)?,
     };
+    files::check_inputs(
+        [args.out.as_path()],
+        args.frames.iter().map(PathBuf::as_path),
+    )?;
     files::write(&args.out, &bytes)
 }
 

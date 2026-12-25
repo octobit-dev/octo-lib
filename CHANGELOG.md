@@ -32,6 +32,12 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `@octobit-dev/lib`: the types need TypeScript 5.7, and returned arrays fit `new ImageData()` and `new Blob()` in TypeScript 5.9 and newer.
 - `octobit` on PyPI: canvases, masks and the images `Template` and the `write_` methods take raise `OctoError` with the code `out-of-memory` above 64 Mi pixels; a size such as 1000000x1000000 filled the memory.
 - `octobit` on PyPI: a `remap` value outside 0 to 255 has the code `index-out-of-palette`.
+- `octobit-cli`: `octo lint --rules off-palette` without `--palette` is an error with exit code 2; it checked nothing and passed.
+- `octobit-cli`: two outputs in one folder whose names differ only by case or by how an accent is encoded are an error on every system; on macOS one file replaced the other.
+- `octobit-cli`: an output that would replace another input or a palette is an error, as with `octo lint art --fix --out-dir art/sub`, which replaced files before reading them, or `octo export sheet a.png b.png --out b.png`.
+- `octobit-cli`: `octo lint --fix` repeats its fixes until nothing changes, so a second run finds nothing more to fix.
+- `octobit-cli`: `octo lint` checks a file once, however many paths and symbolic links lead to it.
+- `octobit-cli`: `octo lint --exclude` works for every way to write a path, and warns when the path does not exist or lies outside of the checked files.
 
 ### Fixed
 
@@ -46,6 +52,7 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `@octobit-dev/lib`: names and texts keep a leading byte order mark, and `step()` throws the error of its callback even when the step cannot end.
 - `octobit` on PyPI: `end_step` and leaving a `step` block wait while another thread runs `composite` or `write_octo`, instead of raising and leaving the step open.
 - `octobit` on PyPI: misaligned arrays work, and lists with integers outside int64 raise `OctoError`.
+- `octobit-cli`: when one output cannot be written, or two are links to one file, `octo convert` and `octo export sheet` write none; they left the earlier ones behind.
 - All packages: palette files with lone `\r` line ends are read.
 - `octobit-tools`: a pointer move that fails keeps the last corner of a pixel-perfect stroke and the last preview of a shape.
 

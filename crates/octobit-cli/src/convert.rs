@@ -30,7 +30,8 @@ struct Output<'a> {
 }
 
 /// Runs `octo convert`. Every input is converted in memory first, so a conversion error in
-/// any of them, or two outputs with one path, leaves every file as it was.
+/// any of them, two outputs with one path or an output that cannot be written leaves every
+/// file as it was.
 pub fn run(args: &ConvertArgs) -> Result<(), CliError> {
     let jobs = jobs(args)?;
     check_options(args, &jobs)?;
@@ -38,14 +39,19 @@ pub fn run(args: &ConvertArgs) -> Result<(), CliError> {
     for job in &jobs {
         outputs.extend(convert(args, job)?);
     }
-    check_collisions(&outputs)?;
+    files::check_collisions(outputs.iter().map(|o| (o.path.as_path(), o.input)))?;
+    files::check_inputs(
+        outputs.iter().map(|o| o.path.as_path()),
+        args.palette.as_deref(),
+    )?;
     if let Some(dir) = &args.out_dir {
         std::fs::create_dir_all(dir).map_err(|e| CliError::write(dir, &e))?;
     }
-    for output in &outputs {
-        files::write(&output.path, &output.bytes)?;
-    }
-    Ok(())
+    let files: Vec<(&Path, &[u8])> = outputs
+        .iter()
+        .map(|o| (o.path.as_path(), o.bytes.as_slice()))
+        .collect();
+    files::write_all(&files)
 }
 
 /// The inputs and outputs: the two paths of the two-argument form, or every input with an
@@ -289,30 +295,6 @@ fn numbered_path(path: &Path, frame: usize) -> PathBuf {
         }
     };
     path.with_file_name(name)
-}
-
-/// Fails if two outputs have the same path.
-fn check_collisions(outputs: &[Output<'_>]) -> Result<(), CliError> {
-    let mut paths: Vec<(&Path, &Path)> = outputs
-        .iter()
-        .map(|o| (o.path.as_path(), o.input))
-        .collect();
-    paths.sort();
-    for pair in paths.windows(2) {
-        if let [(a, first), (b, second)] = pair
-            && a == b
-        {
-            return Err(CliError::file(
-                a,
-                format!(
-                    "{} and {} would both be written here",
-                    first.display(),
-                    second.display()
-                ),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Returns the kind of a file `octo convert` handles, or the error for any other.

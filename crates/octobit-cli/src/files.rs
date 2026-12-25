@@ -1,17 +1,20 @@
 //! Reading and writing files: PNG images, palette files and `.octo` documents, chosen by
 //! extension.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use octobit_core::octo::{self, OctoError, ReadOptions};
 use octobit_core::{
     Document, IndexedBuffer, Palette, PixelFormat, Place, Rect, RgbaBuffer, palette_file, png,
 };
 
-use crate::error::CliError;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::error::{CliError, io_reason};
 
 /// Largest PNG file read, in bytes. The decoder also rejects images above 64 Mi pixels.
 const MAX_PNG_BYTES: u64 = 1 << 30;
@@ -94,40 +97,99 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, CliError> {
     Ok(bytes)
 }
 
-/// Writes `bytes` to `path` without ever leaving it half written: the bytes go to a new
-/// file in the same folder, which then replaces `path`. A failed write, for example on a
-/// full disk, leaves `path` as it was and removes the new file. A symbolic link is
-/// followed, so the file it points to is replaced. An existing file keeps its permissions,
-/// but it is refused if it cannot be opened for writing, as a read-only file cannot.
-///
-/// The replacement is a new file: it breaks hard links to the old one and does not keep
-/// its owner or extended attributes.
-///
-/// A file size limit, such as `ulimit -f`, ends the process with SIGXFSZ when the new file
-/// reaches it. That signal cannot be caught without `unsafe` code, so the process ends with
-/// no message and can leave the new, partial `.octo-*.tmp` file behind; `path` stays as it
-/// was.
+/// Writes `bytes` to `path` as [`write_all`] does.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let target = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            fs::canonicalize(path).map_err(|e| CliError::write(path, &e))?
-        }
-        _ => path.to_path_buf(),
-    };
-    check_writable(&target).map_err(|e| CliError::write(path, &e))?;
-    let (temp, file) = create_temp(&target).map_err(|e| CliError::write(path, &e))?;
-    let result = fill(file, &target, bytes).and_then(|()| fs::rename(&temp, &target));
-    result.map_err(|e| {
-        // The new file is only a leftover now; a failure to remove it changes nothing.
-        let _ = fs::remove_file(&temp);
-        CliError::write(path, &e)
-    })
+    write_all(&[(path, bytes)])
 }
 
-/// Fails if `target` is an existing file that cannot be opened for writing, for example a
-/// read-only one. The rename would replace it anyway, which a plain write would not.
+/// Writes every file or none, and never leaves one half written: the bytes go to a new file in
+/// the same folder as each path, and only when all of them are on disk do they replace the
+/// paths. If a file cannot be written, for example on a full disk or into a missing folder,
+/// every path stays as it was and the new files are removed. Only a replacement that fails
+/// after another one succeeded, which the checks before make unlikely, leaves some files
+/// written.
+///
+/// A symbolic link is followed, so the file it points to is replaced. An existing file keeps
+/// its permissions, but it is refused if it cannot be opened for writing, as a read-only file
+/// cannot. The replacement is a new file: it breaks hard links to the old one and does not
+/// keep its owner or extended attributes.
+///
+/// Two paths that lead to one file are an error, because one would replace the other.
+///
+/// A signal, such as SIGTERM, or SIGXFSZ from a file size limit, ends the process with no
+/// message and can leave the new `.octo-*.tmp` files behind, because it cannot be caught
+/// without `unsafe` code. While they are written, the paths stay as they were.
+pub fn write_all(files: &[(&Path, &[u8])]) -> Result<(), CliError> {
+    let mut targets = HashMap::new();
+    for (path, _) in files {
+        if let Some(first) = targets.insert(file_key(path)?, path) {
+            let reason = format!("is the same file as {}", first.display());
+            return Err(CliError::file(path, reason));
+        }
+    }
+    let mut ready = Vec::new();
+    let result = files
+        .iter()
+        .zip(0..)
+        .try_for_each(|(&(path, bytes), number)| {
+            prepare(path, bytes, number, &mut ready).map_err(|e| CliError::write(path, &e))
+        })
+        .and_then(|()| {
+            ready.iter().try_for_each(|new| {
+                fs::rename(&new.temp, &new.target).map_err(|e| CliError::write(new.path, &e))
+            })
+        });
+    if result.is_err() {
+        for new in &ready {
+            // Only a leftover now, or already renamed; a failure to remove it changes nothing.
+            let _ = fs::remove_file(&new.temp);
+        }
+    }
+    result
+}
+
+/// A file with its new bytes on disk, ready to replace the old one.
+struct Ready<'a> {
+    /// The path as given, for errors.
+    path: &'a Path,
+    /// The new file.
+    temp: PathBuf,
+    /// The file to replace: `path`, or the file it links to.
+    target: PathBuf,
+}
+
+/// Writes `bytes` to a new file next to `path` and adds it to `ready`, also when the write
+/// fails, so that the caller can remove it. `number` makes its name differ from the others.
+fn prepare<'a>(
+    path: &'a Path,
+    bytes: &[u8],
+    number: u32,
+    ready: &mut Vec<Ready<'a>>,
+) -> io::Result<()> {
+    // Only the replacement would notice the separator, after other files are replaced.
+    if path.to_string_lossy().ends_with(std::path::is_separator) {
+        return Err(io::ErrorKind::IsADirectory.into());
+    }
+    let target = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    check_writable(&target)?;
+    let (temp, file) = create_temp(&target, number)?;
+    ready.push(Ready {
+        path,
+        temp,
+        target: target.clone(),
+    });
+    fill(file, &target, bytes)
+}
+
+/// Fails if `target` is a folder or an existing file that cannot be opened for writing, for
+/// example a read-only one. The rename would replace that file anyway, which a plain write
+/// would not.
 fn check_writable(target: &Path) -> io::Result<()> {
     match fs::metadata(target) {
+        Ok(metadata) if metadata.is_dir() => Err(io::ErrorKind::IsADirectory.into()),
         // Opening without truncating changes nothing. Only regular files are opened,
         // because opening a FIFO for writing waits for a reader.
         Ok(metadata) if metadata.is_file() => OpenOptions::new().write(true).open(target).map(drop),
@@ -135,13 +197,15 @@ fn check_writable(target: &Path) -> io::Result<()> {
     }
 }
 
-/// Creates a new file next to `target` that no other file has. The name does not depend on
-/// the name of `target`, so a target name near the system's length limit still works.
-fn create_temp(target: &Path) -> io::Result<(PathBuf, File)> {
+/// Creates a new file next to `target` that no other file has, with the first free number
+/// from `number` on in its name. The name does not depend on the name of `target`, so a
+/// target name near the system's length limit still works.
+fn create_temp(target: &Path, number: u32) -> io::Result<(PathBuf, File)> {
     let dir = target.parent().unwrap_or(Path::new(""));
     let mut attempt = 0u32;
     loop {
-        let temp = dir.join(format!(".octo-{}-{attempt}.tmp", std::process::id()));
+        let number = u64::from(number) + u64::from(attempt);
+        let temp = dir.join(format!(".octo-{}-{number}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&temp) {
             Ok(file) => return Ok((temp, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
@@ -149,6 +213,175 @@ fn create_temp(target: &Path) -> io::Result<(PathBuf, File)> {
             }
             Err(error) => return Err(error),
         }
+    }
+}
+
+/// Fails if two of `outputs`, pairs of an output path and its input, are the same file, also
+/// through links and on a disk that ignores case or how accents are encoded. The check is the
+/// same on every system, so a command that works on one does not lose files on another. Also
+/// fails if one is a folder that another one needs, or the file of another input, which may
+/// not be read yet.
+pub fn check_collisions<'a>(
+    outputs: impl IntoIterator<Item = (&'a Path, &'a Path)>,
+) -> Result<(), CliError> {
+    let mut outputs = outputs
+        .into_iter()
+        .map(|(output, input)| Ok((file_key(output)?, output, input)))
+        .collect::<Result<Vec<(OsString, &Path, &Path)>, CliError>>()?;
+    outputs.sort();
+    for pair in outputs.windows(2) {
+        if let [(a_key, a, first), (b_key, b, second)] = pair
+            && a_key == b_key
+        {
+            let (first, second) = (first.display(), second.display());
+            let reason = if a == b {
+                format!("{first} and {second} would both be written here")
+            } else {
+                let systems = match resolved(a).ok() == resolved(b).ok() {
+                    true => "",
+                    false => " on some systems",
+                };
+                format!(
+                    "{first} would be written here and {second} to {}, which is the same \
+                     file{systems}; rename one or use another folder",
+                    b.display()
+                )
+            };
+            return Err(CliError::file(a, reason));
+        }
+    }
+    let inputs = outputs
+        .iter()
+        .map(|&(_, _, input)| Ok((file_key(input)?, input)))
+        .collect::<Result<HashMap<OsString, &Path>, CliError>>()?;
+    let files: HashMap<&Path, (&Path, &Path)> = outputs
+        .iter()
+        .map(|(key, output, input)| (Path::new(key), (*output, *input)))
+        .collect();
+    for (key, output, input) in &outputs {
+        if let Some(other) = inputs.get(key)
+            && file_key(input)? != *key
+        {
+            let (input, other) = (input.display(), other.display());
+            let reason = format!(
+                "{input} would be written here and replace the input {other}; use another folder"
+            );
+            return Err(CliError::file(output, reason));
+        }
+        let mut folders = Path::new(key).ancestors().skip(1);
+        if let Some((folder, first)) = folders.find_map(|folder| files.get(folder)) {
+            let reason = format!(
+                "{} would be written here, but {} needs a folder of this name; rename one",
+                first.display(),
+                input.display()
+            );
+            return Err(CliError::file(folder, reason));
+        }
+    }
+    Ok(())
+}
+
+/// Fails if one of `outputs` is the file of one of `inputs`, which it would replace.
+pub fn check_inputs<'a>(
+    outputs: impl IntoIterator<Item = &'a Path>,
+    inputs: impl IntoIterator<Item = &'a Path>,
+) -> Result<(), CliError> {
+    let inputs = inputs
+        .into_iter()
+        .map(file_key)
+        .collect::<Result<HashSet<OsString>, CliError>>()?;
+    for output in outputs {
+        if inputs.contains(&file_key(output)?) {
+            let reason = "is an input too and would be replaced; use another name or folder";
+            return Err(CliError::file(output, reason));
+        }
+    }
+    Ok(())
+}
+
+/// A key that is equal for two paths of one file, also when it does not exist yet.
+fn file_key(path: &Path) -> Result<OsString, CliError> {
+    let resolved = resolved(path).map_err(|e| CliError::file(path, io_reason(&e)))?;
+    Ok(folded(&resolved))
+}
+
+/// The path without links, `.` and `..`, also where it does not exist yet: a link to a missing
+/// file or folder counts as that one, because a write can create it later.
+///
+/// Fails if a part cannot be looked at for a reason that a write may not run into, such as a
+/// path that is too long only as an absolute one.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    // Windows leaves out `..`, and dots and spaces at the end of a name, before it looks at
+    // links; other systems follow the links first.
+    let path = match cfg!(windows) {
+        true => &std::path::absolute(path)?,
+        false => path,
+    };
+    let mut found = fs::canonicalize(".").unwrap_or_default();
+    // The parts still to walk, the next one last.
+    let mut rest: Vec<OsString> = parts(path);
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            found.pop();
+            continue;
+        }
+        found.push(&part);
+        // A write fails on a circle of links, so what is left of one does not matter.
+        if links < MAX_LINKS && is_link(&found)? {
+            let target = fs::read_link(&found)?;
+            links += 1;
+            found.pop();
+            rest.extend(parts(&target));
+        }
+    }
+    // One folder can still have several names, such as short ones on Windows.
+    for folder in found.ancestors() {
+        if let (Ok(real), Ok(end)) = (fs::canonicalize(folder), found.strip_prefix(folder)) {
+            return Ok(real.components().chain(end.components()).collect());
+        }
+    }
+    Ok(found)
+}
+
+/// Whether `path` is a link. What does not exist or may not be looked at is none, because a
+/// write cannot follow it either.
+fn is_link(path: &Path) -> io::Result<bool> {
+    use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_symlink()),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory | PermissionDenied) => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// How many links [`resolved`] follows in one path, as many as Linux.
+const MAX_LINKS: u32 = 40;
+
+/// The parts of a path without `.`, the last one first. The root is a part too, and pushing it
+/// onto a path replaces that path.
+fn parts(path: &Path) -> Vec<OsString> {
+    path.components()
+        .rev()
+        .filter(|part| *part != Component::CurDir)
+        .map(|part| part.as_os_str().to_owned())
+        .collect()
+}
+
+/// A path in a form that is equal for two names that macOS or Windows takes for one: without
+/// case, and with accents split from their letters. Upper case joins letters that lower case
+/// alone keeps apart, such as the long s and s. In a name that is not Unicode, only ASCII
+/// letters lose their case.
+fn folded(path: &Path) -> OsString {
+    match path.to_str() {
+        Some(text) => {
+            let split: String = text.nfd().collect();
+            let folded = split.to_lowercase().to_uppercase().to_lowercase();
+            folded.nfd().collect::<String>().into()
+        }
+        None => path.as_os_str().to_ascii_lowercase(),
     }
 }
 
@@ -165,7 +398,7 @@ fn fill(mut file: File, target: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// A decoded PNG: its RGBA pixels, and for an indexed PNG also its indices and palette.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     /// The pixels as RGBA, for every PNG.
     pub rgba: RgbaBuffer,
@@ -515,6 +748,115 @@ mod tests {
             assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         }
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolved_paths_may_end_in_folders_that_do_not_exist() {
+        let here = fs::canonicalize(".").unwrap();
+        for (path, expected) in [
+            ("", ""),
+            (".", ""),
+            ("src", "src"),
+            ("src/../src/files.rs", "src/files.rs"),
+            ("none.png", "none.png"),
+            ("./src/none/a/hero.png", "src/none/a/hero.png"),
+            ("src/none/../a/./hero.png", "src/a/hero.png"),
+        ] {
+            assert_eq!(
+                resolved(Path::new(path)).unwrap(),
+                here.join(expected),
+                "{path}"
+            );
+        }
+        let outside = here.join("none/hero.png");
+        assert_eq!(resolved(&outside).unwrap(), outside);
+    }
+
+    #[test]
+    fn folded_paths_join_names_that_some_disks_join() {
+        let same = |a: &str, b: &str| folded(Path::new(a)) == folded(Path::new(b));
+        for (a, b) in [
+            ("out/hero.png", "OUT/Hero.PNG"),
+            ("\u{f3}", "O\u{301}"),
+            ("\u{df}", "SS"),
+            ("\u{df}", "\u{1e9e}"),
+            ("\u{17f}", "s"),
+            ("\u{3c2}", "\u{3c3}"),
+            ("\u{212b}", "a\u{30a}"),
+            ("\u{fb01}", "FI"),
+            ("\u{130}", "i\u{307}"),
+            ("\u{1fb3}", "\u{391}\u{399}"),
+        ] {
+            assert!(same(a, b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("a", "b"),
+            ("o", "\u{f3}"),
+            ("l", "\u{142}"),
+            ("a/b", "a_b"),
+        ] {
+            assert!(!same(a, b), "{a} {b}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn folded_paths_keep_names_that_are_not_utf8_apart() {
+        use std::os::unix::ffi::OsStrExt;
+        let key = |bytes: &[u8]| folded(Path::new(OsStr::from_bytes(bytes)));
+        assert_eq!(key(b"A\xff"), key(b"a\xff"));
+        assert_ne!(key(b"a\xff"), key(b"a\xfe"));
+    }
+
+    #[test]
+    fn collisions_name_both_inputs() {
+        let check = |outputs: &[(&'static str, &'static str)]| {
+            check_collisions(outputs.iter().map(|&(o, i)| (Path::new(o), Path::new(i))))
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            check(&[("o/x.png", "a/x.png"), ("o/y.png", "b/y.png")]),
+            Ok(())
+        );
+        assert_eq!(
+            check(&[("o/x.png", "b/x.png"), ("o/x.png", "a/x.png")]).unwrap_err(),
+            "o/x.png: a/x.png and b/x.png would both be written here"
+        );
+        assert_eq!(
+            check(&[
+                ("o/x.png", "a/x.png"),
+                ("o/y.png", "y"),
+                ("o/X.png", "b/X.png")
+            ])
+            .unwrap_err(),
+            "o/X.png: b/X.png would be written here and a/x.png to o/x.png, which is the same \
+             file on some systems; rename one or use another folder"
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn write_all_writes_every_file_or_none() {
+        let dir = std::env::temp_dir().join(format!("octo-write-all-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // More files than one name has numbers to try.
+        let paths: Vec<PathBuf> = (0..150).map(|i| dir.join(format!("{i}.png"))).collect();
+        let with = |bytes: &'static [u8]| paths.iter().map(move |p| (p.as_path(), bytes));
+        write_all(&with(b"one").collect::<Vec<_>>()).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 150);
+
+        let missing = dir.join("missing/x.png");
+        let files: Vec<_> = with(b"two")
+            .chain([(missing.as_path(), &b"two"[..])])
+            .collect();
+        assert_eq!(
+            write_all(&files).unwrap_err(),
+            CliError::write(&missing, &io::Error::from(io::ErrorKind::NotFound))
+        );
+        assert!(paths.iter().all(|p| fs::read(p).unwrap() == b"one"));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 150);
         fs::remove_dir_all(&dir).unwrap();
     }
 
