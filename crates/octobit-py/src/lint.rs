@@ -8,7 +8,7 @@ use octobit_lint::{Finding, PaletteFinding, PaletteFix, RgbaChange, Rule};
 
 use crate::arrays;
 use crate::canvas::{PyCanvas, palette_index};
-use crate::errors::{Code, error};
+use crate::errors::{Code, error, octo_error};
 use crate::palette::PyPalette;
 
 /// The new palette and the remap table that a palette fix returns.
@@ -86,7 +86,8 @@ pub fn orphan_pixels<'py>(
     py: Python<'py>,
     canvas: &PyCanvas,
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
-    positions(py, &octobit_lint::orphan_pixels(&canvas.pixels))
+    let findings = octobit_lint::orphan_pixels(&canvas.pixels).map_err(octo_error)?;
+    positions(py, &findings)
 }
 
 /// Finds doubles: the corner pixel of an L in a 1-pixel line, which makes the line look 2
@@ -97,7 +98,8 @@ pub fn double_pixels<'py>(
     py: Python<'py>,
     canvas: &PyCanvas,
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
-    positions(py, &octobit_lint::double_pixels(&canvas.pixels))
+    let findings = octobit_lint::double_pixels(&canvas.pixels).map_err(octo_error)?;
+    positions(py, &findings)
 }
 
 /// Finds pixels of `image`, a NumPy `uint8` RGBA array of shape `(h, w, 4)`, whose exact
@@ -110,8 +112,9 @@ pub fn off_palette<'py>(
     image: &Bound<'_, PyAny>,
     palette: &PyPalette,
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
-    let image = arrays::rgba_image(image)?;
-    positions(py, &octobit_lint::off_palette(&image, &palette.0))
+    let image = arrays::rgba_image(image, arrays::any_size)?;
+    let findings = octobit_lint::off_palette(&image, &palette.0).map_err(octo_error)?;
+    positions(py, &findings)
 }
 
 /// Finds pixels of `image`, a NumPy `uint8` RGBA array of shape `(h, w, 4)`, with alpha
@@ -122,8 +125,9 @@ pub fn semi_transparent_pixels<'py>(
     py: Python<'py>,
     image: &Bound<'_, PyAny>,
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
-    let image = arrays::rgba_image(image)?;
-    positions(py, &octobit_lint::semi_transparent_pixels(&image))
+    let image = arrays::rgba_image(image, arrays::any_size)?;
+    let findings = octobit_lint::semi_transparent_pixels(&image).map_err(octo_error)?;
+    positions(py, &findings)
 }
 
 /// Finds the palette indices that no pixel of `canvas` uses. Returns a NumPy `uint32` array
@@ -164,7 +168,7 @@ pub fn near_duplicate_colors<'py>(
     } else {
         narrow
     };
-    let findings = octobit_lint::near_duplicate_colors(&palette.0, narrow);
+    let findings = octobit_lint::near_duplicate_colors(&palette.0, narrow).map_err(octo_error)?;
     let pairs = findings
         .iter()
         .map(|f| (u32::from(f.index), u32::from(f.other.unwrap_or(f.index))));
@@ -183,7 +187,7 @@ pub fn fix_orphan_pixels<'py>(
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
     let (width, height) = (canvas.pixels.width(), canvas.pixels.height());
     let findings = pixel_findings(findings, Rule::OrphanPixel, width, height)?;
-    let changes = octobit_lint::fix_orphan_pixels(&canvas.pixels, &findings);
+    let changes = octobit_lint::fix_orphan_pixels(&canvas.pixels, &findings).map_err(octo_error)?;
     arrays::changes_table(py, &changes)
 }
 
@@ -200,7 +204,7 @@ pub fn fix_double_pixels<'py>(
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
     let (width, height) = (canvas.pixels.width(), canvas.pixels.height());
     let findings = pixel_findings(findings, Rule::DoublePixel, width, height)?;
-    let changes = octobit_lint::fix_double_pixels(&canvas.pixels, &findings);
+    let changes = octobit_lint::fix_double_pixels(&canvas.pixels, &findings).map_err(octo_error)?;
     arrays::changes_table(py, &changes)
 }
 
@@ -216,12 +220,11 @@ pub fn fix_off_palette<'py>(
     palette: &PyPalette,
     findings: &Bound<'_, PyAny>,
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
-    let image = arrays::rgba_image(image)?;
+    let image = arrays::rgba_image(image, arrays::any_size)?;
     let findings = pixel_findings(findings, Rule::OffPalette, image.width(), image.height())?;
-    rgba_changes(
-        py,
-        &octobit_lint::fix_off_palette(&image, &palette.0, &findings),
-    )
+    let changes =
+        octobit_lint::fix_off_palette(&image, &palette.0, &findings).map_err(octo_error)?;
+    rgba_changes(py, &changes)
 }
 
 /// Returns the changes that fix semi-transparent findings of `image`, `(x, y)` rows as
@@ -234,13 +237,12 @@ pub fn fix_semi_transparent_pixels<'py>(
     image: &Bound<'_, PyAny>,
     findings: &Bound<'_, PyAny>,
 ) -> PyResult<Bound<'py, PyArray2<u32>>> {
-    let image = arrays::rgba_image(image)?;
+    let image = arrays::rgba_image(image, arrays::any_size)?;
     let rule = Rule::SemiTransparentPixel;
     let findings = pixel_findings(findings, rule, image.width(), image.height())?;
-    rgba_changes(
-        py,
-        &octobit_lint::fix_semi_transparent_pixels(&image, &findings),
-    )
+    let changes =
+        octobit_lint::fix_semi_transparent_pixels(&image, &findings).map_err(octo_error)?;
+    rgba_changes(py, &changes)
 }
 
 /// Returns `palette` without the unused colors in `findings`, palette indices as

@@ -8,7 +8,7 @@ mod document;
 #[cfg(feature = "canvas")]
 pub(crate) use canvas::Canvas;
 
-use octobit_core::{Palette, Rgba8};
+use octobit_core::{MAX_COLORS, Palette, Rgba8};
 
 use crate::Code;
 use crate::table::Table;
@@ -95,6 +95,10 @@ impl State {
             .ok_or(Code::InvalidArgument)?;
         let bytes = self.input.get(start..end).ok_or(Code::InvalidArgument)?;
         let (colors, _) = bytes.as_chunks::<4>();
+        // Checked first, because a long list may not fit in memory twice.
+        if colors.len() > MAX_COLORS {
+            return Err(Code::InvalidPalette);
+        }
         Ok(Palette::new(
             colors
                 .iter()
@@ -109,6 +113,25 @@ fn palette_len(colors: u32) -> Result<usize, Code> {
     (colors as usize)
         .checked_mul(4)
         .ok_or(Code::InvalidArgument)
+}
+
+/// Room for the small lists, strings and errors of one call, whose allocations nobody checks.
+pub(crate) const SMALL: usize = 64 << 10;
+
+/// Checks that `bytes` can be allocated now, so that small allocations of that size together
+/// succeed after it.
+#[inline(never)]
+pub(crate) fn room(bytes: usize) -> Result<(), Code> {
+    let mut block: Vec<u8> = Vec::new();
+    reserve(&mut block, bytes)?;
+    // Without this the compiler removes the allocation.
+    std::hint::black_box(&mut block);
+    Ok(())
+}
+
+/// Makes room for `len` more items.
+fn reserve<T>(list: &mut Vec<T>, len: usize) -> Result<(), Code> {
+    list.try_reserve(len).map_err(|_| Code::OutOfMemory)
 }
 
 fn resize<T: Copy + Default>(buffer: &mut Vec<T>, len: usize) -> Result<(), Code> {

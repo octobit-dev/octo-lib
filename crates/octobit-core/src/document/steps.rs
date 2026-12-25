@@ -1,8 +1,10 @@
 //! Steps, undo and redo, and the cropping of images written in a step.
 
-use super::{Change, Document, DocumentError, TouchedImages, change, position};
+use super::{Change, Content, Document, DocumentError, Layer, TouchedImages, change, position};
+use crate::BufferError;
 use crate::history::{self, Buffer, Edit, Mark};
 use crate::image::Area;
+use crate::memory;
 
 /// Names one open step of a [`Document`], from [`Document::step_token`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,7 +77,7 @@ impl Document {
         else {
             return Ok(Vec::new());
         };
-        if let Err(error) = history::prepare(&mut edits) {
+        if let Err(error) = self.prepare(&mut edits) {
             self.history.put_back(edits);
             return Err(error.into());
         }
@@ -177,12 +179,20 @@ impl Document {
         let Some(mut edits) = self.history.take_since(mark) else {
             return;
         };
-        if history::prepare(&mut edits).is_err() {
+        if self.prepare(&mut edits).is_err() {
             self.history.put_back(edits);
             return;
         }
         history::apply_step(edits, &mut self.model);
         self.touched = touched;
+    }
+
+    /// Allocates what applying a step needs, as [`history::prepare`] does, and checks that its
+    /// lists fit too.
+    fn prepare(&self, step: &mut [Edit]) -> Result<(), BufferError> {
+        history::prepare(step)?;
+        self.check_room(step.len(), 8 * size_of::<Edit>())
+            .inspect_err(|_| history::release(step))
     }
 
     /// Undoes the last step and returns what changed, or no changes if there is nothing to
@@ -197,7 +207,7 @@ impl Document {
         let Some(mut step) = self.history.pop_undo() else {
             return Ok(Vec::new());
         };
-        if let Err(error) = history::prepare(&mut step) {
+        if let Err(error) = self.prepare(&mut step) {
             self.history.unpop_undo(step);
             return Err(error.into());
         }
@@ -218,7 +228,7 @@ impl Document {
         let Some(mut step) = self.history.pop_redo() else {
             return Ok(Vec::new());
         };
-        if let Err(error) = history::prepare(&mut step) {
+        if let Err(error) = self.prepare(&mut step) {
             self.history.push_redo(step);
             return Err(error.into());
         }
@@ -312,6 +322,42 @@ impl Document {
         if !matches!(inverse, Edit::Nothing) {
             self.history.record(inverse);
         }
+    }
+
+    /// Checks that the small lists and map nodes of an edit fit in memory: the changes, the
+    /// step, and the cels, layers and frames that move, and besides them `count` items of
+    /// `size` bytes. Call it after the pixels of the edit are allocated and before the document
+    /// changes.
+    pub(super) fn check_room(&self, count: usize, size: usize) -> Result<(), BufferError> {
+        // The sizes take time to add up, and only WebAssembly checks them.
+        if !cfg!(target_family = "wasm") {
+            return Ok(());
+        }
+        let mut cels = 0;
+        for layer in self.model.layers.values() {
+            if let Content::Pixel(pixels) = &layer.content {
+                cels += pixels.cels.len();
+            }
+        }
+        memory::room(&[
+            (count, size),
+            (self.model.layers.len(), 3 * size_of::<Layer>()),
+            (cels, 256),
+            (self.model.durations.len(), 36),
+            (self.history.growth(), size_of::<Edit>()),
+        ])
+        .map_err(|_| BufferError::TooLarge {
+            width: self.model.width,
+            height: self.model.height,
+        })
+    }
+
+    /// Applies one edit as its own step and returns what changed. If memory runs out it
+    /// changes nothing.
+    #[cfg_attr(target_family = "wasm", inline(never))]
+    pub(super) fn try_record_one(&mut self, edit: Edit) -> Result<Vec<Change>, DocumentError> {
+        self.check_room(0, 0)?;
+        Ok(self.record_one(edit))
     }
 
     /// Applies one edit as its own step and returns what changed.

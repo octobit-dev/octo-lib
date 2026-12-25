@@ -171,7 +171,7 @@ fn template_progress_marks_remaining_pixels() {
     canvas.set(12, 10, 0).unwrap();
 
     let template = Template::new(&image, 10, 8).skip(CLEAR);
-    let progress = template.progress(&canvas);
+    let progress = template.progress(&canvas).unwrap();
     assert_eq!(progress.total, 16 * 12 - 4);
     assert_eq!(progress.matched + progress.remaining.len(), progress.total);
 

@@ -6,12 +6,24 @@
 // Views are created for every read, because growing the memory detaches the old ones. The
 // helpers both entries share are in internal.js.
 
-import { OctoError, bind, choose, integer, integers, load, rgbaBytes } from './internal.js';
+import {
+  OctoError,
+  bind,
+  byteArray,
+  checkHome,
+  checkImage,
+  choose,
+  crashed,
+  decoder,
+  integer,
+  integers,
+  loader,
+  rgbaBytes,
+} from './internal.js';
 
 export { OctoError };
 
-let wasm = null;
-let loading = null;
+const engine = loader('octobit.wasm');
 
 const DITHER = { none: 0, bayer: 1, 'floyd-steinberg': 2 };
 const SHAPES = { full: 0, square: 1, circle: 2, triangle: 3 };
@@ -39,22 +51,13 @@ export const RULES = Object.freeze({
 export const NEAR_DUPLICATE_DISTANCE = 0.02;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 export function init(source = new URL('./octobit.wasm', import.meta.url)) {
-  loading ??= load(source, 'octobit.wasm').then(
-    (exports) => {
-      wasm = exports;
-    },
-    (error) => {
-      loading = null;
-      throw error;
-    },
-  );
-  return loading;
+  return engine.init(source);
 }
 
 function lib() {
+  const wasm = engine.current();
   if (wasm === null) {
     throw new Error('@octobit-dev/lib: await init() before the first call');
   }
@@ -63,19 +66,10 @@ function lib() {
 
 const { memory, address, output, words, check, owned, input, wordInput } = bind(lib);
 
-// Checks the size of an RGBA image.
-function imageSize(image) {
-  integer(image.width, 'image width');
-  integer(image.height, 'image height');
-}
-
 // Writes an RGBA image and, after it, palette colors into the byte input. Returns the number
 // of colors.
 function imageInput(image, palette = []) {
-  imageSize(image);
-  if (image.data.length !== image.width * image.height * 4) {
-    throw new RangeError('image data must hold width * height * 4 bytes');
-  }
+  checkImage(image, 4);
   const colors = rgbaBytes(palette);
   input(image.data, colors);
   return colors.length / 4;
@@ -85,6 +79,7 @@ const created = Symbol('created');
 
 export class Canvas {
   #handle;
+  #home = engine.current(); // the module that has the object
 
   /** @private Use Canvas.create, Canvas.decodePng or canvas.template. */
   constructor(token, handle) {
@@ -92,6 +87,11 @@ export class Canvas {
       throw new TypeError('use Canvas.create or Canvas.decodePng');
     }
     this.#handle = handle;
+  }
+
+  get #id() {
+    checkHome(this.#home, engine.current());
+    return this.#handle;
   }
 
   static create(width, height, palette) {
@@ -102,27 +102,28 @@ export class Canvas {
   }
 
   static decodePng(png) {
-    input(png);
-    return new Canvas(created, check(lib().octo_canvas_decode_png(png.length)));
+    const bytes = byteArray(png, 'Canvas.decodePng');
+    input(bytes);
+    return new Canvas(created, check(lib().octo_canvas_decode_png(bytes.length)));
   }
 
   get width() {
-    return check(lib().octo_canvas_width(this.#handle));
+    return check(lib().octo_canvas_width(this.#id));
   }
 
   get height() {
-    return check(lib().octo_canvas_height(this.#handle));
+    return check(lib().octo_canvas_height(this.#id));
   }
 
   get(x, y) {
     integer(x, 'x');
     integer(y, 'y');
-    return check(lib().octo_canvas_get(this.#handle, x, y));
+    return check(lib().octo_canvas_get(this.#id, x, y));
   }
 
   apply(changes) {
     const count = wordInput(changes, 3, 'changes');
-    if (check(lib().octo_canvas_apply(this.#handle, count)) === 0) {
+    if (check(lib().octo_canvas_apply(this.#id, count)) === 0) {
       return null;
     }
     const view = new DataView(memory(), address(lib().octo_output()), 16);
@@ -135,45 +136,45 @@ export class Canvas {
     for (const [value, what] of [[x, 'x'], [y, 'y'], [width, 'width'], [height, 'height']]) {
       integer(value, what);
     }
-    const length = check(lib().octo_canvas_rgba(this.#handle, x, y, width, height));
+    const length = check(lib().octo_canvas_rgba(this.#id, x, y, width, height));
     return new Uint8ClampedArray(memory(), address(lib().octo_output()), length);
   }
 
   pixels() {
     const length = this.width * this.height;
-    return new Uint8Array(memory(), address(lib().octo_canvas_pixels(this.#handle)), length);
+    return new Uint8Array(memory(), address(lib().octo_canvas_pixels(this.#id)), length);
   }
 
   palette() {
-    return output(check(lib().octo_canvas_palette(this.#handle))).slice();
+    return output(check(lib().octo_canvas_palette(this.#id))).slice();
   }
 
   encodePng() {
-    return output(check(lib().octo_canvas_encode_png(this.#handle))).slice();
+    return output(check(lib().octo_canvas_encode_png(this.#id))).slice();
   }
 
   template(image, width = image.width, height = image.height, dither = 'none') {
     const mode = choose(DITHER, dither, 'dither');
-    imageSize(image);
     integer(width, 'width');
     integer(height, 'height');
-    input(image.data);
-    const handle = lib().octo_canvas_template(this.#handle, image.width, image.height, width, height, mode);
+    imageInput(image);
+    const handle = lib().octo_canvas_template(this.#id, image.width, image.height, width, height, mode);
     return new Canvas(created, check(handle));
   }
 
   progress(template, x, y, skip = NO_SKIP) {
     placement(x, y, skip);
-    const length = check(lib().octo_canvas_progress(this.#handle, template.#handle, x, y, skip));
+    const length = check(lib().octo_canvas_progress(this.#id, template.#id, x, y, skip));
     const result = words(length);
     return { matched: result[0], total: result[1], remaining: result.slice(2) };
   }
 
   damage(template, x, y, before, skip = NO_SKIP) {
-    const handle = template.#handle;
+    const handle = template.#id;
     placement(x, y, skip);
+    integers(before, 'before', 0xff);
     input(before);
-    return words(check(lib().octo_canvas_damage(this.#handle, handle, x, y, skip))).slice();
+    return words(check(lib().octo_canvas_damage(this.#id, handle, x, y, skip))).slice();
   }
 
   setPalette(palette, remap = []) {
@@ -184,7 +185,7 @@ export class Canvas {
       throw new OctoError(-5, 'remap must hold palette indices from 0 to 255');
     }
     input(colors, remap);
-    check(lib().octo_canvas_set_palette(this.#handle, colors.length / 4, remap.length));
+    check(lib().octo_canvas_set_palette(this.#id, colors.length / 4, remap.length));
   }
 
   outline(index, transparent, side = 'outside', connectivity = 'four') {
@@ -192,20 +193,20 @@ export class Canvas {
     const neighbours = choose(CONNECTIVITY, connectivity, 'connectivity');
     integer(index, 'index');
     integer(transparent, 'transparent');
-    const handle = lib().octo_canvas_outline(this.#handle, index, transparent, sideCode, neighbours);
+    const handle = lib().octo_canvas_outline(this.#id, index, transparent, sideCode, neighbours);
     return new Canvas(created, check(handle));
   }
 
   orphanPixels() {
-    return words(check(lib().octo_canvas_lint(this.#handle, ORPHAN_PIXEL))).slice();
+    return words(check(lib().octo_canvas_lint(this.#id, ORPHAN_PIXEL))).slice();
   }
 
   doublePixels() {
-    return words(check(lib().octo_canvas_lint(this.#handle, DOUBLE_PIXEL))).slice();
+    return words(check(lib().octo_canvas_lint(this.#id, DOUBLE_PIXEL))).slice();
   }
 
   unusedColors() {
-    return words(check(lib().octo_canvas_lint(this.#handle, UNUSED_COLOR))).slice();
+    return words(check(lib().octo_canvas_lint(this.#id, UNUSED_COLOR))).slice();
   }
 
   fixOrphanPixels(findings) {
@@ -218,13 +219,15 @@ export class Canvas {
 
   #fix(rule, findings) {
     const count = wordInput(findings, 2, 'findings');
-    return words(check(lib().octo_canvas_fix(this.#handle, rule, count))).slice();
+    return words(check(lib().octo_canvas_fix(this.#id, rule, count))).slice();
   }
 
   free() {
-    if (this.#handle !== 0) {
-      check(lib().octo_canvas_free(this.#handle));
-      this.#handle = 0;
+    const handle = this.#handle;
+    this.#handle = 0;
+    // A crash took the object with it, so there is nothing left to free.
+    if (handle !== 0 && this.#home === engine.current() && !crashed(this.#home)) {
+      check(lib().octo_canvas_free(handle));
     }
   }
 }
@@ -237,8 +240,9 @@ function placement(x, y, skip) {
 }
 
 export function decodePng(png) {
-  input(png);
-  const length = check(lib().octo_decode_png(png.length));
+  const file = byteArray(png, 'decodePng');
+  input(file);
+  const length = check(lib().octo_decode_png(file.length));
   const bytes = output(length);
   const view = new DataView(bytes.buffer, bytes.byteOffset, 8);
   return {
@@ -256,8 +260,7 @@ export function mask(width, height, shape) {
 }
 
 export function maskFromAlpha(image) {
-  imageSize(image);
-  input(image.data);
+  imageInput(image);
   return output(check(lib().octo_mask_from_alpha(image.width, image.height))).slice();
 }
 

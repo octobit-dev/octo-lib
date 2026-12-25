@@ -183,6 +183,7 @@ impl Document {
         let (x, y) = position(content)?;
         let id = ImageId::new(self.new_id()?);
         let cel = CelData::new(self.new_id()?, id, x, y);
+        self.check_room(0, 0)?;
         let mut changes = Vec::new();
         self.history.begin();
         let set = Edit::SetCel {
@@ -313,6 +314,7 @@ impl Document {
             return Ok(Vec::new());
         }
 
+        self.check_room(0, 0)?;
         let mut changes = Vec::new();
         self.history.begin();
         let mut touched = before;

@@ -1,5 +1,6 @@
-use octobit_core::{IndexedBuffer, Palette, RgbaBuffer};
+use octobit_core::{BufferError, IndexedBuffer, Palette, RgbaBuffer};
 
+use crate::memory::Lists;
 use crate::nearest::Nearest;
 use crate::neighbours::{confirmed_with, insertion_sort};
 use crate::{Finding, RgbaChange, Rule};
@@ -16,7 +17,12 @@ fn pack(pixel: [u8; 4]) -> u32 {
 /// color, whatever the red, green and blue channels of either, because they are invisible.
 ///
 /// Returns one [`Rule::OffPalette`] finding per pixel, in row-major order.
-pub fn off_palette(image: &RgbaBuffer, palette: &Palette) -> Vec<Finding> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the findings do not fit in memory.
+pub fn off_palette(image: &RgbaBuffer, palette: &Palette) -> Result<Vec<Finding>, BufferError> {
+    let lists = Lists::new(image.width(), image.height());
     let colors = Colors::new(palette);
     let (pixels, _) = image.as_bytes().as_chunks::<4>();
     // `RgbaBuffer` is never empty, so `width` is at least 1.
@@ -25,15 +31,12 @@ pub fn off_palette(image: &RgbaBuffer, palette: &Palette) -> Vec<Finding> {
     for (y, row) in (0u32..).zip(pixels.chunks_exact(width)) {
         for (x, &pixel) in (0u32..).zip(row) {
             if !colors.contains(pixel) {
-                findings.push(Finding {
-                    rule: Rule::OffPalette,
-                    x,
-                    y,
-                });
+                let rule = Rule::OffPalette;
+                lists.push(&mut findings, Finding { rule, x, y })?;
             }
         }
     }
-    findings
+    Ok(findings)
 }
 
 /// The colors of a palette, sorted for searching.
@@ -68,7 +71,15 @@ impl Colors {
 /// number of palette colors.
 ///
 /// Returns one [`Rule::OffPalette`] finding per pixel, in row-major order.
-pub fn off_palette_indexed(image: &IndexedBuffer, palette: &Palette) -> Vec<Finding> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the findings do not fit in memory.
+pub fn off_palette_indexed(
+    image: &IndexedBuffer,
+    palette: &Palette,
+) -> Result<Vec<Finding>, BufferError> {
+    let lists = Lists::new(image.width(), image.height());
     let len = palette.colors().len();
     // `IndexedBuffer` is never empty, so `width` is at least 1.
     let width = image.width() as usize;
@@ -76,15 +87,12 @@ pub fn off_palette_indexed(image: &IndexedBuffer, palette: &Palette) -> Vec<Find
     for (y, row) in (0u32..).zip(image.pixels().chunks_exact(width)) {
         for (x, &index) in (0u32..).zip(row) {
             if usize::from(index) >= len {
-                findings.push(Finding {
-                    rule: Rule::OffPalette,
-                    x,
-                    y,
-                });
+                let rule = Rule::OffPalette;
+                lists.push(&mut findings, Finding { rule, x, y })?;
             }
         }
     }
-    findings
+    Ok(findings)
 }
 
 /// Returns the changes that fix the given off-palette findings of an RGBA image: each pixel
@@ -97,28 +105,32 @@ pub fn off_palette_indexed(image: &IndexedBuffer, palette: &Palette) -> Vec<Find
 ///
 /// Findings of other rules and pixels that [`off_palette`] does not report are skipped.
 /// Returns the changes in row-major order.
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the changes do not fit in memory.
 pub fn fix_off_palette(
     image: &RgbaBuffer,
     palette: &Palette,
     findings: &[Finding],
-) -> Vec<RgbaChange> {
+) -> Result<Vec<RgbaChange>, BufferError> {
+    let lists = Lists::new(image.width(), image.height());
     let colors = Colors::new(palette);
     let off = |x, y| {
         image
             .get(x, y)
             .is_some_and(|c| !colors.contains([c.r, c.g, c.b, c.a]))
     };
-    let targets = confirmed_with(findings, Rule::OffPalette, off, || {
+    let targets = confirmed_with(lists, findings, Rule::OffPalette, off, || {
         off_palette(image, palette)
-    });
+    })?;
     let nearest = Nearest::new(palette);
-    targets
-        .into_iter()
-        .filter_map(|(x, y)| {
-            let color = palette.get(nearest.index(image.get(x, y)?))?;
-            Some(RgbaChange { x, y, color })
-        })
-        .collect()
+    let mut changes = lists.with_room(targets.len())?;
+    changes.extend(targets.into_iter().filter_map(|(x, y)| {
+        let color = palette.get(nearest.index(image.get(x, y)?))?;
+        Some(RgbaChange { x, y, color })
+    }));
+    Ok(changes)
 }
 
 #[cfg(test)]
@@ -153,7 +165,7 @@ mod tests {
                 Rgba8::opaque(1, 0, 0),
             ],
         );
-        let findings = off_palette(&image, &palette);
+        let findings = off_palette(&image, &palette).unwrap();
         assert_eq!(positions(&findings), [(1, 0), (0, 1), (2, 1)]);
         assert!(findings.iter().all(|f| f.rule == Rule::OffPalette));
     }
@@ -164,17 +176,17 @@ mod tests {
         let image = rgba(2, &[hidden_red, BLACK]);
 
         let with = Palette::new(vec![Rgba8::TRANSPARENT, BLACK]).unwrap();
-        assert!(off_palette(&image, &with).is_empty());
+        assert!(off_palette(&image, &with).unwrap().is_empty());
 
         let without = Palette::new(vec![BLACK]).unwrap();
-        assert_eq!(positions(&off_palette(&image, &without)), [(0, 0)]);
+        assert_eq!(positions(&off_palette(&image, &without).unwrap()), [(0, 0)]);
     }
 
     #[test]
     fn indexed_finds_indices_past_the_palette() {
         let palette = Palette::new(vec![BLACK, WHITE]).unwrap();
         let image = IndexedBuffer::from_pixels(3, 2, vec![0, 1, 2, 255, 1, 0]).unwrap();
-        let findings = off_palette_indexed(&image, &palette);
+        let findings = off_palette_indexed(&image, &palette).unwrap();
         assert_eq!(positions(&findings), [(2, 0), (0, 1)]);
         assert!(findings.iter().all(|f| f.rule == Rule::OffPalette));
     }
@@ -192,7 +204,8 @@ mod tests {
                 Rgba8::new(10, 10, 10, 128),
             ],
         );
-        let changes = fix_off_palette(&image, &palette, &off_palette(&image, &palette));
+        let changes =
+            fix_off_palette(&image, &palette, &off_palette(&image, &palette).unwrap()).unwrap();
         let colors: Vec<Rgba8> = changes.iter().map(|c| c.color).collect();
         assert_eq!(colors, [WHITE, red, Rgba8::TRANSPARENT, BLACK]);
     }
@@ -206,7 +219,11 @@ mod tests {
             x: 0,
             y: 0,
         };
-        assert!(fix_off_palette(&image, &palette, &[finding]).is_empty());
+        assert!(
+            fix_off_palette(&image, &palette, &[finding])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     fn any_color() -> impl Strategy<Value = Rgba8> {
@@ -239,7 +256,7 @@ mod tests {
             let pixels: Vec<Rgba8> = (0..width * height)
                 .map(|i| colors[usize::from(picks[i as usize % 100]) % colors.len()])
                 .collect();
-            prop_assert!(off_palette(&rgba(width, &pixels), &palette).is_empty());
+            prop_assert!(off_palette(&rgba(width, &pixels), &palette).unwrap().is_empty());
         }
 
         #[test]
@@ -257,7 +274,7 @@ mod tests {
                     }
                 }
             }
-            let findings = off_palette(&image, &palette);
+            let findings = off_palette(&image, &palette).unwrap();
             prop_assert_eq!(positions(&findings), expected);
             for finding in &findings {
                 prop_assert!(!palette.contains(image.get(finding.x, finding.y).unwrap()));
@@ -270,14 +287,14 @@ mod tests {
             palette in any_palette(),
         ) {
             let keys: Vec<(u32, u32)> =
-                off_palette(&image, &palette).iter().map(|f| (f.y, f.x)).collect();
+                off_palette(&image, &palette).unwrap().iter().map(|f| (f.y, f.x)).collect();
             prop_assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
         }
 
         #[test]
         fn fix_puts_palette_colors_at_every_finding(image in any_image(), palette in any_palette()) {
-            let findings = off_palette(&image, &palette);
-            let changes = fix_off_palette(&image, &palette, &findings);
+            let findings = off_palette(&image, &palette).unwrap();
+            let changes = fix_off_palette(&image, &palette, &findings).unwrap();
             prop_assert_eq!(changes.len(), findings.len());
             prop_assert!(changes.iter().all(|c| palette.contains(c.color)));
             let keys: Vec<(u32, u32)> = changes.iter().map(|c| (c.y, c.x)).collect();
@@ -287,7 +304,7 @@ mod tests {
             for change in &changes {
                 fixed.set(change.x, change.y, change.color).unwrap();
             }
-            prop_assert!(off_palette(&fixed, &palette).is_empty());
+            prop_assert!(off_palette(&fixed, &palette).unwrap().is_empty());
         }
 
         /// Findings out of order or repeated give the same changes as in row-major order.
@@ -297,15 +314,15 @@ mod tests {
             palette in any_palette(),
             extra in (0u32..11, 0u32..11),
         ) {
-            let mut findings = off_palette(&image, &palette);
-            let expected = fix_off_palette(&image, &palette, &findings);
+            let mut findings = off_palette(&image, &palette).unwrap();
+            let expected = fix_off_palette(&image, &palette, &findings).unwrap();
             let extra = Finding { rule: Rule::OffPalette, x: extra.0, y: extra.1 };
             if !findings.contains(&extra) {
                 findings.push(extra);
             }
             findings.extend(findings.clone());
             findings.reverse();
-            prop_assert_eq!(fix_off_palette(&image, &palette, &findings), expected);
+            prop_assert_eq!(fix_off_palette(&image, &palette, &findings).unwrap(), expected);
         }
 
         #[test]
@@ -321,7 +338,7 @@ mod tests {
                 .filter(|&i| palette.get(pixels[i as usize]).is_none())
                 .map(|i| (i % width, i / width))
                 .collect();
-            prop_assert_eq!(positions(&off_palette_indexed(&image, &palette)), expected);
+            prop_assert_eq!(positions(&off_palette_indexed(&image, &palette).unwrap()), expected);
         }
     }
 }

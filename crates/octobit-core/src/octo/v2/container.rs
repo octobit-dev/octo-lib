@@ -8,6 +8,7 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 use super::super::{Limit, OctoError};
 use super::{MAX_NAME, MAX_TEXT};
 use crate::Rgba8;
+use crate::memory::{OutOfMemory, room};
 
 pub(super) type Tag = [u8; 4];
 
@@ -29,6 +30,8 @@ const CODEC_STORED: u8 = 0;
 const CODEC_ZLIB: u8 = 1;
 /// The zlib level of codec 1 (spec/octo.md, section 7).
 const LEVEL: u32 = 6;
+/// What a compressor allocates, about 313 KiB, with room to spare.
+const DEFLATER: usize = 384 << 10;
 /// Deflate expands data at most about 1032 times, so a payload this many times its stored
 /// length is reserved up front, and never more than its raw length.
 const MAX_RATIO: usize = 1032;
@@ -75,9 +78,10 @@ impl<'a> Chunk<'a> {
                 chunk: self.tag,
                 reason: "a stored payload differs from its raw length",
             }),
-            CODEC_ZLIB => inflate(self.stored, raw_len)
-                .map(Cow::Owned)
-                .ok_or(OctoError::Zlib(self.tag)),
+            CODEC_ZLIB => match inflate(self.stored, raw_len)? {
+                Some(payload) => Ok(Cow::Owned(payload)),
+                None => Err(OctoError::Zlib(self.tag)),
+            },
             codec => Err(OctoError::UnsupportedValue {
                 chunk: self.tag,
                 field: "codec",
@@ -207,36 +211,40 @@ impl<'a> Chunks<'a> {
 }
 
 /// Inflates a zlib stream that must fill exactly `raw_len` bytes and end with the stored
-/// payload. Returns `None` otherwise, or if memory runs out.
-fn inflate(stored: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+/// payload. Returns `None` otherwise.
+fn inflate(stored: &[u8], raw_len: usize) -> Result<Option<Vec<u8>>, OutOfMemory> {
     // One byte more than the raw length shows a stream that is too long.
-    let limit = raw_len.checked_add(1)?;
+    let limit = raw_len.saturating_add(1);
     let mut out: Vec<u8> = Vec::new();
+    room(&[])?;
     let mut inflater = Decompress::new(true);
     loop {
         if out.len() == out.capacity() {
             if out.capacity() >= limit {
-                return None;
+                return Ok(None);
             }
             let guess = stored.len().saturating_mul(MAX_RATIO).saturating_add(64);
             let target = guess.max(out.capacity().saturating_mul(2)).min(limit);
-            out.try_reserve_exact(target - out.len()).ok()?;
+            out.try_reserve_exact(target - out.len())
+                .map_err(|_| OutOfMemory)?;
         }
-        let consumed = usize::try_from(inflater.total_in()).ok()?;
+        // The stream reads from `stored`, so its position fits.
+        let consumed = inflater.total_in() as usize;
         let before = (inflater.total_in(), out.len());
-        let status = inflater
-            .decompress_vec(stored.get(consumed..)?, &mut out, FlushDecompress::Finish)
-            .ok()?;
+        let input = stored.get(consumed..).unwrap_or_default();
+        let Ok(status) = inflater.decompress_vec(input, &mut out, FlushDecompress::Finish) else {
+            return Ok(None);
+        };
         if status == Status::StreamEnd {
             break;
         }
         // No progress with room left means the stream ends early.
         if (inflater.total_in(), out.len()) == before && out.len() < out.capacity() {
-            return None;
+            return Ok(None);
         }
     }
-    let consumed = usize::try_from(inflater.total_in()).ok()?;
-    (out.len() == raw_len && consumed == stored.len()).then_some(out)
+    let consumed = inflater.total_in() as usize;
+    Ok((out.len() == raw_len && consumed == stored.len()).then_some(out))
 }
 
 /// Returns the CRC-32 of PNG and zlib.
@@ -350,6 +358,8 @@ impl<'a> Fields<'a> {
             .strings
             .checked_sub(len)
             .ok_or(OctoError::Limit(Limit::Strings))?;
+        // The caller puts the string into a map or list, which this makes room for too.
+        room(&[(len, 2)])?;
         let text =
             std::str::from_utf8(bytes).map_err(|_| self.error("a string is not valid UTF-8"))?;
         Ok(text.to_owned())
@@ -478,9 +488,7 @@ impl OutChunk {
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
             .ok_or(OctoError::Limit(Limit::ChunkLength))?;
         let raw_len = raw_len(len)?;
-        let stored = deflater
-            .deflate(parts)
-            .ok_or(OctoError::Limit(Limit::Length))?;
+        let stored = deflater.deflate(parts).ok_or(OutOfMemory)?;
         Ok(Self {
             tag,
             codec: CODEC_ZLIB,
@@ -517,15 +525,18 @@ pub(super) struct Deflater {
 }
 
 impl Deflater {
-    pub(super) fn new() -> Self {
-        Self {
+    pub(super) fn new() -> Result<Self, OutOfMemory> {
+        room(&[(1, DEFLATER)])?;
+        Ok(Self {
             compress: Compress::new(Compression::new(LEVEL), true),
-        }
+        })
     }
 
     /// Deflates `parts` one after the other as one zlib stream. Returns `None` if memory
     /// runs out. The output is the same as one `ZlibEncoder` gives for the joined bytes.
     fn deflate(&mut self, parts: &[&[u8]]) -> Option<Vec<u8>> {
+        // A reset allocates a 64 KiB buffer of the compressor again.
+        room(&[(1, 64 << 10)]).ok()?;
         self.compress.reset();
         let len: usize = parts.iter().map(|part| part.len()).sum();
         let mut out = Vec::new();
@@ -613,25 +624,30 @@ mod tests {
 
     #[test]
     fn inflate_needs_the_exact_raw_length() {
-        let chunk = OutChunk::deflated(*b"IMAG", &[&[7; 1000]], &mut Deflater::new()).unwrap();
-        assert_eq!(inflate(&chunk.stored, 1000), Some(vec![7; 1000]));
-        assert_eq!(inflate(&chunk.stored, 999), None);
-        assert_eq!(inflate(&chunk.stored, 1001), None);
-        assert_eq!(inflate(&chunk.stored, 0), None);
+        let chunk =
+            OutChunk::deflated(*b"IMAG", &[&[7; 1000]], &mut Deflater::new().unwrap()).unwrap();
+        assert_eq!(inflate(&chunk.stored, 1000), Ok(Some(vec![7; 1000])));
+        assert_eq!(inflate(&chunk.stored, 999), Ok(None));
+        assert_eq!(inflate(&chunk.stored, 1001), Ok(None));
+        assert_eq!(inflate(&chunk.stored, 0), Ok(None));
         let short = &chunk.stored[..chunk.stored.len() - 1];
-        assert_eq!(inflate(short, 1000), None);
+        assert_eq!(inflate(short, 1000), Ok(None));
         let mut long = chunk.stored.clone();
         long.push(0);
-        assert_eq!(inflate(&long, 1000), None);
-        assert_eq!(inflate(&[], 0), None);
+        assert_eq!(inflate(&long, 1000), Ok(None));
+        assert_eq!(inflate(&[], 0), Ok(None));
     }
 
     #[test]
     fn inflate_stops_a_bomb_at_its_raw_length() {
-        let chunk =
-            OutChunk::deflated(*b"IMAG", &[&vec![0; 1 << 20]], &mut Deflater::new()).unwrap();
+        let chunk = OutChunk::deflated(
+            *b"IMAG",
+            &[&vec![0; 1 << 20]],
+            &mut Deflater::new().unwrap(),
+        )
+        .unwrap();
         assert!(chunk.stored.len() < 2048);
-        assert_eq!(inflate(&chunk.stored, 100), None);
+        assert_eq!(inflate(&chunk.stored, 100), Ok(None));
     }
 
     #[test]
@@ -645,7 +661,7 @@ mod tests {
         let noise: Vec<u8> = (0..200_000u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();
-        let mut deflater = Deflater::new();
+        let mut deflater = Deflater::new().unwrap();
         for parts in [
             &[][..],
             &[&b"head"[..], &noise],
@@ -658,8 +674,8 @@ mod tests {
 
     #[test]
     fn inflates_an_empty_payload() {
-        let chunk = OutChunk::deflated(*b"IMAG", &[], &mut Deflater::new()).unwrap();
-        assert_eq!(inflate(&chunk.stored, 0), Some(Vec::new()));
+        let chunk = OutChunk::deflated(*b"IMAG", &[], &mut Deflater::new().unwrap()).unwrap();
+        assert_eq!(inflate(&chunk.stored, 0), Ok(Some(Vec::new())));
     }
 
     #[test]

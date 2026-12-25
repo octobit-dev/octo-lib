@@ -17,12 +17,12 @@ impl Document {
         if index > self.frame_count() {
             return Err(self.frame_error(index));
         }
-        Ok(self.record_one(Edit::InsertFrame {
+        self.try_record_one(Edit::InsertFrame {
             index,
             duration: DEFAULT_DURATION,
             cels: Vec::new(),
             key: None,
-        }))
+        })
     }
 
     /// Removes a frame and its cels. Images that other frames still show stay.
@@ -37,7 +37,7 @@ impl Document {
         if self.frame_count() == 1 {
             return Err(DocumentError::LastFrame);
         }
-        Ok(self.record_one(Edit::RemoveFrame { index }))
+        self.try_record_one(Edit::RemoveFrame { index })
     }
 
     /// Moves a frame and its cels so it ends up at index `to`. Moving a frame among frames
@@ -65,7 +65,7 @@ impl Document {
         if durations.windows(2).all(|pair| pair[0] == pair[1]) && cels_alike {
             return Ok(Vec::new());
         }
-        Ok(self.record_one(Edit::MoveFrame { from, to }))
+        self.try_record_one(Edit::MoveFrame { from, to })
     }
 
     /// Sets how long a frame shows, from 1 to 65535 milliseconds.
@@ -87,7 +87,7 @@ impl Document {
         if self.frame_duration(frame) == Some(duration) {
             return Ok(Vec::new());
         }
-        Ok(self.record_one(Edit::Duration { frame, duration }))
+        self.try_record_one(Edit::Duration { frame, duration })
     }
 
     /// Changes the canvas size. Every cel moves by (`offset_x`, `offset_y`). Pixels outside
@@ -118,11 +118,11 @@ impl Document {
         if (width, height) == (self.width(), self.height()) && !moves {
             return Ok(Vec::new());
         }
-        Ok(self.record_one(Edit::Canvas {
+        self.try_record_one(Edit::Canvas {
             width,
             height,
             dx,
             dy,
-        }))
+        })
     }
 }

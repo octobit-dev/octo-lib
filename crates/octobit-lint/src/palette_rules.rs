@@ -1,5 +1,6 @@
-use octobit_core::{IndexedBuffer, Palette, PixelChange, Rgba8};
+use octobit_core::{BufferError, IndexedBuffer, Palette, PixelChange, Rgba8};
 
+use crate::memory::Lists;
 use crate::nearest::Nearest;
 use crate::{PaletteFinding, Rule};
 
@@ -36,7 +37,16 @@ pub fn unused_colors(image: &IndexedBuffer, palette: &Palette) -> Vec<PaletteFin
 ///
 /// Returns one [`Rule::NearDuplicateColor`] finding per pair, with the lower index in `index`
 /// and the higher one in `other`, sorted by `index` and then `other`.
-pub fn near_duplicate_colors(palette: &Palette, threshold: f32) -> Vec<PaletteFinding> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the pairs, at most 32640, do not fit in memory.
+pub fn near_duplicate_colors(
+    palette: &Palette,
+    threshold: f32,
+) -> Result<Vec<PaletteFinding>, BufferError> {
+    // At most 256 colors.
+    let lists = Lists::new(palette.colors().len() as u32, 1);
     let limit = threshold * threshold;
     let entries: Vec<(u8, Rgba8)> = (0..=u8::MAX)
         .zip(palette.colors().iter().copied())
@@ -44,7 +54,7 @@ pub fn near_duplicate_colors(palette: &Palette, threshold: f32) -> Vec<PaletteFi
     let labs: Vec<_> = entries.iter().map(|(_, c)| c.to_oklab()).collect();
     let mut findings = Vec::new();
     if threshold.is_nan() || threshold <= 0.0 {
-        return findings;
+        return Ok(findings);
     }
     for (i, &(index, a)) in entries.iter().enumerate() {
         for (j, &(other, b)) in entries.iter().enumerate().skip(i + 1) {
@@ -57,15 +67,16 @@ pub fn near_duplicate_colors(palette: &Palette, threshold: f32) -> Vec<PaletteFi
                 labs[i].distance_squared(labs[j])
             };
             if distance == 0.0 || distance < limit {
-                findings.push(PaletteFinding {
+                let pair = PaletteFinding {
                     rule: Rule::NearDuplicateColor,
                     index,
                     other: Some(other),
-                });
+                };
+                lists.push(&mut findings, pair)?;
             }
         }
     }
-    findings
+    Ok(findings)
 }
 
 /// A palette edit from a palette fix: the new palette and where each old index goes.
@@ -81,7 +92,12 @@ pub struct PaletteFix {
 impl PaletteFix {
     /// Returns the changes that move the pixels of `image` to their new indices, in row-major
     /// order, only for pixels whose index changes.
-    pub fn pixel_changes(&self, image: &IndexedBuffer) -> Vec<PixelChange> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BufferError::TooLarge`] if the changes do not fit in memory.
+    pub fn pixel_changes(&self, image: &IndexedBuffer) -> Result<Vec<PixelChange>, BufferError> {
+        let lists = Lists::new(image.width(), image.height());
         // `IndexedBuffer` is never empty, so `width` is at least 1.
         let width = image.width() as usize;
         let mut changes = Vec::new();
@@ -89,11 +105,11 @@ impl PaletteFix {
             for (x, &old) in (0u32..).zip(row) {
                 let index = self.remap[usize::from(old)];
                 if index != old {
-                    changes.push(PixelChange { x, y, index });
+                    lists.push(&mut changes, PixelChange { x, y, index })?;
                 }
             }
         }
-        changes
+        Ok(changes)
     }
 
     /// Builds the fix from `target`, which gives for every old index the old index it merges
@@ -208,6 +224,7 @@ mod tests {
         ])
         .unwrap();
         let pairs: Vec<_> = near_duplicate_colors(&palette, 1e-30)
+            .unwrap()
             .iter()
             .map(|f| (f.index, f.other))
             .collect();
@@ -254,12 +271,12 @@ mod tests {
             Rgba8::new(0, 0, 0, 0),
             Rgba8::new(255, 0, 0, 0),
         ]);
-        let findings = near_duplicate_colors(&p, NEAR_DUPLICATE_DISTANCE);
+        let findings = near_duplicate_colors(&p, NEAR_DUPLICATE_DISTANCE).unwrap();
         assert_eq!(pairs(&findings), [(0, 1), (0, 4), (1, 4), (2, 3), (6, 7)]);
         assert!(findings.iter().all(|f| f.rule == Rule::NearDuplicateColor));
-        assert!(near_duplicate_colors(&p, 0.0).is_empty());
-        assert!(near_duplicate_colors(&p, -1.0).is_empty());
-        assert!(near_duplicate_colors(&p, f32::NAN).is_empty());
+        assert!(near_duplicate_colors(&p, 0.0).unwrap().is_empty());
+        assert!(near_duplicate_colors(&p, -1.0).unwrap().is_empty());
+        assert!(near_duplicate_colors(&p, f32::NAN).unwrap().is_empty());
     }
 
     #[test]
@@ -272,7 +289,7 @@ mod tests {
         // Index 9 was 5 past the end of the old palette and is 5 past the new one.
         assert_eq!(fix.remap[9], 7);
         assert_eq!(
-            fix.pixel_changes(&image),
+            fix.pixel_changes(&image).unwrap(),
             [
                 PixelChange {
                     x: 1,
@@ -302,12 +319,16 @@ mod tests {
     fn fix_merges_near_duplicates_into_the_lower_index() {
         let near_white = Rgba8::opaque(254, 255, 255);
         let p = palette(&[BLACK, WHITE, RED, near_white, Rgba8::opaque(253, 255, 255)]);
-        let findings = near_duplicate_colors(&p, NEAR_DUPLICATE_DISTANCE);
+        let findings = near_duplicate_colors(&p, NEAR_DUPLICATE_DISTANCE).unwrap();
         assert_eq!(pairs(&findings), [(1, 3), (1, 4), (3, 4)]);
         let fix = fix_near_duplicate_colors(&p, &findings);
         assert_eq!(fix.palette, palette(&[BLACK, WHITE, RED]));
         assert_eq!(fix.remap[..5], [0, 1, 2, 1, 1]);
-        assert!(near_duplicate_colors(&fix.palette, NEAR_DUPLICATE_DISTANCE).is_empty());
+        assert!(
+            near_duplicate_colors(&fix.palette, NEAR_DUPLICATE_DISTANCE)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -343,7 +364,7 @@ mod tests {
 
     fn apply(image: &IndexedBuffer, fix: &PaletteFix) -> IndexedBuffer {
         let mut fixed = image.clone();
-        fixed.apply(&fix.pixel_changes(image)).unwrap();
+        fixed.apply(&fix.pixel_changes(image).unwrap()).unwrap();
         fixed
     }
 
@@ -393,13 +414,13 @@ mod tests {
             image in any_image(20),
             threshold in prop_oneof![Just(NEAR_DUPLICATE_DISTANCE), 0.0f32..0.5],
         ) {
-            let findings = near_duplicate_colors(&palette, threshold);
+            let findings = near_duplicate_colors(&palette, threshold).unwrap();
             let keys = pairs(&findings);
             prop_assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
             prop_assert!(keys.iter().all(|&(a, b)| a < b));
 
             let fix = fix_near_duplicate_colors(&palette, &findings);
-            prop_assert!(near_duplicate_colors(&fix.palette, threshold).is_empty());
+            prop_assert!(near_duplicate_colors(&fix.palette, threshold).unwrap().is_empty());
             prop_assert!(fix.palette.colors().iter().all(|&c| palette.contains(c)));
             for index in 0..palette.colors().len() {
                 prop_assert!(fix.palette.get(fix.remap[index]).is_some());

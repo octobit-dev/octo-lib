@@ -10,6 +10,7 @@ use super::{
     NO_TRANSPARENT, NONE, TILE, VALUE_TEXT, View, is_safe_to_copy, is_tiled, tiles,
 };
 use crate::document::{CelData, Content, Model};
+use crate::memory::{OutOfMemory, room};
 use crate::octo::{Limit, OctoError};
 use crate::{BufferError, Document, DocumentError, Image, ImageId, LayerId, PixelFormat};
 
@@ -48,6 +49,17 @@ struct Cropped<'a> {
     dy: i32,
 }
 
+impl Cropped<'_> {
+    /// Returns how many tiles the image is stored as at most, 0 for one stored whole.
+    fn tiles(&self) -> usize {
+        if is_tiled(self.width, self.height) {
+            tiles(self.width) as usize * tiles(self.height) as usize
+        } else {
+            0
+        }
+    }
+}
+
 /// Writes a document and its info as a version 2 file.
 pub(crate) fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
     write_within(doc, info, &LIMITS)
@@ -63,7 +75,7 @@ pub(super) fn write_within(
     if model.durations.len() > limits.frames {
         return Err(OctoError::Limit(Limit::Frames));
     }
-    let order = tree_order(model);
+    let order = tree_order(model)?;
     if order.len() > limits.layers {
         return Err(OctoError::Limit(Limit::Layers));
     }
@@ -75,14 +87,16 @@ pub(super) fn write_within(
             return Err(OctoError::InvalidChunkType(tag));
         }
     }
-    check_info(model, info, limits)?;
+    let texts = check_info(model, info, limits)?;
+    small_parts(model, info, texts)?;
 
-    // Cels in tree order of their layers, then by frame; images by first frame, tree order
-    // and id. Images and cels without visible pixels are left out.
-    let mut cels = Vec::new();
-    let mut images: Vec<(usize, usize, Cropped<'_>)> = Vec::new();
+    // Cels and images in tree order of their layers, then by frame. Images and cels without
+    // visible pixels are left out.
+    let (count, image_count) = totals(model);
+    let mut cels = list(count)?;
+    let mut images: Vec<(usize, Cropped<'_>)> = list(image_count)?;
     let mut pixels = 0u64;
-    for (position, &layer) in order.iter().enumerate() {
+    for &layer in &order {
         let Some(layer_pixels) = model.pixels(layer) else {
             continue;
         };
@@ -94,6 +108,7 @@ pub(super) fn write_within(
             let offset = match done.get(&cel.image) {
                 Some(&offset) => offset,
                 None => {
+                    room(&[])?;
                     let cropped = crop(cel.image, image, model.transparent)?;
                     let offset = cropped.as_ref().map(|c| (c.dx, c.dy));
                     if let Some(cropped) = cropped {
@@ -102,7 +117,7 @@ pub(super) fn write_within(
                             return Err(OctoError::Limit(Limit::ImagePixels));
                         }
                         pixels += count;
-                        images.push((frame, position, cropped));
+                        images.push((frame, cropped));
                     }
                     done.insert(cel.image, offset);
                     offset
@@ -124,12 +139,16 @@ pub(super) fn write_within(
     if pixels > limits.total_pixels {
         return Err(OctoError::Limit(Limit::TotalPixels));
     }
-    images.sort_by_key(|(frame, position, image)| (*frame, *position, image.id));
+    // The crops are done, so what is left of memory is for the chunks.
+    small_parts(model, info, texts)?;
+    let by_frame = by_frame(&images, model.durations.len())?;
 
-    let mut chunks = vec![
-        (palette(model, info)?, Entry::object(model.palette_id)),
-        (frames(model)?, Entry::NONE),
-    ];
+    let tiles = images.iter().map(|(_, image)| image.tiles()).sum::<usize>();
+    // Two for the palette and the frames, two for the metadata and the editor state.
+    let count = order.len() + cels.len() + images.len() + tiles + info.unknown_chunks.len() + 4;
+    let mut chunks = list(count)?;
+    chunks.push((palette(model, info)?, Entry::object(model.palette_id)));
+    chunks.push((frames(model)?, Entry::NONE));
     for &id in &order {
         if let Some(layer) = model.layers.get(&id) {
             chunks.push((layer_chunk(layer)?, Entry::object(id.get())));
@@ -153,9 +172,9 @@ pub(super) fn write_within(
         };
         chunks.push((OutChunk::stored(CELL, out.bytes)?, entry));
     }
-    let mut deflater = Deflater::new();
+    let mut deflater = Deflater::new()?;
     let mut tile = Vec::new();
-    for (frame, _, image) in &images {
+    for (frame, image) in by_frame.iter().filter_map(|&at| images.get(at)) {
         let frame = u32::try_from(*frame).map_err(|_| OctoError::Limit(Limit::Frames))?;
         let context = Images {
             transparent: model.transparent,
@@ -164,6 +183,7 @@ pub(super) fn write_within(
         };
         image_chunks(image, frame, context, &mut chunks)?;
     }
+    small_parts(model, info, texts)?;
     if !info.meta.is_empty() {
         chunks.push((meta(info)?, Entry::NONE));
     }
@@ -171,7 +191,9 @@ pub(super) fn write_within(
         chunks.push((view_chunk(view, model)?, Entry::NONE));
     }
     for (tag, payload) in &info.unknown_chunks {
-        chunks.push((OutChunk::stored(*tag, payload.clone())?, Entry::NONE));
+        let mut copy = list(payload.len())?;
+        copy.extend_from_slice(payload);
+        chunks.push((OutChunk::stored(*tag, copy)?, Entry::NONE));
     }
     // HEAD, iNDX and OEND.
     if chunks.len() + 3 > limits.chunks {
@@ -186,9 +208,7 @@ pub(super) fn write_within(
         + index.size()
         + chunks.iter().map(|(c, _)| c.size()).sum::<usize>()
         + oend.size();
-    let mut out = Vec::new();
-    out.try_reserve_exact(total)
-        .map_err(|_| OctoError::Limit(Limit::Length))?;
+    let mut out = list(total)?;
     out.extend_from_slice(&header());
     head.append_to(&mut out)?;
     index.append_to(&mut out)?;
@@ -199,8 +219,72 @@ pub(super) fn write_within(
     Ok(out)
 }
 
-/// Checks what the names, metadata and unknown chunks of a file hold together.
-fn check_info(model: &Model, info: &Info, limits: &Limits) -> Result<(), OctoError> {
+/// Checks that memory has room for the small allocations of writing: the layers, frames, cels,
+/// metadata and `texts` bytes of strings of the file, without the pixels.
+fn small_parts(model: &Model, info: &Info, texts: usize) -> Result<(), OutOfMemory> {
+    // Lists double as they fill, and the old one is there while the new one is filled.
+    room(&[
+        (texts, 4),
+        (info.meta.len(), 64),
+        (info.view.as_ref().map_or(0, |view| view.recent.len()), 16),
+        (model.layers.len(), 256),
+        (model.durations.len(), 16),
+        (totals(model).0, 128),
+    ])
+}
+
+/// Returns the positions of `images` by first frame. Those of one frame keep their order. A
+/// counting sort takes less code than the one of the standard library, which counts on
+/// WebAssembly.
+fn by_frame(images: &[(usize, Cropped<'_>)], frames: usize) -> Result<Vec<usize>, OctoError> {
+    // First the number of images of each frame, then the place of the next one.
+    let mut places = list(frames)?;
+    places.resize(frames, 0);
+    for &(frame, _) in images {
+        if let Some(count) = places.get_mut(frame) {
+            *count += 1;
+        }
+    }
+    let mut start = 0;
+    for place in &mut places {
+        start += std::mem::replace(place, start);
+    }
+    let mut sorted = list(images.len())?;
+    sorted.resize(images.len(), 0);
+    for (at, &(frame, _)) in images.iter().enumerate() {
+        if let Some(place) = places.get_mut(frame) {
+            if let Some(slot) = sorted.get_mut(*place) {
+                *slot = at;
+            }
+            *place += 1;
+        }
+    }
+    Ok(sorted)
+}
+
+/// Returns the number of cels and of images in a document.
+fn totals(model: &Model) -> (usize, usize) {
+    let mut totals = (0, 0);
+    for layer in model.layers.values() {
+        if let Content::Pixel(pixels) = &layer.content {
+            totals.0 += pixels.cels.len();
+            totals.1 += pixels.images.len();
+        }
+    }
+    totals
+}
+
+/// Returns an empty list with room for `len` items.
+fn list<T>(len: usize) -> Result<Vec<T>, OctoError> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(len)
+        .map_err(|_| OctoError::OutOfMemory)?;
+    Ok(list)
+}
+
+/// Checks what the names, metadata and unknown chunks of a file hold together. Returns the
+/// bytes of all names and metadata.
+fn check_info(model: &Model, info: &Info, limits: &Limits) -> Result<usize, OctoError> {
     if info.meta.len() > limits.map_entries {
         return Err(OctoError::Limit(Limit::MapEntries));
     }
@@ -215,10 +299,11 @@ fn check_info(model: &Model, info: &Info, limits: &Limits) -> Result<(), OctoErr
         .chain(colors.flatten().map(String::len))
         .chain(model.layers.values().map(|layer| layer.props.name.len()))
         .chain(info.meta.iter().map(|(key, value)| key.len() + value.len()));
-    if total(strings) > limits.strings as u64 {
+    let strings = total(strings);
+    if strings > limits.strings as u64 {
         return Err(OctoError::Limit(Limit::Strings));
     }
-    Ok(())
+    Ok(strings as usize)
 }
 
 /// Adds up lengths of data in memory, which fits in 64 bits.
@@ -227,7 +312,7 @@ fn total(lengths: impl Iterator<Item = usize>) -> u64 {
 }
 
 /// Returns every layer in tree order: each list bottom to top, a layer before its children.
-fn tree_order(model: &Model) -> Vec<LayerId> {
+fn tree_order(model: &Model) -> Result<Vec<LayerId>, OctoError> {
     fn visit(model: &Model, list: &[LayerId], out: &mut Vec<LayerId>) {
         for &id in list {
             out.push(id);
@@ -236,9 +321,9 @@ fn tree_order(model: &Model) -> Vec<LayerId> {
             }
         }
     }
-    let mut out = Vec::with_capacity(model.layers.len());
+    let mut out = list(model.layers.len())?;
     visit(model, &model.roots, &mut out);
-    out
+    Ok(out)
 }
 
 /// Crops an image to its visible pixels, with RGBA pixels of alpha 0 as `[0, 0, 0, 0]`.
@@ -414,6 +499,7 @@ fn image_chunks(
     } = context;
     let id = image.id.get();
     let tiled = is_tiled(image.width, image.height);
+    room(&[])?;
     let mut out = Out::default();
     out.u32(id);
     out.u8(format_code(image.format));
@@ -438,7 +524,7 @@ fn image_chunks(
     let full = 12 + TILE as usize * TILE as usize * bpp;
     if tile.capacity() < full {
         tile.try_reserve_exact(full - tile.len())
-            .map_err(|_| OctoError::Limit(Limit::Length))?;
+            .map_err(|_| OctoError::OutOfMemory)?;
     }
     for row in 0..tiles(image.height) {
         for column in 0..columns {
@@ -517,7 +603,9 @@ fn index(chunks: &[(OutChunk, Entry)], start: usize) -> Result<OutChunk, OctoErr
     const ENTRY: usize = 28;
     let size = CHUNK_OVERHEAD + 4 + ENTRY * chunks.len();
     let mut offset = (start + size) as u64;
-    let mut out = Out::default();
+    let mut out = Out {
+        bytes: list(4 + ENTRY * chunks.len())?,
+    };
     out.count(chunks.len())?;
     for (chunk, entry) in chunks {
         let tag: Tag = chunk.tag;

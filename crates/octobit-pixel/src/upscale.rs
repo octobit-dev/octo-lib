@@ -1,6 +1,6 @@
 use octobit_core::{BufferError, IndexedBuffer};
 
-use crate::PixelError;
+use crate::{PixelError, with_room};
 
 /// Enlarges `image` by a whole number: every pixel becomes a `factor` x `factor` block of the
 /// same palette index.
@@ -17,7 +17,10 @@ pub fn upscale(image: &IndexedBuffer, factor: u32) -> Result<IndexedBuffer, Pixe
         return Err(PixelError::InvalidFactor { factor });
     }
     if factor == 1 {
-        return Ok(image.clone());
+        let (width, height) = (image.width(), image.height());
+        let mut pixels = with_room(image.pixels().len(), width, height)?;
+        pixels.extend_from_slice(image.pixels());
+        return Ok(IndexedBuffer::from_pixels(width, height, pixels)?);
     }
     let (width, height, mut pixels) = output(image, factor)?;
     let row_len = width as usize;
@@ -57,7 +60,7 @@ pub fn scale2x(image: &IndexedBuffer) -> Result<IndexedBuffer, PixelError> {
     // missing ones at the edges.
     let ups = rows.clone().take(1).chain(rows.clone());
     let downs = rows.clone().skip(1).chain(rows.clone().last());
-    let mut bottom = Vec::with_capacity(width as usize);
+    let mut bottom = with_room(width as usize, width, height)?;
     for ((row, up), down) in rows.zip(ups).zip(downs) {
         bottom.clear();
         let lefts = row.first().into_iter().chain(row);
@@ -89,9 +92,8 @@ fn output(image: &IndexedBuffer, factor: u32) -> Result<(u32, u32, Vec<u8>), Pix
     };
     let len = (width as usize)
         .checked_mul(height as usize)
-        .ok_or_else(|| too_large.clone())?;
-    let mut pixels = Vec::new();
-    pixels.try_reserve_exact(len).map_err(|_| too_large)?;
+        .ok_or(too_large)?;
+    let pixels = with_room(len, width, height)?;
     Ok((width, height, pixels))
 }
 

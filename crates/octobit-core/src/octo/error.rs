@@ -4,6 +4,7 @@ use std::fmt;
 
 use super::v1::{MAX_CANVAS_PIXELS, MAX_FILE_PIXELS, MAX_METADATA, MAX_VALUES};
 use crate::document::MAX_DEPTH;
+use crate::memory::OutOfMemory;
 use crate::png::PngError;
 use crate::{BufferError, DocumentError, LayerId};
 
@@ -116,6 +117,8 @@ pub enum OctoError {
     /// A limit of the format is exceeded, for example more than 65535 layers or a name
     /// longer than 64 KiB.
     Limit(Limit),
+    /// Memory ran out while reading or writing. The file or document can be fine.
+    OutOfMemory,
 }
 
 /// A limit of `.octo` files (spec/octo.md, section 8) that a file or document exceeds.
@@ -168,8 +171,7 @@ pub enum Limit {
     /// The metadata of a version 1 file has more than 1 Mi values, counted as 1 plus each
     /// `[`, `{` and `,` outside strings.
     MetadataValues,
-    /// A length or count does not fit the field that stores it, or the file does not fit
-    /// in memory.
+    /// A length or count does not fit the field that stores it.
     Length,
 }
 
@@ -206,7 +208,7 @@ impl fmt::Display for Limit {
             Self::MetadataValues => {
                 write!(f, "the metadata has more than {MAX_VALUES} values")
             }
-            Self::Length => write!(f, "a length does not fit the format or memory"),
+            Self::Length => write!(f, "a length does not fit the format"),
         }
     }
 }
@@ -297,6 +299,7 @@ impl fmt::Display for OctoError {
                 write!(f, "malformed chunk {}: {reason}", Tag(chunk))
             }
             Self::Limit(limit) => write!(f, "{limit}"),
+            Self::OutOfMemory => write!(f, "the .octo file does not fit in memory"),
         }
     }
 }
@@ -308,6 +311,12 @@ impl std::error::Error for OctoError {
             Self::Document(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+impl From<OutOfMemory> for OctoError {
+    fn from(_: OutOfMemory) -> Self {
+        Self::OutOfMemory
     }
 }
 

@@ -27,7 +27,7 @@ impl Document {
         {
             return Err(DocumentError::IndexOutOfPalette { index, colors });
         }
-        Ok(self.record_one(Edit::Palette { palette }))
+        self.try_record_one(Edit::Palette { palette })
     }
 
     /// Sets one color of the palette, which recolors every indexed pixel that uses it.
@@ -76,7 +76,7 @@ impl Document {
                 colors,
             });
         }
-        Ok(self.record_one(Edit::Transparent { index }))
+        self.try_record_one(Edit::Transparent { index })
     }
 
     /// Sets the color mode, the format a UI offers for new layers and for export. Existing

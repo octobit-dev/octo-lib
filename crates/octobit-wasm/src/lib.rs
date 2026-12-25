@@ -76,6 +76,9 @@ pub enum Code {
     Draft = -20,
     /// A limit of the `.octo` format is exceeded, or no layer id is left.
     Limit = -21,
+    /// An earlier call crashed, so the state of the module is unknown. No call works any
+    /// more, and unlike the other codes from -9 down this one has no message in the output.
+    Crashed = -22,
 }
 
 impl From<BufferError> for Code {

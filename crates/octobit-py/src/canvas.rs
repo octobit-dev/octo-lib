@@ -4,7 +4,7 @@ use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-use octobit_core::png::{self, PngError};
+use octobit_core::png;
 use octobit_core::{Connectivity, IndexedBuffer, Palette, Rect, Regions};
 use octobit_pixel::{Dither, OutlineSide, downscale, map_to_palette, outline, scale2x, upscale};
 
@@ -15,7 +15,7 @@ use crate::palette::PyPalette;
 /// A grid of palette indices and the palette they refer to. Every index is inside the
 /// palette.
 #[pyclass(name = "Canvas", module = "octobit", eq)]
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct PyCanvas {
     pub(crate) pixels: IndexedBuffer,
     pub(crate) palette: Palette,
@@ -23,6 +23,19 @@ pub struct PyCanvas {
 
 /// The label image and the region table that `Canvas.regions` returns.
 type RegionArrays<'py> = (Bound<'py, PyArray2<u32>>, Bound<'py, PyArray2<u32>>);
+
+/// Converts the size of a new canvas or mask, which [`arrays::check_size`] limits.
+pub(crate) fn size(width: Int, height: Int) -> PyResult<(u32, u32)> {
+    let (width, height) = (coordinate(width, "width")?, coordinate(height, "height")?);
+    arrays::check_size(width.into(), height.into())?;
+    Ok((width, height))
+}
+
+/// Returns a copy of `pixels`, or raises `OctoError` when it does not fit in memory.
+pub(crate) fn copy_pixels(pixels: &IndexedBuffer) -> PyResult<IndexedBuffer> {
+    let copy = arrays::try_copy(pixels.pixels())?;
+    IndexedBuffer::from_pixels(pixels.width(), pixels.height(), copy).map_err(octo_error)
+}
 
 /// Converts a size or coordinate from Python, which may be negative or too large.
 pub(crate) fn coordinate(Int(value): Int, what: &str) -> PyResult<u32> {
@@ -36,7 +49,8 @@ pub(crate) fn coordinate(Int(value): Int, what: &str) -> PyResult<u32> {
 
 #[pymethods]
 impl PyCanvas {
-    /// Creates a canvas of `width` x `height` pixels, all set to the palette index `fill`.
+    /// Creates a canvas of `width` x `height` pixels, at most 64 Mi, all set to the palette
+    /// index `fill`.
     #[new]
     #[pyo3(
         signature = (width, height, palette, fill = Int(0)),
@@ -44,19 +58,16 @@ impl PyCanvas {
     )]
     fn new(width: Int, height: Int, palette: PyRef<'_, PyPalette>, fill: Int) -> PyResult<Self> {
         let fill = palette_index(&palette.0, fill.0, "fill index")?;
-        let pixels = IndexedBuffer::new(
-            coordinate(width, "width")?,
-            coordinate(height, "height")?,
-            fill,
-        )
-        .map_err(octo_error)?;
+        let (width, height) = size(width, height)?;
+        let pixels = IndexedBuffer::new(width, height, fill).map_err(octo_error)?;
         Ok(Self {
             pixels,
             palette: palette.0.clone(),
         })
     }
 
-    /// Creates a canvas from a 2D integer array of palette indices, shape `(height, width)`.
+    /// Creates a canvas of at most 64 Mi pixels from a 2D integer array of palette indices,
+    /// shape `(height, width)`.
     #[staticmethod]
     fn from_array(array: &Bound<'_, PyAny>, palette: PyRef<'_, PyPalette>) -> PyResult<Self> {
         let limit = palette.0.colors().len() as u16;
@@ -164,8 +175,7 @@ impl PyCanvas {
     fn regions<'py>(&self, py: Python<'py>, connectivity: &str) -> PyResult<RegionArrays<'py>> {
         let regions =
             Regions::find(&self.pixels, connectivity_from(connectivity)?).map_err(octo_error)?;
-        let mut labels = arrays::try_vec(regions.labels().len())?;
-        labels.extend_from_slice(regions.labels());
+        let labels = arrays::try_copy(regions.labels())?;
         let mut rows = arrays::try_vec(regions.regions().len().saturating_mul(6))?;
         rows.extend(regions.regions().iter().flat_map(|r| {
             [
@@ -182,15 +192,19 @@ impl PyCanvas {
     }
 
     /// Returns a new canvas `factor` times as wide and high, with the same palette. Every
-    /// pixel becomes a `factor` x `factor` block.
+    /// pixel becomes a `factor` x `factor` block. The new canvas has at most 64 Mi pixels.
     fn upscale(&self, factor: Int) -> PyResult<Self> {
-        let pixels = upscale(&self.pixels, coordinate(factor, "factor")?).map_err(octo_error)?;
+        let factor = coordinate(factor, "factor")?;
+        self.check_scaled(factor)?;
+        let pixels = upscale(&self.pixels, factor).map_err(octo_error)?;
         Ok(self.with_pixels(pixels))
     }
 
     /// Returns a new canvas twice as wide and high, with the same palette, scaled with
-    /// Scale2x: diagonal steps are rounded off and no new index appears.
+    /// Scale2x: diagonal steps are rounded off and no new index appears. The new canvas has at
+    /// most 64 Mi pixels.
     fn scale2x(&self) -> PyResult<Self> {
+        self.check_scaled(2)?;
         let pixels = scale2x(&self.pixels).map_err(octo_error)?;
         Ok(self.with_pixels(pixels))
     }
@@ -229,9 +243,10 @@ impl PyCanvas {
 
     /// Replaces the palette. With `remap`, a 1D integer array of new indices by old index,
     /// every pixel first takes `remap[index]`, as after `fix_unused_colors` or
-    /// `fix_near_duplicate_colors`. `remap` must hold values from 0 to 255 and cover every
-    /// index the canvas uses. Either every pixel ends up inside the new palette and the canvas
-    /// changes, or the call raises `OctoError` and nothing changes.
+    /// `fix_near_duplicate_colors`. `remap` must cover every index the canvas uses. A value
+    /// outside 0 to 255 or the new palette is `index-out-of-palette`, and an integer outside
+    /// int64 in a list is `invalid-argument`. Either every pixel ends up inside the new palette
+    /// and the canvas changes, or the call raises `OctoError` and nothing changes.
     #[pyo3(signature = (palette, remap = None))]
     fn set_palette(
         &mut self,
@@ -256,7 +271,7 @@ impl PyCanvas {
                 for value in values {
                     let index = u8::try_from(value).map_err(|_| {
                         error(
-                            Code::InvalidArgument,
+                            Code::IndexOutOfPalette,
                             format!("remap holds {value}, outside the range 0 to 255"),
                         )
                     })?;
@@ -287,25 +302,20 @@ impl PyCanvas {
     }
 
     /// Returns an independent copy of the canvas.
-    fn copy(&self) -> Self {
-        self.clone()
+    fn copy(&self) -> PyResult<Self> {
+        Ok(self.with_pixels(copy_pixels(&self.pixels)?))
     }
 
-    /// Encodes the canvas and its palette as an indexed PNG. A canvas of more than 64 Mi pixels
-    /// raises `OctoError` `invalid-argument`.
+    /// Encodes the canvas and its palette as an indexed PNG.
     fn to_png<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes =
-            png::encode_indexed(&self.pixels, &self.palette).map_err(|cause| match cause {
-                PngError::TooLarge { .. } => error(Code::InvalidArgument, cause.to_string()),
-                _ => octo_error(cause),
-            })?;
-        Ok(PyBytes::new(py, &bytes))
+        let bytes = png::encode_indexed(&self.pixels, &self.palette).map_err(octo_error)?;
+        arrays::bytes(py, &bytes)
     }
 
     /// Turns an RGBA image, a NumPy `uint8` array of shape `(h, w, 4)`, into a new canvas of
-    /// `width` x `height` pixels in this canvas's palette. The image is downscaled first if
-    /// its size differs; it cannot be upscaled. `dither` is `"none"`, `"bayer"` or
-    /// `"floyd-steinberg"`.
+    /// `width` x `height` pixels, at most 64 Mi, in this canvas's palette. The image is
+    /// downscaled first if its size differs; it cannot be upscaled. `dither` is `"none"`,
+    /// `"bayer"` or `"floyd-steinberg"`.
     #[pyo3(signature = (image, width, height, dither = "none"))]
     fn template(
         &self,
@@ -327,8 +337,8 @@ impl PyCanvas {
                 ));
             }
         };
-        let (width, height) = (coordinate(width, "width")?, coordinate(height, "height")?);
-        let image = arrays::rgba_image(image)?;
+        let (width, height) = size(width, height)?;
+        let image = arrays::rgba_image(image, arrays::any_size)?;
         let small = if (width, height) == (image.width(), image.height()) {
             image
         } else {
@@ -355,6 +365,12 @@ impl PyCanvas {
             pixels,
             palette: self.palette.clone(),
         }
+    }
+
+    /// Checks the size of this canvas scaled by `factor`.
+    fn check_scaled(&self, factor: u32) -> PyResult<()> {
+        let scaled = |side: u32| u64::from(side) * u64::from(factor);
+        arrays::check_size(scaled(self.pixels.width()), scaled(self.pixels.height()))
     }
 
     fn outside(&self, x: i64, y: i64) -> PyErr {

@@ -58,6 +58,8 @@ impl Document {
     /// [`BufferError::TooLarge`](crate::BufferError::TooLarge).
     pub fn merge_layers(&mut self, ids: &[LayerId]) -> Result<Vec<Change>, DocumentError> {
         self.settle();
+        let lists = self.frame_count() + ids.len();
+        self.check_room(lists, 4 * size_of::<Edit>())?;
         let selected = self.selection(ids)?;
         for &id in &selected {
             if self.get(id)?.kind() != LayerKind::Pixel {
@@ -95,6 +97,7 @@ impl Document {
             cels.push((frame, cel));
         }
 
+        self.check_room(lists, 4 * size_of::<Edit>())?;
         let mut changes = Vec::new();
         self.history.begin();
         for (frame, (cel, image)) in cels {

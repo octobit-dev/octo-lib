@@ -1,11 +1,11 @@
 //! The canvas functions of the main entry, `octobit.wasm`.
 
-use super::{code, with};
+use super::{code, with, with_any_memory};
 use crate::Code;
 use crate::state::Canvas;
 
 fn read(canvas: i32, f: impl FnOnce(&Canvas) -> Result<i32, Code>) -> i32 {
-    code(with(|state| state.canvas(canvas).and_then(f)))
+    code(with_any_memory(|state| state.canvas(canvas).and_then(f)))
 }
 
 /// Creates a canvas filled with index 0, with the first `colors` RGBA colors of the byte input
@@ -18,7 +18,7 @@ pub extern "C" fn octo_canvas_new(width: u32, height: u32, colors: u32) -> i32 {
 /// Frees a canvas. Its handle becomes invalid.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_canvas_free(canvas: i32) -> i32 {
-    code(with(|state| state.free(canvas)))
+    code(with_any_memory(|state| state.free(canvas)))
 }
 
 /// Returns the width of a canvas.
@@ -43,7 +43,7 @@ pub extern "C" fn octo_canvas_get(canvas: i32, x: u32, y: u32) -> i32 {
 /// rectangle in the output, or 0 for an empty batch.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_canvas_apply(canvas: i32, count: u32) -> i32 {
-    code(with(|state| state.canvas_apply(canvas, count)))
+    code(with_any_memory(|state| state.canvas_apply(canvas, count)))
 }
 
 /// Puts the RGBA colors of a rectangle into the output and returns their length.
@@ -57,7 +57,7 @@ pub extern "C" fn octo_canvas_rgba(canvas: i32, x: u32, y: u32, width: u32, heig
 /// Returns the address of the canvas indices, or 0 for an invalid handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_canvas_pixels(canvas: i32) -> u32 {
-    with(|state| state.canvas_pixels(canvas)).unwrap_or(0)
+    with_any_memory(|state| state.canvas_pixels(canvas)).unwrap_or(0)
 }
 
 /// Puts the palette as RGBA bytes into the output and returns their length.

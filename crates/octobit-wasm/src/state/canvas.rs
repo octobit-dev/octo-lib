@@ -10,7 +10,9 @@ use octobit_core::{
 use octobit_lint::{Finding, PaletteFinding, Rule};
 use octobit_pixel::{Dither, OutlineSide, downscale, generate_palette, map_to_palette, outline};
 
-use super::{State, address, output_len, palette_len, put_palette, put_words};
+use super::{
+    SMALL, State, address, output_len, palette_len, put_palette, put_words, reserve, room,
+};
 use crate::Code;
 
 /// A canvas: palette indices and the palette they refer to. Every index is inside the palette.
@@ -73,10 +75,11 @@ impl State {
         let Some([x0, y0, x1, y1]) = bounds else {
             return Ok(0);
         };
+        self.output.clear();
+        reserve(&mut self.output, 16)?;
         for &[x, y, index] in changes {
             target.pixels.set(x, y, index as u8)?;
         }
-        self.output.clear();
         for word in [x0, y0, x1 - x0 + 1, y1 - y0 + 1] {
             self.output.extend(word.to_le_bytes());
         }
@@ -241,6 +244,7 @@ impl State {
                     .ok_or(Code::InvalidArgument)?;
                 let name = self.input.get(start..end).ok_or(Code::InvalidArgument)?;
                 let name = std::str::from_utf8(name).map_err(|_| Code::InvalidArgument)?;
+                room(SMALL.saturating_add(name.len().saturating_mul(4)))?;
                 palette_file::write_gpl(&palette, name)
             }
             2 => palette_file::write_pal(&palette)
@@ -270,7 +274,7 @@ impl State {
     ) -> Result<i32, Code> {
         let target = &self.canvases.get(canvas)?.pixels;
         let image = &self.canvases.get(template)?.pixels;
-        let progress = placed(image, [x, y], skip)?.progress(target);
+        let progress = placed(image, [x, y], skip)?.progress(target)?;
         let counts = [progress.matched, progress.total].map(u32::try_from);
         let [Ok(matched), Ok(total)] = counts else {
             return Err(Code::OutOfMemory);
@@ -442,11 +446,11 @@ impl State {
         match rule_from(rule)? {
             Rule::OrphanPixel => put_findings(
                 &mut self.word_output,
-                &octobit_lint::orphan_pixels(&source.pixels),
+                &octobit_lint::orphan_pixels(&source.pixels)?,
             ),
             Rule::DoublePixel => put_findings(
                 &mut self.word_output,
-                &octobit_lint::double_pixels(&source.pixels),
+                &octobit_lint::double_pixels(&source.pixels)?,
             ),
             Rule::UnusedColor => {
                 let findings = octobit_lint::unused_colors(&source.pixels, &source.palette);
@@ -473,7 +477,7 @@ impl State {
             _ => return Err(Code::InvalidArgument),
         };
         let findings = pixel_findings(&self.words, count, rule, size)?;
-        put_changes(&mut self.word_output, &[], &fix(&source.pixels, &findings))
+        put_changes(&mut self.word_output, &[], &fix(&source.pixels, &findings)?)
     }
 
     /// Runs a lint rule on the RGBA image of `width` x `height` at the start of the byte
@@ -490,8 +494,8 @@ impl State {
         let palette = self.rgba_rule_palette(rule, [width, height], colors)?;
         let image = self.take_rgba(width, height)?;
         let findings = match palette {
-            Some(palette) => octobit_lint::off_palette(&image, &palette),
-            None => octobit_lint::semi_transparent_pixels(&image),
+            Some(palette) => octobit_lint::off_palette(&image, &palette)?,
+            None => octobit_lint::semi_transparent_pixels(&image)?,
         };
         put_findings(&mut self.word_output, &findings)
     }
@@ -511,8 +515,8 @@ impl State {
         let findings = pixel_findings(&self.words, count, rule, [width, height])?;
         let image = self.take_rgba(width, height)?;
         let changes = match palette {
-            Some(palette) => octobit_lint::fix_off_palette(&image, &palette, &findings),
-            None => octobit_lint::fix_semi_transparent_pixels(&image, &findings),
+            Some(palette) => octobit_lint::fix_off_palette(&image, &palette, &findings)?,
+            None => octobit_lint::fix_semi_transparent_pixels(&image, &findings)?,
         };
         put_words(
             &mut self.word_output,
@@ -554,7 +558,7 @@ impl State {
             return Err(Code::InvalidArgument);
         }
         let palette = self.input_palette(colors)?;
-        let findings = octobit_lint::near_duplicate_colors(&palette, f32_threshold(threshold));
+        let findings = octobit_lint::near_duplicate_colors(&palette, f32_threshold(threshold))?;
         put_words(
             &mut self.word_output,
             findings

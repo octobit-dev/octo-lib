@@ -28,7 +28,7 @@ impl Document {
         let cel = self.existing_cel(layer, frame)?;
         let moved = CelData { x, y, ..cel };
         position(self.pixels(layer)?.area(moved))?;
-        Ok(self.set_cel(layer, frame, moved))
+        self.set_cel(layer, frame, moved)
     }
 
     /// Sets the opacity of the cel of a layer in one frame, from 0 to 255. Compositing
@@ -47,16 +47,21 @@ impl Document {
     ) -> Result<Vec<Change>, DocumentError> {
         self.settle();
         let cel = self.existing_cel(layer, frame)?;
-        Ok(self.set_cel(layer, frame, CelData { opacity, ..cel }))
+        self.set_cel(layer, frame, CelData { opacity, ..cel })
     }
 
     /// Records a cel that shows an image the layer already has, unless nothing changes.
-    fn set_cel(&mut self, layer: LayerId, frame: usize, cel: CelData) -> Vec<Change> {
+    fn set_cel(
+        &mut self,
+        layer: LayerId,
+        frame: usize,
+        cel: CelData,
+    ) -> Result<Vec<Change>, DocumentError> {
         let current = self.model.pixels(layer).and_then(|p| p.cels.get(frame));
         if current == Some(cel) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        self.record_one(Edit::SetCel {
+        self.try_record_one(Edit::SetCel {
             layer,
             frame,
             cel: Some(cel),
@@ -81,12 +86,12 @@ impl Document {
         if self.pixels(layer)?.cel(frame).is_none() {
             return Ok(Vec::new());
         }
-        Ok(self.record_one(Edit::SetCel {
+        self.try_record_one(Edit::SetCel {
             layer,
             frame,
             cel: None,
             image: None,
-        }))
+        })
     }
 
     /// Crops the image of a cel to its pixels that are not empty and moves every cel that
@@ -106,6 +111,7 @@ impl Document {
         let Some((cel, image)) = pixels.cel(frame) else {
             return Ok(Vec::new());
         };
+        self.check_room(0, 0)?;
         let frames: Vec<(usize, CelData)> = pixels.showing(cel.image).collect();
         let Some(content) = image.content(self.model.transparent) else {
             let mut changes = Vec::new();
@@ -134,12 +140,12 @@ impl Document {
                 ..moved
             })?;
         }
-        Ok(self.record_one(Edit::Resize {
+        self.try_record_one(Edit::Resize {
             layer,
             image: cel.image,
             area: content,
             buffer: Buffer::Crop,
-        }))
+        })
     }
 
     /// Links the cel of `target` to the cel of `source` in the same layer: the target frame
@@ -166,7 +172,7 @@ impl Document {
             Some(existing) => existing.id,
             None => self.new_id()?,
         };
-        Ok(self.set_cel(layer, target, CelData { id, ..cel }))
+        self.set_cel(layer, target, CelData { id, ..cel })
     }
 
     /// Gives the cel of a layer in one frame its own copy of its image, so it no longer
@@ -194,12 +200,12 @@ impl Document {
         };
         let copy = image.region(image.area_at(0, 0), self.model.empty_byte())?;
         let id = ImageId::new(self.new_id()?);
-        Ok(self.record_one(Edit::SetCel {
+        self.try_record_one(Edit::SetCel {
             layer,
             frame,
             cel: Some(CelData { image: id, ..cel }),
             image: Some((id, copy)),
-        }))
+        })
     }
 
     /// Mirrors the cel of a pixel layer in one frame across the middle of the canvas: its
@@ -242,6 +248,7 @@ impl Document {
             return Ok(Vec::new());
         }
 
+        self.check_room(0, 0)?;
         let mut changes = Vec::new();
         self.history.begin();
         if let Some((changed, bytes)) = patch

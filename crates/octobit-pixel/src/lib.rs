@@ -103,6 +103,23 @@ impl std::error::Error for PixelError {
     }
 }
 
+/// Creates a list with room for `len` values, for working on an image of `width` x `height`. A
+/// row can be almost as long as the memory is large, so rows need this too: a failed
+/// allocation would abort, which on `wasm32` takes the whole module with it.
+fn with_room<T>(len: usize, width: u32, height: u32) -> Result<Vec<T>, BufferError> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(len)
+        .map_err(|_| BufferError::TooLarge { width, height })?;
+    Ok(list)
+}
+
+/// Returns `len` copies of `value`, like [`with_room`].
+fn filled<T: Clone>(len: usize, value: T, width: u32, height: u32) -> Result<Vec<T>, BufferError> {
+    let mut list = with_room(len, width, height)?;
+    list.resize(len, value);
+    Ok(list)
+}
+
 impl From<BufferError> for PixelError {
     fn from(error: BufferError) -> Self {
         Self::Buffer(error)

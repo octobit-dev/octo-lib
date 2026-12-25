@@ -1,5 +1,6 @@
-use octobit_core::{Rgba8, RgbaBuffer};
+use octobit_core::{BufferError, Rgba8, RgbaBuffer};
 
+use crate::memory::Lists;
 use crate::neighbours::confirmed_with;
 use crate::{Finding, RgbaChange, Rule};
 
@@ -7,7 +8,12 @@ use crate::{Finding, RgbaChange, Rule};
 /// 255.
 ///
 /// Returns one [`Rule::SemiTransparentPixel`] finding per pixel, in row-major order.
-pub fn semi_transparent_pixels(image: &RgbaBuffer) -> Vec<Finding> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the findings do not fit in memory.
+pub fn semi_transparent_pixels(image: &RgbaBuffer) -> Result<Vec<Finding>, BufferError> {
+    let lists = Lists::new(image.width(), image.height());
     let (pixels, _) = image.as_bytes().as_chunks::<4>();
     // `RgbaBuffer` is never empty, so `width` is at least 1.
     let width = image.width() as usize;
@@ -15,15 +21,12 @@ pub fn semi_transparent_pixels(image: &RgbaBuffer) -> Vec<Finding> {
     for (y, row) in (0u32..).zip(pixels.chunks_exact(width)) {
         for (x, pixel) in (0u32..).zip(row) {
             if is_semi_transparent(pixel[3]) {
-                findings.push(Finding {
-                    rule: Rule::SemiTransparentPixel,
-                    x,
-                    y,
-                });
+                let rule = Rule::SemiTransparentPixel;
+                lists.push(&mut findings, Finding { rule, x, y })?;
             }
         }
     }
-    findings
+    Ok(findings)
 }
 
 fn is_semi_transparent(alpha: u8) -> bool {
@@ -35,22 +38,27 @@ fn is_semi_transparent(alpha: u8) -> bool {
 ///
 /// Findings of other rules and pixels that are not semi-transparent are skipped. Returns the
 /// changes in row-major order.
-pub fn fix_semi_transparent_pixels(image: &RgbaBuffer, findings: &[Finding]) -> Vec<RgbaChange> {
+///
+/// # Errors
+///
+/// Returns [`BufferError::TooLarge`] if the changes do not fit in memory.
+pub fn fix_semi_transparent_pixels(
+    image: &RgbaBuffer,
+    findings: &[Finding],
+) -> Result<Vec<RgbaChange>, BufferError> {
+    let lists = Lists::new(image.width(), image.height());
     let semi = |x, y| image.get(x, y).is_some_and(|c| is_semi_transparent(c.a));
-    confirmed_with(findings, Rule::SemiTransparentPixel, semi, || {
+    let targets = confirmed_with(lists, findings, Rule::SemiTransparentPixel, semi, || {
         semi_transparent_pixels(image)
-    })
-    .into_iter()
-    .filter_map(|(x, y)| {
+    })?;
+    let mut changes = lists.with_room(targets.len())?;
+    changes.extend(targets.into_iter().filter_map(|(x, y)| {
         let c = image.get(x, y)?;
         let a = if c.a >= 128 { 255 } else { 0 };
-        Some(RgbaChange {
-            x,
-            y,
-            color: Rgba8::new(c.r, c.g, c.b, a),
-        })
-    })
-    .collect()
+        let color = Rgba8::new(c.r, c.g, c.b, a);
+        Some(RgbaChange { x, y, color })
+    }));
+    Ok(changes)
 }
 
 #[cfg(test)]
@@ -66,7 +74,7 @@ mod tests {
     #[test]
     fn finds_alpha_between_0_and_255() {
         let image = rgba(3, &[0, 1, 255, 127, 128, 254]);
-        let findings = semi_transparent_pixels(&image);
+        let findings = semi_transparent_pixels(&image).unwrap();
         let positions: Vec<(u32, u32)> = findings.iter().map(|f| (f.x, f.y)).collect();
         assert_eq!(positions, [(1, 0), (0, 1), (1, 1), (2, 1)]);
         assert!(
@@ -79,7 +87,8 @@ mod tests {
     #[test]
     fn fix_snaps_alpha_at_128() {
         let image = rgba(4, &[1, 127, 128, 254]);
-        let changes = fix_semi_transparent_pixels(&image, &semi_transparent_pixels(&image));
+        let changes =
+            fix_semi_transparent_pixels(&image, &semi_transparent_pixels(&image).unwrap()).unwrap();
         let alphas: Vec<u8> = changes.iter().map(|c| c.color.a).collect();
         assert_eq!(alphas, [0, 0, 255, 255]);
         assert!(
@@ -97,7 +106,11 @@ mod tests {
             x,
             y: 0,
         });
-        assert!(fix_semi_transparent_pixels(&image, &findings).is_empty());
+        assert!(
+            fix_semi_transparent_pixels(&image, &findings)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     proptest! {
@@ -108,17 +121,17 @@ mod tests {
             alphas in proptest::collection::vec(any::<u8>(), 100),
         ) {
             let image = rgba(width, &alphas[..(width * height) as usize]);
-            let findings = semi_transparent_pixels(&image);
+            let findings = semi_transparent_pixels(&image).unwrap();
             let keys: Vec<(u32, u32)> = findings.iter().map(|f| (f.y, f.x)).collect();
             prop_assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
 
-            let changes = fix_semi_transparent_pixels(&image, &findings);
+            let changes = fix_semi_transparent_pixels(&image, &findings).unwrap();
             prop_assert_eq!(changes.len(), findings.len());
             let mut fixed = image.clone();
             for change in &changes {
                 fixed.set(change.x, change.y, change.color).unwrap();
             }
-            prop_assert!(semi_transparent_pixels(&fixed).is_empty());
+            prop_assert!(semi_transparent_pixels(&fixed).unwrap().is_empty());
         }
 
         /// The fix gives what sorting the changes of every requested finding gives.
@@ -152,7 +165,7 @@ mod tests {
                 .collect();
             expected.sort_unstable_by_key(|c| (c.y, c.x));
             expected.dedup();
-            prop_assert_eq!(fix_semi_transparent_pixels(&image, &findings), expected);
+            prop_assert_eq!(fix_semi_transparent_pixels(&image, &findings).unwrap(), expected);
         }
     }
 }

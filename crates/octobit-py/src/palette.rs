@@ -135,7 +135,7 @@ impl PyPalette {
 #[pyfunction]
 pub fn generate_palette(image: &Bound<'_, PyAny>, colors: Int) -> PyResult<PyPalette> {
     let Int(colors) = colors;
-    let image = arrays::rgba_image(image)?;
+    let image = arrays::rgba_image(image, arrays::any_size)?;
     let colors = usize::try_from(colors).map_err(|_| {
         error(
             Code::InvalidArgument,

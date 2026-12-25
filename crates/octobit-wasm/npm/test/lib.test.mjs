@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { before, test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 
 import {
@@ -200,9 +201,7 @@ test('mask covers full canvases and alpha, and rejects bad shapes', () => {
   assert.throws(() => mask(3, 2, 'hexagon'), RangeError);
   assert.throws(() => mask(3, 2, 'toString'), RangeError);
   assert.throws(() => mask(0, 2, 'full'), { code: 'invalid-argument' });
-  assert.throws(() => maskFromAlpha({ width: 2, height: 1, data: new Uint8Array(4) }), {
-    code: 'invalid-argument',
-  });
+  assert.throws(() => maskFromAlpha({ width: 2, height: 1, data: new Uint8Array(4) }), RangeError);
 });
 
 test('template progress matches the golden image', () => {
@@ -607,6 +606,80 @@ test('package version matches the crates', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', npm), 'utf8'));
 
   assert.equal(pkg.version, version);
+});
+
+test('images with too much data or values above 255 throw', () => {
+  const canvas = Canvas.create(1, 1, [...BLACK, ...WHITE]);
+  for (const call of [
+    (image) => canvas.template(image),
+    (image) => maskFromAlpha(image),
+    (image) => generatePalette(image, 2),
+    (image) => offPalette(image, BLACK),
+    (image) => semiTransparentPixels(image),
+  ]) {
+    assert.throws(() => call({ width: 1, height: 1, data: new Uint8Array(8) }), RangeError);
+    for (const data of [[0, 0, 0, 256], [0, -1, 0, 255], [0, 0, 0.5, 255], new Float32Array([NaN, 0, 0, 255])]) {
+      assert.throws(() => call({ width: 1, height: 1, data }), RangeError);
+    }
+    call({ width: 1, height: 1, data: [0, 0, 0, 255] });
+    call({ width: 1, height: 1, data: new Float32Array([0, 0, 0, 255]) });
+  }
+  assert.throws(() => canvas.damage(canvas, 0, 0, [257]), RangeError);
+  assert.deepEqual([...canvas.damage(canvas, 0, 0, [0])], []);
+  canvas.free();
+});
+
+test('PNG decoding takes a Uint8Array or an ArrayBuffer', () => {
+  const file = golden('core/timelapse-frames.png');
+  const foreign = runInNewContext('Uint8Array').from(file);
+  assert.ok(!(foreign instanceof Uint8Array));
+  assert.deepEqual(decodePng(foreign), decodePng(file));
+  const buffer = file.buffer.slice(file.byteOffset, file.byteOffset + file.length);
+  assert.deepEqual(decodePng(buffer), decodePng(file));
+  const [a, b] = [Canvas.decodePng(buffer), Canvas.decodePng(new Uint8Array(buffer))];
+  assert.deepEqual(a.encodePng(), b.encodePng());
+  a.free();
+  b.free();
+  for (const value of [undefined, null, 'png', [137, 80], new Uint16Array(4), {}]) {
+    assert.throws(() => decodePng(value), TypeError);
+    assert.throws(() => Canvas.decodePng(value), TypeError);
+  }
+});
+
+test('the code blocks of the README run in order', async () => {
+  const readme = readFileSync(new URL('README.md', npm), 'utf8');
+  const [canvasPart] = readme.split('## Documents and .octo');
+  const blocks = [...canvasPart.matchAll(/```js\n([^]*?)```/g)].map((match) => match[1]);
+  assert.equal(blocks.length, 5);
+  // The fourth one goes on after a crash; the last one loads the module in Node, as `before` did.
+  const code = blocks.slice(0, 3).join('\n').replace(/^import (\{.*\}) from ('.*');$/gm, 'const $1 = await import($2);');
+  const photo = { width: 128, height: 128, data: new Uint8ClampedArray(128 * 128 * 4) };
+  for (let i = 0; i < photo.data.length; i++) photo.data[i] = (i * 37) % 251;
+  let drawn = 0;
+  const names = {
+    ctx: { putImageData: () => (drawn += 1) },
+    ImageData: class {
+      constructor(data, width) {
+        assert.equal(data.length % (width * 4), 0);
+      }
+    },
+    photoImageData: photo,
+    file: { text: async () => 'ff0000\n00ff00\n' },
+  };
+  const AsyncFunction = (async () => {}).constructor;
+  await new AsyncFunction(...Object.keys(names), code)(...Object.values(names));
+  assert.equal(drawn, 1);
+
+  const saved = Canvas.create(3, 2, [0, 0, 0, 255]);
+  const crash = {
+    canvas: { apply: () => { throw new WebAssembly.RuntimeError('unreachable'); } },
+    changes: [],
+    lastSavedPng: saved.encodePng(),
+    Canvas,
+    init,
+  };
+  const after = new AsyncFunction(...Object.keys(crash), `${blocks[3]}\nreturn canvas;`);
+  assert.deepEqual((await after(...Object.values(crash))).pixels(), saved.pixels());
 });
 
 test('package stays under 136 KB gzipped', () => {

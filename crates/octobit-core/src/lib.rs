@@ -72,6 +72,7 @@ mod image;
 mod indexed;
 mod line;
 mod mask;
+mod memory;
 #[cfg(feature = "octo")]
 pub mod octo;
 mod oklch;

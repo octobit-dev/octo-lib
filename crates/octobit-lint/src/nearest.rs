@@ -11,20 +11,19 @@ pub(crate) struct Nearest {
 
 impl Nearest {
     pub(crate) fn new(palette: &Palette) -> Self {
-        let entries: Vec<(u8, Rgba8)> = (0..=u8::MAX)
-            .zip(palette.colors().iter().copied())
-            .collect();
-        let transparent = entries.iter().find(|(_, c)| c.a == 0).map(|&(i, _)| i);
-        let visible: Vec<(u8, Oklab)> = entries
-            .iter()
-            .filter(|(_, c)| c.a > 0)
-            .map(|&(i, c)| (i, c.to_oklab()))
-            .collect();
-        let candidates = if visible.is_empty() {
-            entries.iter().map(|&(i, c)| (i, c.to_oklab())).collect()
-        } else {
-            visible
-        };
+        let colors = palette.colors();
+        let all_transparent = colors.iter().all(|c| c.a == 0);
+        let mut candidates = Vec::with_capacity(colors.len());
+        candidates.extend(
+            (0..=u8::MAX)
+                .zip(colors)
+                .filter(|(_, c)| c.a > 0 || all_transparent)
+                .map(|(i, c)| (i, c.to_oklab())),
+        );
+        let transparent = (0..=u8::MAX)
+            .zip(colors)
+            .find(|(_, c)| c.a == 0)
+            .map(|(i, _)| i);
         Self {
             candidates,
             transparent,

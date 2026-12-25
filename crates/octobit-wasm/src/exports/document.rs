@@ -4,11 +4,11 @@
 
 use octobit_core::{Document, PixelFormat};
 
-use super::{code, with};
+use super::{code, with, with_any_memory};
 use crate::Code;
 
 fn read(document: i32, f: impl FnOnce(&Document) -> i32) -> i32 {
-    code(with(|state| state.document(document).map(f)))
+    code(with_any_memory(|state| state.document(document).map(f)))
 }
 
 /// Creates an empty document, `color_mode` 0 for indexed and 1 for RGBA. Returns its handle.
@@ -34,7 +34,7 @@ pub extern "C" fn octo_document_with_palette(
 /// Frees a document. Its handle becomes invalid.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_document_free(document: i32) -> i32 {
-    code(with(|state| state.document_free(document)))
+    code(with_any_memory(|state| state.document_free(document)))
 }
 
 /// Returns the canvas width.
@@ -326,7 +326,7 @@ pub extern "C" fn octo_document_end_step(document: i32) -> i32 {
 /// Returns 1 if two documents are equal, 0 if not.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_document_equals(a: i32, b: i32) -> i32 {
-    code(with(|state| state.document_equals(a, b)))
+    code(with_any_memory(|state| state.document_equals(a, b)))
 }
 
 /// Reads an `.octo` file from the first `len` bytes of the byte input. Puts the handles of
@@ -346,11 +346,11 @@ pub extern "C" fn octo_write(document: i32, info: i32) -> i32 {
 /// Returns the version of the file an info was read from, 1 or 2.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_info_version(info: i32) -> i32 {
-    code(with(|state| state.octo_info_version(info)))
+    code(with_any_memory(|state| state.octo_info_version(info)))
 }
 
 /// Frees an info. Its handle becomes invalid.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_info_free(info: i32) -> i32 {
-    code(with(|state| state.octo_info_free(info)))
+    code(with_any_memory(|state| state.octo_info_free(info)))
 }
