@@ -14,6 +14,7 @@ octobit-core.workspace = true
 octobit-tools.workspace = true
 
 [dev-dependencies]
+cap.workspace = true
 octobit-golden = { path = "../octobit-golden" }
 proptest.workspace = true
 

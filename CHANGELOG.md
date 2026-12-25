@@ -4,6 +4,10 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Fixed
+
+- `octobit-editor`, `octobit-tools`: a large selection, fill, shape preview or list of undo steps that does not fit in memory returns an error instead of ending the program.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

@@ -144,8 +144,8 @@ struct Stroke {
     recorded: u64,
     /// The selection from before pointer down, kept only for tools that select.
     before: Option<Option<Saved>>,
-    /// The selection the shell was last told about, kept only for tools that select, so
-    /// [`Events::selection`] is set only when it really changed.
+    /// The selection the shell was last told about in this stroke, so [`Events::selection`]
+    /// is set only when it really changed. `None` is the one from before.
     shown: Option<Option<Saved>>,
 }
 
@@ -206,7 +206,7 @@ pub enum EditorError {
     /// The document refused a command, for example [`DocumentError::UnknownLayer`] for
     /// [`Editor::set_layer`], or an undo step did not fit in memory.
     Document(DocumentError),
-    /// A selection or the edit queue did not fit in memory.
+    /// A selection, the edit queue or the list of steps did not fit in memory.
     Buffer(BufferError),
     /// The command cannot run during a stroke. Finish the stroke with pointer up or take it
     /// back with [`Editor::cancel`] first.
@@ -270,7 +270,7 @@ impl Editor {
     pub fn new(mut document: Document) -> Self {
         document.clear_history();
         let limit = document.history_limit();
-        let layer = topmost_pixel_layer(&document);
+        let layer = topmost_pixel_layer(&document, document.roots());
         let format = layer_format(&document, layer);
         let index = default_index(&document);
         let frame_key = document.frame_key(0);
@@ -452,8 +452,8 @@ impl Editor {
                 frame: ed.frame,
                 color: ed.color(),
                 recorded: ed.document.recorded_steps(),
-                shown: before.clone(),
                 before,
+                shown: None,
             });
             let result = ed.forward(events, |tool, ctx| tool.pointer_down(ctx, point, modifiers));
             if result.is_err() {
@@ -667,8 +667,8 @@ impl Editor {
         let inverted = match &self.selection {
             None => Some(self.whole_canvas()?),
             Some(selection) => {
-                let mut inverted = selection.clone();
-                inverted.invert(self.canvas())?;
+                let mut inverted = self.whole_canvas()?;
+                inverted.subtract(selection)?;
                 (!inverted.is_empty()).then_some(inverted)
             }
         };
@@ -886,10 +886,22 @@ impl Editor {
     /// Runs `f` and fills in the flags of what it changed. `f` reports changes that are
     /// already merged and fit the document: those of one tool event, or what
     /// [`events::valid`] and [`events::resolve`] return.
+    ///
+    /// Fails before `f` runs if the lists of steps cannot grow, because a step that is done
+    /// can no longer fail.
     fn track(
         &mut self,
         f: impl FnOnce(&mut Self, &mut Events) -> Result<(), EditorError>,
     ) -> Result<Events, EditorError> {
+        // A step beyond the limit goes in before the oldest one is dropped.
+        let steps = self.queue.len().saturating_add(1).min(self.limit).max(1);
+        let too_large = BufferError::TooLarge {
+            width: u32::MAX,
+            height: 1,
+        };
+        if self.undo.try_reserve(steps).is_err() || self.redo.try_reserve(1).is_err() {
+            return Err(too_large.into());
+        }
         let before = self.state();
         let mut events = Events::default();
         let result = f(self, &mut events);
@@ -946,14 +958,16 @@ impl Editor {
     /// Sets [`Events::selection`] if the selection differs from the one the shell saw
     /// last in this stroke.
     fn show_selection(&mut self, events: &mut Events) {
-        let Some(shown) = self.stroke.as_mut().and_then(|s| s.shown.as_mut()) else {
+        let stroke = self.stroke.as_mut();
+        let Some((before, shown)) = stroke.and_then(|s| Some((s.before.as_ref()?, &mut s.shown)))
+        else {
             events.selection = true;
             return;
         };
         match saved::save(self.selection.as_ref()) {
-            Ok(now) if now == *shown => {}
+            Ok(now) if now == *shown.as_ref().unwrap_or(before) => {}
             Ok(now) => {
-                *shown = now;
+                *shown = Some(now);
                 events.selection = true;
             }
             // Without a copy to compare with, assume it changed.
@@ -970,7 +984,7 @@ impl Editor {
         let selection = stroke.before.and_then(|before| {
             match saved::save(self.selection.as_ref()) {
                 Ok(now) => {
-                    if stroke.shown.as_ref() != Some(&now) {
+                    if now != *stroke.shown.as_ref().unwrap_or(&before) {
                         events.selection = true;
                     }
                     (now != before).then_some(before)
@@ -1181,7 +1195,7 @@ impl Editor {
             .layer
             .is_none_or(|id| self.document.layer(id).is_none())
         {
-            self.layer = topmost_pixel_layer(&self.document);
+            self.layer = topmost_pixel_layer(&self.document, self.document.roots());
         }
         self.format = layer_format(&self.document, self.layer);
         if self.document.frame_key(self.frame) != self.frame_key {
@@ -1251,20 +1265,17 @@ fn layer_format(doc: &Document, layer: Option<LayerId>) -> PixelFormat {
         .unwrap_or(doc.color_mode())
 }
 
-/// Returns the topmost pixel layer in drawing order, looking into groups.
-fn topmost_pixel_layer(doc: &Document) -> Option<LayerId> {
-    // Lists run bottom to top, so the last pushed is the topmost.
-    let mut stack: Vec<LayerId> = doc.roots().to_vec();
-    while let Some(id) = stack.pop() {
-        let Some(layer) = doc.layer(id) else {
-            continue;
-        };
+/// Returns the topmost pixel layer of `list` in drawing order, looking into groups. It keeps no
+/// list, which could be too long for the memory: layers are at most 32 levels deep.
+fn topmost_pixel_layer(doc: &Document, list: &[LayerId]) -> Option<LayerId> {
+    list.iter().rev().find_map(|&id| {
+        let layer = doc.layer(id)?;
         if layer.format().is_some() {
-            return Some(id);
+            Some(id)
+        } else {
+            topmost_pixel_layer(doc, layer.children())
         }
-        stack.extend_from_slice(layer.children());
-    }
-    None
+    })
 }
 
 /// Returns whether `index` can be drawn with: a color of the palette or the transparent
