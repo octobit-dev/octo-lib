@@ -3,6 +3,7 @@
 
 use proptest::prelude::*;
 
+use super::super::{MAX_NAME, MAX_STRINGS};
 use super::collect::{PIXELS_JOINED, collect};
 use super::entry::{Edit, Op};
 use super::replay::{ACT_SIZE, Added, IMAGES_COUNTED, PackedNames};
@@ -1970,6 +1971,7 @@ fn read_draft(bytes: &[u8]) -> Result<(Document, Info), OctoError> {
 /// they are all in the log. `run` calls the recorder, with or without enough memory.
 fn record_acts(
     every: usize,
+    alone: bool,
     mut run: impl FnMut(&mut dyn FnMut() -> Result<(), OctoError>),
 ) -> Log {
     let Script { mut doc, .. } = setup();
@@ -1986,6 +1988,7 @@ fn record_acts(
             let before = doc.clone();
             let result = match at % 3 {
                 0 => recorder.save(&mut doc, &mut info),
+                _ if alone => recorder.record_document(&mut doc, Source::Tool, "pencil"),
                 _ => recorder.record(&mut doc, &info, Source::Tool, "pencil"),
             };
             assert_eq!(doc, before);
@@ -2002,6 +2005,8 @@ fn record_acts(
         }
     }
     recorder.save(&mut doc, &mut info).unwrap();
+    let status = recorder.status();
+    assert_eq!((status.gaps, status.restarts, status.lost), (0, 0, false));
     let log = info.history.take().unwrap();
     log.verify(&doc, &info).unwrap();
     log
@@ -2025,12 +2030,12 @@ fn moves(log: &Log) -> Vec<Event> {
 /// the next call records everything that is missing.
 #[test]
 fn a_recorder_without_memory_for_a_moment_loses_nothing() {
-    for every in [1, 4] {
-        let expected = moves(&record_acts(every, |record| record().unwrap()));
+    for (every, alone) in [(1, false), (4, false), (1, true), (4, true)] {
+        let expected = moves(&record_acts(every, alone, |record| record().unwrap()));
         for count in 0.. {
             let left = std::cell::Cell::new(count);
             let failed = std::cell::Cell::new(false);
-            let log = record_acts(every, |record| {
+            let log = record_acts(every, alone, |record| {
                 if !failed.get() {
                     let mut works = 0;
                     failed.set(is_memory(failing::after(left.get(), true, || {
@@ -2053,17 +2058,211 @@ fn a_recorder_without_memory_for_a_moment_loses_nothing() {
 /// The same when memory stays short, and grows by one allocation from call to call.
 #[test]
 fn a_recorder_goes_on_once_there_is_enough_memory() {
-    for every in [1, 4] {
-        let expected = moves(&record_acts(every, |record| record().unwrap()));
-        let log = record_acts(every, |record| {
+    for (every, alone) in [(1, false), (4, false), (1, true), (4, true)] {
+        let expected = moves(&record_acts(every, alone, |record| record().unwrap()));
+        let log = record_acts(every, alone, |record| {
             let mut count = 0;
             while is_memory(failing::after(count, false, &mut *record)) {
                 count += 1;
             }
-            assert!(count > 0);
+            // Without the info, a redo alone allocates nothing that can fail.
+            assert!(count > 0 || alone);
         });
         assert_eq!(moves(&log), expected);
     }
+}
+
+/// Without the info, a smaller palette cuts the color names in the log, and undo and redo of
+/// it are one entry each, which bring the names back and cut them again.
+#[test]
+fn undo_brings_back_color_names_without_the_info() {
+    let named = |names: &[&str]| -> Vec<Option<String>> {
+        names.iter().map(|name| Some((*name).to_owned())).collect()
+    };
+    for together in [false, true] {
+        let mut doc = Document::with_palette(8, 8, palette(6), Some(0)).unwrap();
+        let mut info = Info {
+            color_names: named(&["a", "b", "c", "d"]),
+            ..Info::default()
+        };
+        let all = info.color_names.clone();
+        let mut recorder = Recorder::new(&doc, &info).unwrap();
+        let mut record = |doc: &mut Document, colors: &[&str]| {
+            recorder.record_document(doc, Source::Tool, "pen").unwrap();
+            assert_eq!(recorder.known().color_names, named(colors));
+        };
+        doc.set_palette(palette(2)).unwrap();
+        if !together {
+            record(&mut doc, &["a", "b"]);
+        }
+        doc.set_transparent_index(None).unwrap();
+        record(&mut doc, &["a", "b"]);
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        record(&mut doc, &["a", "b", "c", "d"]);
+        doc.redo().unwrap();
+        record(&mut doc, &["a", "b"]);
+        doc.undo().unwrap();
+        record(&mut doc, &["a", "b", "c", "d"]);
+        // The names of the caller change between the saves. Only the save sees it.
+        info.name = "day".to_owned();
+        doc.add_frame(1).unwrap();
+        record(&mut doc, &["a", "b", "c", "d"]);
+        recorder.save(&mut doc, &mut info).unwrap();
+        assert_eq!(info.color_names, all);
+        let log = info.history.as_ref().unwrap();
+        log.verify(&doc, &info).unwrap();
+        let mut replay = log.replay().unwrap();
+        let mut kinds = String::new();
+        while let Some(event) = replay.advance().unwrap() {
+            kinds.push(match event {
+                Event::Step { .. } => 's',
+                Event::Undo { .. } => '-',
+                Event::Redo { .. } => '+',
+                Event::Session(_) | Event::Checkpoint { .. } => continue,
+                event => panic!("{event:?}"),
+            });
+        }
+        assert_eq!(kinds, "ss--+-ss");
+    }
+}
+
+/// The status counts gaps and full logs, and says when the place in the log is lost, also
+/// when any one allocation fails on the way.
+#[test]
+fn the_status_tells_what_is_missing() {
+    let marks = |caps: Caps, once: bool| {
+        let _caps = LowCaps::set(caps);
+        let mut lost = 0;
+        for count in 0.. {
+            let mut doc = Document::with_palette(8, 8, palette(9), Some(0)).unwrap();
+            doc.add_layer("ink", Place::Top, PixelFormat::Indexed)
+                .unwrap();
+            let mut info = Info::default();
+            let mut recorder = Recorder::new(&doc, &info).unwrap();
+            for color in 1..5 {
+                draw(&mut doc, 8, color);
+                recorder
+                    .record_document(&mut doc, Source::Tool, "pencil")
+                    .unwrap();
+            }
+            let status = recorder.status();
+            assert_eq!((status.gaps, status.restarts, status.lost), (0, 0, false));
+            // The document forgets a step before anybody recorded it.
+            draw(&mut doc, 8, 5);
+            doc.clear_history();
+            let first = failing::after(count, once, || {
+                recorder.record_document(&mut doc, Source::Tool, "pencil")
+            });
+            let failed = is_memory(first);
+            // An allocation can also fail before the recorder sees that the step is gone.
+            assert!(failed || !recorder.status().lost, "allocation {count}");
+            lost += usize::from(recorder.status().lost);
+            draw(&mut doc, 8, 6);
+            recorder
+                .record_document(&mut doc, Source::Tool, "pencil")
+                .unwrap();
+            recorder.save(&mut doc, &mut info).unwrap();
+            let log = info.history.as_ref().unwrap();
+            log.verify(&doc, &info).unwrap();
+            let status = recorder.status();
+            assert!(!status.lost);
+            let step = |entry: &Entry| matches!(entry, Entry::Step(_));
+            let gap = |entry: &Entry| matches!(entry, Entry::Gap(_));
+            let entries: Vec<Entry> = log
+                .segments()
+                .flat_map(|segment| segment.unwrap().entries().collect::<Vec<_>>())
+                .map(Result::unwrap)
+                .collect();
+            let gaps = entries.iter().filter(|entry| gap(entry)).count();
+            let steps = entries.iter().filter(|entry| step(entry)).count();
+            if status.restarts == 0 {
+                assert_eq!((gaps, status.gaps), (1, 1), "allocation {count}");
+                assert_eq!(steps, 4 + usize::from(!failed));
+            } else {
+                // Everything from before is gone.
+                assert_eq!(status.restarts, 1);
+                assert!(steps <= 1);
+                assert!(gaps as u64 <= status.gaps);
+            }
+            if !failed {
+                assert!(lost > 0);
+                return status.restarts;
+            }
+        }
+        unreachable!()
+    };
+    for once in [true, false] {
+        assert_eq!(marks(CAPS, once), 0);
+        // The log has room for the four steps and not for another keyframe.
+        assert_eq!(marks(Caps { chunks: 3, ..CAPS }, once), 1);
+    }
+}
+
+/// Names that no file can hold stop a save, and once they are fixed the next one has every
+/// step.
+#[test]
+fn a_save_with_a_name_too_long_keeps_its_place() {
+    let long = || "x".repeat(MAX_NAME + 1);
+    type Break = fn(&mut Info, String);
+    let breaks: [Break; 3] = [
+        |info, long| info.name = long,
+        |info, long| info.palette_name = long,
+        |info, long| info.color_names = vec![None, Some(long)],
+    ];
+    for spoil in breaks {
+        let mut doc = Document::with_palette(8, 8, palette(6), Some(0)).unwrap();
+        doc.add_layer("ink", Place::Top, PixelFormat::Indexed)
+            .unwrap();
+        let mut info = Info::default();
+        let mut recorder = Recorder::new(&doc, &info).unwrap();
+        let stroke = |doc: &mut Document, recorder: &mut Recorder, color| {
+            draw(doc, 8, color);
+            recorder
+                .record_document(doc, Source::Tool, "pencil")
+                .unwrap();
+        };
+        stroke(&mut doc, &mut recorder, 1);
+        stroke(&mut doc, &mut recorder, 2);
+        spoil(&mut info, long());
+        let error = recorder.save(&mut doc, &mut info);
+        assert_eq!(error, Err(OctoError::Limit(Limit::Name)));
+        assert!(info.history.is_some());
+        assert!(!recorder.status().lost);
+        stroke(&mut doc, &mut recorder, 3);
+        stroke(&mut doc, &mut recorder, 4);
+        info.name.clear();
+        info.palette_name.clear();
+        // The longest name that fits, and one past the colors, which no file has.
+        info.color_names = vec![Some("x".repeat(MAX_NAME)); 6];
+        info.color_names.push(Some(long()));
+        recorder.save(&mut doc, &mut info).unwrap();
+        let log = info.history.as_ref().unwrap();
+        log.verify(&doc, &info).unwrap();
+        // The four strokes and the names.
+        assert_eq!(log.last_step().unwrap(), 5);
+        let status = recorder.status();
+        assert_eq!((status.gaps, status.restarts, status.lost), (0, 0, false));
+    }
+}
+
+/// The names of the info and the layers count together.
+#[test]
+fn a_save_with_too_many_names_keeps_its_place() {
+    let mut doc = Document::new(8, 8).unwrap();
+    let group = doc.add_group("a", Place::Top).unwrap();
+    let mut info = Info::default();
+    let mut recorder = Recorder::new(&doc, &info).unwrap();
+    doc.rename_layer(group, &"x".repeat(MAX_STRINGS)).unwrap();
+    info.name = "x".to_owned();
+    let error = recorder.save(&mut doc, &mut info);
+    assert_eq!(error, Err(OctoError::Limit(Limit::Strings)));
+    doc.undo().unwrap();
+    recorder.save(&mut doc, &mut info).unwrap();
+    let log = info.history.as_ref().unwrap();
+    log.verify(&doc, &info).unwrap();
+    let status = recorder.status();
+    assert_eq!((status.gaps, status.restarts, status.lost), (0, 0, false));
 }
 
 /// Writing, reading, checking and replaying a file with history stop with a typed error when
@@ -2074,7 +2273,7 @@ fn files_with_history_without_memory_are_errors() {
         keyframe_distance: 200,
         ..CAPS
     });
-    let log = record_acts(1, |record| record().unwrap());
+    let log = record_acts(1, false, |record| record().unwrap());
     drop(low);
     let (mut doc, mut info) = run(&log).unwrap();
     info.history = Some(log);

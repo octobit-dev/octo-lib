@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 
 pub use entry::{Edit, Entry, Session, Source, Step};
 pub use error::{HistoryError, HistoryFault};
-pub use recorder::Recorder;
+pub use recorder::{Recorder, Status};
 pub use replay::{Event, Replay};
 
 use self::entry::{ENTRY_CHECKPOINT, ENTRY_GAP, ENTRY_REOPENED, ENTRY_STEP, FIRST_NOTE};
