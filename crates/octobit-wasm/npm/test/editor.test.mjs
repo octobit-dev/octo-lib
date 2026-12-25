@@ -8,11 +8,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { before, test } from 'node:test';
-import { gzipSync } from 'node:zlib';
+import { crc32, gzipSync } from 'node:zlib';
 
 import { Canvas, OctoError as MainOctoError, init as initMain } from '../index.js';
 import * as documents from '../document.js';
 import { Document, Editor, OctoError, OctoInfo, init, readOcto, writeOcto } from '../editor.js';
+import { history, steps } from './history.mjs';
 
 const npm = new URL('../', import.meta.url);
 const octo = (name) => new Uint8Array(readFileSync(new URL(`../../../../tests/octo/${name}`, import.meta.url)));
@@ -84,6 +85,7 @@ const NOTHING = {
   canUndo: false,
   canRedo: false,
   failed: [],
+  logTrouble: null,
 };
 
 test('a pencil stroke is one undo step and says what to draw again', () => {
@@ -762,12 +764,18 @@ test('the documents of this entry read and write the same bytes as the other one
   }
 });
 
-test('the example of the README runs', async () => {
+// Returns the one example of a section of the README as a function of `names`.
+function example(section, names, result) {
   const readme = readFileSync(new URL('README.md', npm), 'utf8');
-  const part = readme.split('## Editor')[1].split('\n## ')[0];
+  const part = readme.split(`\n## ${section}\n`)[1].split('\n## ')[0];
   const [code, ...rest] = [...part.matchAll(/```js\n([^]*?)```/g)].map((match) => match[1]);
   assert.equal(rest.length, 0);
   const AsyncFunction = (async () => {}).constructor;
+  const body = code.replace(/^import (\{.*\}) from ('.*');$/gm, 'const $1 = await import($2);');
+  return new AsyncFunction(...Object.keys(names), `${body}\nreturn ${result};`)(...Object.values(names));
+}
+
+test('the example of the README runs', async () => {
   const listeners = {};
   const drawn = [];
   const captured = [];
@@ -785,11 +793,7 @@ test('the example of the README runs', async () => {
     },
   };
   // The module is loaded, so init() returns at once.
-  const run = new AsyncFunction(
-    ...Object.keys(names),
-    `${code.replace(/^import (\{.*\}) from ('.*');$/gm, 'const $1 = await import($2);')}\nreturn editor;`,
-  );
-  const editor = await run(...Object.values(names));
+  const editor = await example('Editor', names, 'editor');
   assert.deepEqual(drawn[0], [0, 0, 64 * 64 * 4], 'the first picture');
   const send = (type, x, y, pointerId = 1) =>
     listeners[type]({ offsetX: x, offsetY: y, pointerId, isPrimary: pointerId === 1 });
@@ -809,10 +813,328 @@ test('the example of the README runs', async () => {
   editor.free();
 });
 
-test('editor module stays under 320 KB gzipped', () => {
+// An editor that records, with its info.
+function recording(session = undefined) {
+  const { editor, ink } = open();
+  const info = OctoInfo.create();
+  assert.equal(editor.startRecording(info, session), null);
+  return { editor, ink, info };
+}
+
+const FINE = { behind: false, lost: false, gaps: 0, restarts: 0 };
+// One byte more than a name in a file can have.
+const TOO_LONG = 'n'.repeat(65537);
+
+test('record, save, read, go on and save again', () => {
+  const { editor, ink, info } = recording({ software: 'page ł', startedAt: 1766700000123 });
+  assert.deepEqual(editor.recording, FINE);
+  drag(editor, [1, 1], [4, 1]);
+  editor.addDelay(250);
+  editor.addDelay(2 ** 40);
+  editor.writeIndexed(ink, 0, 0, 0, { width: 1, height: 1, data: [2] });
+  editor.undo();
+  editor.redo();
+  editor.selectAll();
+  editor.clear();
+  const first = writeOcto(editor);
+  assert.deepEqual(steps(first), ['pencil', 'script', 'undo', 'redo', 'clear']);
+  const session = history(first).find(({ kind }) => kind === 'session');
+  assert.equal(session.software, 'page ł');
+  assert.equal(session.start, 1766700000123);
+  const delays = history(first).filter(({ kind }) => kind === 'step').map(({ delay }) => delay);
+  assert.deepEqual(delays, [0, 2 ** 32 - 1, 0]);
+  editor.free();
+  info.free();
+
+  const file = readOcto(first, draft);
+  const again = Editor.open(file.document);
+  assert.equal(again.startRecording(file.info), null);
+  drag(again, [2, 2], [2, 6]);
+  const second = writeOcto(again, file.info);
+  assert.deepEqual(steps(second), [...steps(first), 'pencil']);
+  assert.deepEqual(again.recording, FINE);
+  // Without a session there is no name and no time.
+  const last = history(second).filter(({ kind }) => kind === 'session').at(-1);
+  assert.deepEqual([last.software, last.start], ['', 0]);
+  // A second save without an edit adds nothing.
+  assert.deepEqual(writeOcto(again), second);
+  // The other entry reads the file.
+  const other = documents.readOcto(second, draft);
+  assert.deepEqual(other.document.composite(0).slice(), again.composite(0).slice());
+  for (const object of [again, file.info, other.document, other.info]) object.free();
+});
+
+// tests/octo/history-editor.octo comes from the same session in crates/octobit-editor.
+test('a session in a page has the log of the same session in Rust', () => {
+  const colors = [[0, 0, 0, 0], [29, 43, 83, 255], [255, 0, 77, 255], [0, 228, 54, 255], [255, 236, 39, 255]];
+  const editor = Editor.open(Document.withPalette(24, 16, colors.flat(), 0));
+  const info = OctoInfo.create();
+  editor.startRecording(info, { software: 'octobit-editor tests' });
+  const draw = (tool, index, ...points) => {
+    editor.setTool(tool);
+    editor.setColor({ kind: 'indexed', index });
+    drag(editor, ...points);
+  };
+  const { layer } = editor.addLayer('ink', 'indexed');
+  draw({ kind: 'pencil' }, 1, [1, 14], [6, 9], [11, 14], [16, 9], [22, 14]);
+  draw({ kind: 'rectangle' }, 2, [1, 1], [10, 7]);
+  editor.setTool({ kind: 'ellipse' });
+  editor.setColor({ kind: 'indexed', index: 3 });
+  editor.pointerDown(13, 1);
+  editor.writeIndexed(layer, 0, 17, 4, { width: 2, height: 2, data: [4, 4, 4, 4] });
+  editor.pointerUp(22, 8);
+  draw({ kind: 'fill' }, 3, [3, 3]);
+  editor.undo();
+  editor.redo();
+  draw({ kind: 'line' }, 4, [0, 0], [23, 15]);
+  draw({ kind: 'eraser' }, 4, [0, 12], [23, 12]);
+  draw({ kind: 'select', shape: 'rectangle' }, 4, [8, 0], [14, 15]);
+  editor.clear();
+  const got = history(writeOcto(editor, info));
+  const expected = history(octo('history-editor.octo'));
+  const plain = ({ kind, body }) => {
+    const bytes = body.slice();
+    // An edit of a page is a script, and the Rust session says "generated".
+    if (kind === 'step' && bytes[4] === 2) bytes[4] = 3;
+    return [kind, bytes];
+  };
+  const drawn = ({ kind }) => ['step', 'undo', 'redo'].includes(kind);
+  assert.equal(got.filter(drawn).length, 11);
+  assert.deepEqual(got.filter(drawn).map(plain), expected.filter(drawn).map(plain));
+  assert.deepEqual(got.map(({ kind }) => kind), expected.map(({ kind }) => kind));
+  editor.free();
+  info.free();
+});
+
+test('without a recording nothing is recorded', () => {
+  const { editor } = open();
+  const info = OctoInfo.create();
+  assert.equal(info.version, 2);
+  assert.equal(editor.recording, null);
+  assert.equal(editor.stopRecording(), null);
+  editor.addDelay(5);
+  assert.deepEqual(editor.pointerUp(0, 0), NOTHING);
+  drag(editor, [1, 1], [4, 1]);
+  const saved = writeOcto(editor, info);
+  assert.deepEqual(history(saved), []);
+  assert.deepEqual(saved, writeOcto(editor));
+  // The bytes of an editor are those of its document.
+  const document = editor.close();
+  assert.deepEqual(writeOcto(document), saved);
+  document.free();
+  info.free();
+});
+
+test('a save while recording takes the info of the recording', () => {
+  const { editor, ink, info } = recording();
+  const other = OctoInfo.create();
+  drag(editor, [1, 1], [4, 1]);
+  for (const options of [undefined, { history: true }, { history: false }]) {
+    assert.throws(() => writeOcto(editor, other, options), RangeError);
+  }
+  // Without the history the file has none, and the info and the recording stay as they are.
+  const bare = editor.close();
+  const plain = writeOcto(bare, info, { history: false });
+  assert.deepEqual(history(plain), []);
+  assert.deepEqual(steps(writeOcto(bare, info)), ['pencil']);
+
+  const next = Editor.open(bare);
+  assert.equal(next.startRecording(info), null);
+  drag(next, [1, 3], [4, 3]);
+  for (const from of [undefined, null, info]) {
+    assert.deepEqual(history(writeOcto(next, from, { history: false })), []);
+  }
+  for (const from of [undefined, null, info]) {
+    assert.deepEqual(steps(writeOcto(next, from)), ['pencil', 'pencil']);
+  }
+  // Any other document takes any info.
+  const document = Document.create(2, 2);
+  assert.deepEqual(history(writeOcto(document, other)), []);
+  // After the recording any info is right again.
+  next.stopRecording();
+  assert.ok(writeOcto(next, other).length > 0);
+  assert.equal(next.layer(ink).name, 'ink');
+  for (const object of [next, info, other, document]) object.free();
+});
+
+test('close and stopRecording put the history into the info, and free does not', () => {
+  for (const [end, expected] of [
+    ['close', ['pencil', 'line']],
+    ['stopRecording', ['pencil', 'line']],
+    ['free', ['pencil', 'gap']],
+  ]) {
+    const { editor, info } = recording();
+    drag(editor, [1, 1], [4, 1]);
+    writeOcto(editor);
+    editor.setTool({ kind: 'line' });
+    drag(editor, [1, 3], [4, 3]);
+    // The same document without the recording.
+    const twin = readOcto(writeOcto(editor, info, { history: false }), draft);
+    const result = editor[end]();
+    if (end === 'stopRecording') {
+      assert.equal(result, null);
+      assert.equal(editor.recording, null);
+    }
+    assert.deepEqual(steps(writeOcto(twin.document, info)), expected, end);
+    for (const object of [editor, result, twin.document, twin.info, info]) object?.free();
+  }
+});
+
+test('a recording whose info was freed', () => {
+  const { editor, info } = recording();
+  info.free();
+  const next = OctoInfo.create();
+  assert.equal(drag(editor, [1, 1], [4, 1]).logTrouble, null);
+  for (const from of [undefined, info]) {
+    for (const history of [true, false]) {
+      throwsCode(() => writeOcto(editor, from, { history }), 'invalid-handle');
+    }
+  }
+  assert.throws(() => writeOcto(editor), /the info that the editor records for was freed/);
+  // Another info in the same slot is not the one of the recording.
+  assert.throws(() => writeOcto(editor, next), RangeError);
+  assert.equal(editor.stopRecording(), null);
+  assert.deepEqual(history(writeOcto(editor, next)), []);
+  assert.equal(picture(editor)[1], '.####...');
+
+  const last = OctoInfo.create();
+  editor.startRecording(last);
+  last.free();
+  const document = editor.close();
+  assert.equal(document.width, 8);
+  document.free();
+  next.free();
+});
+
+test('recording does not start or stop during a stroke, and starts once', () => {
+  const { editor } = open();
+  const info = OctoInfo.create();
+  editor.pointerDown(1, 1);
+  throwsCode(() => editor.startRecording(info), 'stroke-in-progress');
+  throwsCode(() => editor.stopRecording(), 'stroke-in-progress');
+  editor.pointerUp(1, 1);
+  assert.equal(editor.recording, null);
+  assert.equal(editor.startRecording(info), null);
+  throwsCode(() => editor.startRecording(info), 'already-recording');
+  throwsCode(() => editor.startRecording(OctoInfo.create()), 'already-recording');
+  editor.pointerDown(3, 3);
+  throwsCode(() => editor.stopRecording(), 'stroke-in-progress');
+  throwsCode(() => editor.close(), 'stroke-in-progress');
+  for (const history of [true, false]) {
+    throwsCode(() => writeOcto(editor, info, { history }), 'stroke-in-progress');
+  }
+  assert.deepEqual(editor.recording, FINE);
+  editor.pointerUp(3, 3);
+  assert.deepEqual(steps(writeOcto(editor)), ['pencil']);
+  editor.free();
+  throwsCode(() => editor.startRecording(info), 'invalid-handle');
+  throwsCode(() => editor.stopRecording(), 'invalid-handle');
+  throwsCode(() => editor.recording, 'invalid-handle');
+  throwsCode(() => editor.addDelay(1), 'invalid-handle');
+  info.free();
+  const { editor: other } = open();
+  throwsCode(() => other.startRecording(info), 'invalid-handle');
+  other.free();
+});
+
+test('arguments of a recording of the wrong form throw RangeError', () => {
+  const { editor } = open();
+  const info = OctoInfo.create();
+  const wrong = [
+    () => editor.startRecording(info, { software: 5 }),
+    ...[-1, 1.5, NaN, '5', 2 ** 53, new Date()].flatMap((time) => [
+      () => editor.startRecording(info, { startedAt: time }),
+      () => editor.addDelay(time),
+    ]),
+    () => editor.addDelay(),
+  ];
+  for (const call of wrong) assert.throws(call, RangeError, `${call}`);
+  assert.equal(editor.recording, null);
+  throwsCode(() => editor.startRecording(info, { software: TOO_LONG }), 'limit');
+  assert.throws(() => editor.startRecording());
+  assert.throws(() => editor.startRecording({}));
+  assert.throws(() => editor.startRecording(documents.readOcto(octo('layers.octo'), draft).info));
+  assert.equal(editor.recording, null);
+  editor.free();
+  info.free();
+});
+
+test('a step that the log cannot hold is behind, and then a gap', () => {
+  const { editor, ink, info } = recording();
+  const named = editor.renameLayer(ink, TOO_LONG);
+  assert.equal(named.logTrouble, 'behind');
+  assert.equal(editor.recording.behind, true);
+  // The file cannot hold that name either.
+  throwsCode(() => writeOcto(editor), 'limit');
+  assert.equal(editor.recording.behind, true);
+  assert.equal(editor.selectAll().logTrouble, 'behind');
+  assert.equal(editor.deselect().logTrouble, null);
+  editor.renameLayer(ink, 'ink');
+  const saved = writeOcto(editor, info);
+  assert.deepEqual(editor.recording, { ...FINE, gaps: 1 });
+  assert.equal(steps(saved).filter((step) => step === 'gap').length, 1);
+  assert.equal(editor.selectAll().logTrouble, 'gap');
+  assert.equal(editor.deselect().logTrouble, null);
+  // The next strokes are in the log again.
+  drag(editor, [1, 1], [4, 1]);
+  assert.equal(steps(writeOcto(editor)).at(-1), 'pencil');
+  // Nobody tells it later, so the last call does.
+  editor.renameLayer(ink, TOO_LONG);
+  assert.equal(editor.stopRecording(), 'behind');
+  editor.free();
+  info.free();
+});
+
+test('drawing before the recording gives a gap', () => {
+  const { document, info } = readOcto(octo('history-editor.octo'), draft);
+  const editor = Editor.open(document);
+  drag(editor, [1, 1], [4, 1]);
+  assert.equal(editor.startRecording(info), 'gap');
+  assert.deepEqual(editor.recording, { ...FINE, gaps: 1 });
+  // It was told already.
+  assert.equal(drag(editor, [1, 5], [4, 5]).logTrouble, null);
+  assert.deepEqual(steps(writeOcto(editor)).slice(-2), ['gap', 'pencil']);
+  editor.free();
+  info.free();
+});
+
+test('a history whose end is damaged does not go on, and a file without it does', () => {
+  const session = recording();
+  drag(session.editor, [1, 1], [4, 1]);
+  const bytes = writeOcto(session.editor);
+  // The stored bytes of the only segment, with a CRC that fits them.
+  const at = Buffer.from(bytes).lastIndexOf('hIST');
+  const view = new DataView(bytes.buffer, bytes.byteOffset);
+  const end = at + 12 + view.getUint32(at - 4, true);
+  bytes.fill(0xff, at + 12, end);
+  view.setUint32(end, crc32(bytes.subarray(at, end)), true);
+
+  const { document, info } = readOcto(bytes, draft);
+  const editor = Editor.open(document);
+  throwsCode(() => editor.startRecording(info), 'invalid-octo');
+  assert.equal(editor.recording, null);
+  assert.ok(drag(editor, [1, 5], [4, 5]).history);
+  const fresh = readOcto(writeOcto(editor, info, { history: false }), draft);
+  const again = Editor.open(fresh.document);
+  assert.equal(again.startRecording(fresh.info), null);
+  for (const object of [session.editor, session.info, editor, info, again, fresh.info]) object.free();
+});
+
+test('the example of the README about recording runs', async () => {
+  for (const answer of [true, false]) {
+    const asked = [];
+    const names = { confirm: (text) => asked.push(text) && answer, alert: (text) => assert.fail(text) };
+    const { file, toShare } = await example('Recording the history', names, '{ file, toShare }');
+    assert.equal(asked.length, 1);
+    assert.deepEqual(steps(file), answer ? ['script'] : []);
+    assert.deepEqual(steps(toShare), []);
+  }
+});
+
+test('editor module stays under 336 KB gzipped', () => {
   const size = ['octobit-editor.wasm', 'editor.js', 'documents.js', 'internal.js'].reduce(
     (sum, name) => sum + gzipSync(readFileSync(new URL(name, npm)), { level: 9 }).length,
     0,
   );
-  assert.ok(size < 320 * 1024, `${size} bytes`);
+  assert.ok(size < 336 * 1024, `${size} bytes`);
 });

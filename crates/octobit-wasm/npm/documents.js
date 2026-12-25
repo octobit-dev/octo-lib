@@ -523,6 +523,6 @@ export function documents(engine, entry) {
     readOcto,
     writeOcto,
     // For editor.js.
-    shared: { lib, output, words, check, changeList, handleOf, moveHandle, makeDocument, edits, addLayer, foreign },
+    shared: { lib, output, words, check, changeList, handleOf, moveHandle, makeDocument, edits, addLayer, foreign, infoHandle, wrapInfo },
   };
 }

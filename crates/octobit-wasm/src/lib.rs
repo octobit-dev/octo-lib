@@ -86,6 +86,8 @@ pub enum Code {
     NoLayer = -24,
     /// Something else ended the undo step of the stroke.
     Interrupted = -25,
+    /// The editor records its history already.
+    AlreadyRecording = -26,
 }
 
 impl From<BufferError> for Code {

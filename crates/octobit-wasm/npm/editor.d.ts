@@ -7,7 +7,7 @@ import type {
   DocumentReader,
   LayerKind,
   OctoError,
-  OctoInfo,
+  OctoInfo as FileInfo,
   Place,
   Rect,
 } from './document.js';
@@ -38,13 +38,36 @@ export function init(
 ): Promise<void>;
 
 /**
+ * What a `.octo` file keeps next to the document, as in `@octobit-dev/lib/document`. Here
+ * `OctoInfo.create()` also makes an empty one, for a new drawing whose history an `Editor`
+ * records. Its `version` is 2. Free it with `free()`.
+ *
+ * ```js
+ * const info = OctoInfo.create();
+ * ```
+ */
+export const OctoInfo: typeof FileInfo & { create(): FileInfo };
+export type OctoInfo = FileInfo;
+
+/**
  * Writes a `.octo` version 2 file, as `writeOcto` of `@octobit-dev/lib/document` does. An
- * `Editor` is written like the document in it.
+ * `Editor` is written like the document in it. Keep the info of an open editor and pass the
+ * same one at every save.
  *
- * What was drawn in the editor can be missing in the history log, which then has a marked gap.
- * Keep the info of an open editor and pass the same one at every save.
+ * If the editor records, the info and the file get the history up to now. `info` is then the
+ * one that `startRecording` got, and may be left out. Another one throws `RangeError`, with
+ * every option, because it would get a history that is not its own. `history: false` leaves
+ * the history out of this file, and neither the info nor the recording changes.
  *
- * Throws `stroke-in-progress` for an editor during a stroke, with every option.
+ * Trouble with the history never stops a save: the file is good, but its history can lack
+ * something. `editor.recording` tells right after the call, and the next `Events` do in
+ * `logTrouble`.
+ *
+ * If the editor does not record, what was drawn in it is missing in the history of `info`, and
+ * the one in the file has a marked gap.
+ *
+ * Throws `stroke-in-progress` for an editor during a stroke, with every option, and
+ * `invalid-handle` if the info of the recording was freed.
  *
  * ```js
  * const { document, info } = readOcto(bytes, { allowDraft: true });
@@ -92,6 +115,39 @@ export type Tool =
   | { kind: 'select'; shape: 'rectangle' | 'ellipse' | 'lasso'; mode?: SelectionMode }
   | { kind: 'magic-wand'; contiguous?: boolean; connectivity?: Connectivity; mode?: SelectionMode };
 
+/**
+ * What went wrong with the history that an `Editor` records. The drawing is not affected.
+ *
+ * - `behind`: the last steps are not in the history yet, for example because memory ran out.
+ *   The editor tries again at the next change and at the next save, so there is nothing to
+ *   show, unless `recording.lost` is true: then show the notice of `gap`, and save, because
+ *   nothing is recorded until then.
+ * - `gap`: steps are missing for good, and the history says so in that place. Show a short
+ *   notice: "Part of the history is missing."
+ * - `restarted`: the history was full, which takes 4 GiB, and started over at the drawing as it
+ *   is now. Only the file that was saved before has the old one, so offer to keep it: "The
+ *   history was full and starts again. Keep the last saved file as a copy?"
+ */
+export type LogTrouble = 'behind' | 'gap' | 'restarted';
+
+/** How the recording of an `Editor` goes. The counts start at 0 with `startRecording`. */
+export interface Recording {
+  /**
+   * Something is not in the history yet: steps that could not be recorded, or what the last
+   * `writeOcto` could not put into the file. Saving again brings it in, unless `lost` is true.
+   */
+  readonly behind: boolean;
+  /**
+   * The missing steps are gone for good, and nothing is recorded until a `writeOcto` that can
+   * save the history. It marks one gap for all of them.
+   */
+  readonly lost: boolean;
+  /** How many gaps the history got. */
+  readonly gaps: number;
+  /** How often the history was full and started over. */
+  readonly restarts: number;
+}
+
 /** Everything one call changed. Plain data without views, so it is safe to keep. */
 export interface Events {
   /**
@@ -130,6 +186,15 @@ export interface Events {
    * `changes` names everything.
    */
   readonly failed: readonly { readonly edit: number; readonly error: OctoError }[];
+  /**
+   * What went wrong with the history since the last events, while the editor records. The call
+   * did everything else. It also tells the trouble of a `writeOcto`, and of a call that threw.
+   * If two things went wrong, the next events have the other one.
+   *
+   * `null` says that nothing new went wrong, not that the history is complete: see
+   * `editor.recording`.
+   */
+  readonly logTrouble: LogTrouble | null;
 }
 
 /** What an edit of the document changed. */
@@ -201,10 +266,16 @@ export class Editor {
    * cleared. The document is yours again: free it, or call `free()` on the editor instead if
    * you do not need it. Calls on the editor throw `invalid-handle` from here on. Throws
    * `stroke-in-progress` during a stroke.
+   *
+   * A recording ends as with `stopRecording()`, so the info has the history. Call that first to
+   * learn whether it is complete.
    */
   close(): Document;
 
-  /** Frees the editor with its document. `free()` again, or after `close()`, does nothing. */
+  /**
+   * Frees the editor with its document. `free()` again, or after `close()`, does nothing. The
+   * info of a recording stays as the last save left it.
+   */
   free(): void;
 
   /**
@@ -281,6 +352,78 @@ export class Editor {
    * in the events. Throws `stroke-in-progress` during a stroke.
    */
   setHistoryLimit(limit: number): Events;
+
+  /**
+   * Records the history of the drawing from here on, for `.octo` files. The history holds
+   * everything that is drawn, also what is erased or undone later, and everybody who gets the
+   * file can see it. So ask the user first, and offer a copy without it for sharing:
+   * `writeOcto(editor, info, { history: false })`. An editor that never calls this records
+   * nothing.
+   *
+   * Each stroke, edit, undo and redo is in it, with the tool. Selections are not. It starts
+   * with a copy of the drawing as it is now, which takes about as long as `writeOcto`.
+   *
+   * `info` is the one that `readOcto` returned with the document, and the recording goes on
+   * with the history in it. For a new drawing take `OctoInfo.create()`. Keep it until the
+   * editor is closed: `writeOcto(editor, info)`, `stopRecording()` and `close()` put the
+   * history into it.
+   *
+   * `software` is the name of your program. `startedAt` is the time in Unix milliseconds, as
+   * from `Date.now()`: pass it only if the user turned timing on. Without them the history has
+   * neither; it always has the version of this library.
+   *
+   * Returns `gap` if the document changed since the file was read, or the file since it was
+   * recorded, `restarted` if the history is also full, and `null` otherwise. The editor records
+   * in each case. No later call fails because of the history: `logTrouble` in the events and
+   * `recording` tell what went wrong.
+   *
+   * Throws `already-recording`, `stroke-in-progress` during a stroke, `limit` for a document
+   * beyond the limits of the format or a `software` above 64 KiB, and `invalid-octo` if the end
+   * of the history in `info` is damaged. To start a new one then, write the file with
+   * `history: false` and read it again.
+   *
+   * ```js
+   * const { document, info } = readOcto(bytes, { allowDraft: true });
+   * const editor = Editor.open(document);
+   * if (confirm('Record the history? The file will show everything you draw and erase.')) {
+   *   editor.startRecording(info, { software: 'My Editor 1.2' });
+   * }
+   * editor.addLayer('ink');
+   * const saved = writeOcto(editor, info);
+   * ```
+   */
+  startRecording(info: OctoInfo, session?: { software?: string; startedAt?: number }): LogTrouble | null;
+
+  /**
+   * Puts the history into the info and stops recording. Without a recording it does nothing.
+   * An info that was freed gets nothing, and the history since the last save is gone.
+   *
+   * Returns what went wrong with the history and no events told yet, or `null`. No other call
+   * tries again, so here `behind` means that the last steps are missing for good.
+   *
+   * What the info has stays in it and in the files written with it. Throws `stroke-in-progress`
+   * during a stroke.
+   */
+  stopRecording(): LogTrouble | null;
+
+  /** How the recording goes, or `null` if the editor does not record. */
+  readonly recording: Recording | null;
+
+  /**
+   * Adds whole milliseconds to the time before the next step in the history, which is 0 without
+   * this. Call it only if the user turned timing on, before `pointerUp` and before every edit,
+   * because they record their step before they return. Without a recording it does nothing.
+   *
+   * ```js
+   * let last = performance.now();
+   * function passTime() {
+   *   const milliseconds = Math.floor(performance.now() - last);
+   *   last += milliseconds;
+   *   editor.addDelay(milliseconds);
+   * }
+   * ```
+   */
+  addDelay(milliseconds: number): void;
 
   /** Selects the whole canvas. This and the next three throw `stroke-in-progress` during a stroke. */
   selectAll(): Events;

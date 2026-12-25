@@ -74,7 +74,7 @@ test('the examples of document.d.ts run', async () => {
 
 test('the examples of editor.d.ts run', async () => {
   const codes = examples('editor.d.ts');
-  assert.equal(codes.length, 4);
+  assert.equal(codes.length, 7);
   for (const code of codes) {
     const names = page(editors);
     const editor = editors.Editor.open(names.doc);
@@ -85,7 +85,7 @@ test('the examples of editor.d.ts run', async () => {
       lineTo = this.moveTo;
       closePath = () => drawn.push('close');
     };
-    await run(code, { ...names, editor, Path2D });
+    await run(code, { ...names, editor, Path2D, confirm: () => true });
     if (code.includes('Path2D')) assert.deepEqual(drawn, [[0, 0], [16, 0], [16, 16], [0, 16], 'close']);
   }
 });
@@ -128,7 +128,9 @@ test('the declared classes have the members of the real ones', () => {
   assert.ok(document.length > 30 && editor.length > 50);
   for (const entry of [documents, editors]) {
     assert.deepEqual(sorted(real(entry.Document)), document);
-    assert.deepEqual(sorted(real(entry.OctoInfo)), sorted(declared(text, 'class OctoInfo')));
+    // Only the entry that records has a use for an info without a file.
+    const more = entry === editors ? [['create', 'static']] : [];
+    assert.deepEqual(sorted(real(entry.OctoInfo)), sorted([...declared(text, 'class OctoInfo'), ...more]));
   }
   assert.deepEqual(sorted(real(editors.Editor)), editor);
 });

@@ -148,7 +148,7 @@ A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers 
 
 ## Editor
 
-`@octobit-dev/lib/editor` is the entry for a page that edits: pointer events and commands go in, and what to draw again comes out. It stands alone, with its own `init`, its own module of about 310 KB gzipped and everything of `@octobit-dev/lib/document`, so import only this one.
+`@octobit-dev/lib/editor` is the entry for a page that edits: pointer events and commands go in, and what to draw again comes out. It stands alone, with its own `init`, its own module of about 330 KB gzipped and everything of `@octobit-dev/lib/document`, so import only this one.
 
 ```js
 import { Document, Editor, init, writeOcto } from '@octobit-dev/lib/editor';
@@ -196,5 +196,43 @@ const bytes = writeOcto(editor);
 To use `event.getCoalescedEvents()`, call `pointerMove` once for each and join the `redraw` rectangles.
 
 The tools are `pencil`, `eraser`, `line`, `rectangle`, `ellipse`, `fill`, `select` and `magic-wand`. The methods of `Document` that edit work on an `Editor` too. During a stroke they wait until it ends, and the call that ends it reports what they did. `Editor.open` takes the document over and `close()` gives it back; `free()` frees both. `editor.d.ts` documents every function.
+
+## Recording the history
+
+An `Editor` can record how a drawing was made into its `.octo` file: every stroke, edit, undo and redo. Such a file shows everything that was ever drawn, also what was erased, so nothing is recorded until the page asks for it, and the page should ask the user.
+
+```js
+import { Document, Editor, OctoInfo, init, writeOcto } from '@octobit-dev/lib/editor';
+
+await init();
+
+const info = OctoInfo.create(); // for a file, the one readOcto returned
+const editor = Editor.open(Document.create(64, 64, 'rgba'));
+
+function notice(trouble) {
+  const lost = trouble === 'behind' && editor.recording.lost;
+  if (trouble === 'gap' || lost) alert('Part of the history is missing.');
+  if (trouble === 'restarted') alert('The history was full and starts again. Keep the last saved file.');
+}
+
+if (confirm('Record the history? The file will show everything you draw, also what you erase.')) {
+  notice(editor.startRecording(info));
+}
+
+// Every call that returns events also tells trouble with the history.
+notice(editor.addLayer('ink').logTrouble);
+
+const file = writeOcto(editor, info);
+if (editor.recording?.behind) alert('The history in this file is not complete. Save again later.');
+
+const toShare = writeOcto(editor, info, { history: false });
+
+// Ends the session. The info has the history, for a later writeOcto(document, info).
+const document = editor.close();
+document.free();
+info.free();
+```
+
+Trouble with the history never stops the drawing or a save. While the editor records, `writeOcto` takes only the info that `startRecording` got, or none.
 
 License: MIT OR Apache-2.0.

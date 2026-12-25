@@ -408,6 +408,7 @@ Crates are published only when they contain real functionality. crates.io prohib
 | 2026-12-25 | An edit reserves what ending its step takes, and fails if that does not fit | `end_step` returns no error, and an abort takes the whole WebAssembly module with it |
 | 2026-12-25 | The npm editor ships as a third module, `@octobit-dev/lib/editor`, which holds documents too, with a limit of 320 KB gzipped | the editor adds over 70 KB gzipped, too much for pages that only read and write documents |
 | 2026-12-26 | The `.octo` history is compressed every 256 KiB of entries, not every 1 MiB | the stroke that ends a segment took 16 ms in a browser module, and files grow by less than 1% |
+| 2026-12-26 | The npm editor entry may have 336 KB gzipped | recording the history takes 24 KB, and smaller code elsewhere gave 9 KB of that back |
 
 ## Links
 
