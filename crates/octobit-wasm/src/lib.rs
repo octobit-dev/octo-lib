@@ -9,7 +9,8 @@
 //!
 //! The feature `canvas`, on by default, builds the canvas API of the main entry into
 //! `octobit.wasm`; `document` builds documents and `.octo` files into
-//! `octobit-document.wasm`, the entry `@octobit-dev/lib/document`.
+//! `octobit-document.wasm`, the entry `@octobit-dev/lib/document`; `editor` builds the same and
+//! the editor into `octobit-editor.wasm`, the entry `@octobit-dev/lib/editor`.
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
@@ -79,6 +80,12 @@ pub enum Code {
     /// An earlier call crashed, so the state of the module is unknown. No call works any
     /// more, and unlike the other codes from -9 down this one has no message in the output.
     Crashed = -22,
+    /// The call cannot run while a stroke is in progress.
+    StrokeInProgress = -23,
+    /// The editor has no active layer to draw on.
+    NoLayer = -24,
+    /// Something else ended the undo step of the stroke.
+    Interrupted = -25,
 }
 
 impl From<BufferError> for Code {

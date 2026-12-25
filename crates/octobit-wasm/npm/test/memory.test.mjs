@@ -1,4 +1,4 @@
-// Tests of both entries with little memory: a call that needs more than there is throws
+// Tests of every entry with little memory: a call that needs more than there is throws
 // `out-of-memory` and changes nothing, and after a crash every call says so until init()
 // starts the module again.
 // Build first, as in lib.test.mjs.
@@ -10,6 +10,7 @@ import { crc32, deflateSync, gzipSync } from 'node:zlib';
 
 import * as lib from '../index.js';
 import * as documents from '../document.js';
+import * as editors from '../editor.js';
 
 const { Canvas, OctoError } = lib;
 const { Document, readOcto, writeOcto } = documents;
@@ -58,11 +59,12 @@ const PAGES = 256;
 const PALETTE = Array.from({ length: 256 }, (_, i) => [i, 255 - i, (i * 7) % 256, i === 0 ? 0 : 255]).flat();
 const SMALL = [0, 0, 0, 0, 255, 255, 255, 255];
 
-const FILES = { canvas: 'octobit.wasm', document: 'octobit-document.wasm' };
+const FILES = { canvas: 'octobit.wasm', document: 'octobit-document.wasm', editor: 'octobit-editor.wasm' };
 
 before(async () => {
   await lib.init(limited(FILES.canvas, PAGES));
   await documents.init(limited(FILES.document, PAGES));
+  await editors.init(limited(FILES.editor, PAGES));
 });
 
 const says = (code) => (error) => error instanceof OctoError && error.code === code;
@@ -96,20 +98,24 @@ function diagonals(size) {
 // Objects of about `size` bytes that fill the memory of one entry.
 const FILLERS = {
   canvas: (size) => Canvas.create(size + 1, 1, SMALL),
-  document: (size) => {
-    if (size === 0) return Document.create(1, 1);
-    const document = Document.create(size / 4, 1, 'rgba');
-    try {
-      const layer = document.addLayer('');
-      const data = new Uint8Array(size).fill(255);
-      document.writeRgba(layer, 0, 0, 0, { width: size / 4, height: 1, data });
-      return document;
-    } catch (error) {
-      document.free();
-      throw error;
-    }
-  },
+  document: (size) => painted(Document, size),
+  editor: (size) => painted(editors.Document, size),
 };
+
+// A document whose only cel holds `size` bytes.
+function painted(Document, size) {
+  if (size === 0) return Document.create(1, 1);
+  const document = Document.create(size / 4, 1, 'rgba');
+  try {
+    const layer = document.addLayer('');
+    const data = new Uint8Array(size).fill(255);
+    document.writeRgba(layer, 0, 0, 0, { width: size / 4, height: 1, data });
+    return document;
+  } catch (error) {
+    document.free();
+    throw error;
+  }
+}
 
 // Fills the memory with objects of `block` bytes and then with smaller ones, until none fits.
 function fill(entry, block) {
@@ -431,6 +437,222 @@ test('document calls without enough memory throw out-of-memory and change nothin
   for (const used of [document, info, painting, past.info, read.document, read.info]) used.free();
 });
 
+test('editor calls without enough memory throw out-of-memory and change nothing', () => {
+  const { Editor } = editors;
+  const SIDE = 512;
+  const FRAMES = 300;
+  const long = 'n'.repeat(60000);
+  const source = editors.Document.withPalette(SIDE, SIDE, PALETTE, 0);
+  const group = source.addLayer(long, 'group');
+  const rgba = source.addLayer('rgba', 'rgba', { inside: group });
+  const indexed = source.addLayer('indexed', 'indexed');
+  for (let i = 1; i < FRAMES; i++) source.addFrame();
+  for (let i = 0; i < 400; i++) source.addLayer(`layer ${i}`, 'indexed', { above: group });
+  // Every other pixel is index 1, the worst selection for the wand.
+  const dither = { width: SIDE, height: SIDE, data: new Uint8Array(SIDE * SIDE) };
+  for (let i = 0; i < dither.data.length; i++) dither.data[i] = (i + Math.floor(i / SIDE)) % 2;
+  source.writeIndexed(indexed, 0, 0, 0, dither);
+  source.writeRgba(rgba, 0, 0, 0, pixels(256, 256, 4));
+  const saved = editors.writeOcto(source);
+  const editor = Editor.open(source);
+  editor.setActiveLayer(indexed);
+  editor.setColor({ kind: 'indexed', index: 3 });
+  const picture = editor.composite(0).slice();
+  const layers = editor.layers();
+
+  // Runs a call that is one step and takes it back, over as many tries as that needs.
+  let undo = false;
+  const step = (call) => () => {
+    if (!undo) {
+      try {
+        call();
+      } finally {
+        undo = editor.canUndo;
+      }
+      assert.ok(undo);
+    }
+    editor.undo();
+    undo = false;
+  };
+  // Runs a stroke and takes it back. A move or lift that throws keeps the stroke, and the next
+  // try goes on with the same event.
+  const stroke = (tool, points, during = undefined) => {
+    let next = 0;
+    return () => {
+      const last = points.length - 1;
+      if (next === 0) {
+        editor.setTool(tool);
+        editor.pointerDown(...points[0]);
+        next = 1;
+      }
+      for (; next <= last; next++) editor.pointerMove(...points[next]);
+      during?.();
+      if (next === last + 1) {
+        editor.pointerUp(...points[last]);
+        next += 1;
+      }
+      while (editor.canUndo) editor.undo();
+      next = 0;
+    };
+  };
+  const drag = [[3, 5], [500, 400], [400, 500]];
+
+  // Edits that wait for the stroke. Each one that fails is reported once.
+  const COUNT = 300;
+  let waiting = [];
+  const queue = () => {
+    if (waiting === null) {
+      while (editor.canUndo) editor.undo();
+      waiting = [];
+      return;
+    }
+    if (waiting.length === 0 && !editor.inStroke) {
+      editor.setTool({ kind: 'pencil' });
+      editor.pointerDown(1, 1);
+    }
+    while (waiting.length < COUNT) waiting.push(editor.addFrame(0).edit);
+    const count = editor.frameCount;
+    const { failed } = editor.pointerUp(9, 9);
+    assert.equal(editor.queuedEdits, 0);
+    assert.equal(editor.frameCount, count + COUNT - failed.length);
+    assert.ok(failed.every(({ edit }) => waiting.includes(edit)));
+    for (const { error } of failed) assert.ok(says('out-of-memory')(error), `${error}`);
+    waiting = null;
+    if (failed.length > 0) throw failed[0].error;
+    queue();
+  };
+
+  const calls = {
+    octo_editor_new: () => {
+      const document = editors.Document.create(9, 9);
+      try {
+        return Editor.open(document);
+      } finally {
+        document.free();
+      }
+    },
+    octo_editor_into_document: () => {
+      const opened = Editor.open(editors.Document.create(9, 9));
+      try {
+        return opened.close();
+      } finally {
+        opened.free();
+      }
+    },
+    octo_editor_set_tool: () => void editor.setTool({ kind: 'fill' }),
+    octo_editor_set_color: () => void editor.setColor({ kind: 'indexed', index: 3 }),
+    octo_editor_set_layer: () => void editor.setActiveLayer(indexed),
+    octo_editor_set_frame: () => void editor.setActiveFrame(0),
+    octo_editor_set_history_limit: () => void editor.setHistoryLimit(1000),
+    octo_editor_add_layer: step(() => editor.addLayer(long, 'rgba')),
+    'octo_document_add_frame waiting': queue,
+    'octo_editor_pointer pencil': stroke({ kind: 'pencil', pixelPerfect: true }, drag),
+    'octo_editor_pointer eraser': stroke({ kind: 'eraser' }, drag),
+    'octo_editor_pointer line': stroke({ kind: 'line' }, drag),
+    'octo_editor_pointer rectangle': stroke({ kind: 'rectangle' }, drag),
+    'octo_editor_pointer ellipse': stroke({ kind: 'ellipse' }, drag),
+    'octo_editor_pointer filled ellipse': stroke({ kind: 'ellipse', filled: true }, drag),
+    'octo_editor_pointer fill': stroke({ kind: 'fill', contiguous: false }, [[1, 0]]),
+    'octo_editor_pointer select': stroke({ kind: 'select', shape: 'ellipse' }, drag),
+    'octo_editor_pointer lasso': stroke({ kind: 'select', shape: 'lasso' }, [...drag, [3, 5], [7, 400]]),
+    'octo_editor_pointer wand': stroke({ kind: 'magic-wand', contiguous: false }, [[1, 0]]),
+    'octo_editor_pointer waiting edits': stroke({ kind: 'line' }, drag, () => {
+      if (editor.queuedEdits === 0 && editor.inStroke) editor.writeRgba(rgba, 1, 0, 0, pixels(200, 200, 4));
+    }),
+    'octo_editor_command select all': step(() => editor.selectAll()),
+    'octo_editor_command clear': step(() => editor.clear()),
+    'octo_document_write_rgba': step(() => editor.writeRgba(rgba, 0, 0, 0, pixels(200, 256, 4))),
+    'octo_document_rename_layer': step(() => editor.renameLayer(rgba, long)),
+    'octo_document_remove_layer': step(() => editor.removeLayer(group)),
+    'octo_document_add_frame': step(() => editor.addFrame(0)),
+    'octo_document_set_palette': step(() => editor.setPalette(PALETTE.slice().reverse())),
+    'octo_document_resize_canvas': step(() => editor.resizeCanvas(300, 300, 1, 1)),
+    octo_document_redo: step(() => {
+      if (!editor.canRedo) editor.removeLayer(group);
+      else editor.redo();
+    }),
+    octo_write: () => void editors.writeOcto(editor),
+  };
+  // The other functions are those of the document entry, and work on a document in the same way.
+  const module = new WebAssembly.Module(limited(FILES.editor, PAGES));
+  const shared = WebAssembly.Module.exports(module)
+    .map(({ name }) => name)
+    .filter((name) => name.startsWith('octo_') && !name.startsWith('octo_editor_'));
+  const other = ['octo_editor_state', 'octo_editor_tool', 'octo_editor_outline', 'octo_editor_mask'];
+  sweepAll('editor', calls, [...shared, ...other]);
+
+  // With a selection of every other pixel.
+  const reset = () => {
+    editor.setTool({ kind: 'magic-wand', contiguous: false });
+    editor.pointerDown(1, 0);
+    editor.pointerUp(1, 0);
+  };
+  reset();
+  const mask = editor.selectionMask().slice();
+  const pick = { kind: 'select', shape: 'rectangle' };
+  for (const [name, call] of Object.entries({
+    mask: () => void editor.selectionMask(),
+    invert: () => {
+      editor.invertSelection();
+    },
+    deselect: () => {
+      editor.deselect();
+    },
+    'select in it': () => {
+      if (editor.inStroke) editor.cancel();
+      editor.setTool(pick);
+      editor.pointerDown(0, 0);
+      editor.pointerUp(9, 9);
+    },
+    'fill in it': () => {
+      if (editor.inStroke) editor.cancel();
+      editor.setTool({ kind: 'rectangle', filled: true });
+      editor.pointerDown(0, 0);
+      editor.pointerUp(200, 200);
+    },
+  })) {
+    assert.ok(sweep('editor', name, call) > 0, `${name} fits in every free block`);
+    while (editor.canUndo) editor.undo();
+    reset();
+    assert.deepEqual(editor.selectionMask().slice(), mask, name);
+  }
+  // One loop per pixel of a part of it.
+  editor.setTool({ ...pick, mode: 'intersect' });
+  editor.pointerDown(0, 0);
+  editor.pointerUp(127, 127);
+  assert.equal(editor.selectionOutline().length, (128 * 128) / 2 * 9);
+  assert.ok(sweep('editor', 'outline', () => void editor.selectionOutline()) > 0);
+  while (editor.canUndo) editor.undo();
+
+  assert.deepEqual(editor.layers(), layers);
+  assert.deepEqual(editor.composite(0).slice(), picture);
+  const { document, info } = editors.readOcto(saved, { allowDraft: true });
+  assert.ok(editor.equals(document));
+  for (const used of [editor, document, info]) used.free();
+});
+
+test('the state of an editor can be read when the memory is full', () => {
+  const { Document, Editor } = editors;
+  const editor = Editor.open(Document.create(4, 4, 'rgba'));
+  const { layer } = editor.addLayer('a');
+  editor.selectAll();
+  editor.setTool({ kind: 'line' });
+  editor.pointerDown(0, 0);
+  const fillers = fill('editor', PAGE).flat();
+  assert.throws(() => editor.setOpacity(layer, 1), says('out-of-memory'));
+  assert.equal(editor.inStroke, true);
+  assert.equal(editor.queuedEdits, 0);
+  assert.equal(editor.activeLayer, layer);
+  assert.equal(editor.activeFrame, 0);
+  assert.deepEqual(editor.tool, { kind: 'line' });
+  assert.deepEqual(editor.color, editor.colors.rgba);
+  assert.equal(editor.historyLimit, 50);
+  assert.deepEqual(editor.selectionBounds, { x: 0, y: 0, width: 4, height: 4 });
+  for (const filler of fillers) filler.free();
+  editor.cancel();
+  editor.free();
+});
+
 // Makes the module crash inside `call`: calls it deeper and deeper on the stack until the
 // stack ends in the middle of the engine. That is the one way left to stop it halfway. `look`
 // is any call that works on a sound module. Returns the error of the crash.
@@ -595,4 +817,36 @@ test('reading much metadata without enough memory throws out-of-memory', () => {
     info.free();
   };
   assert.ok(sweep('document', 'octo_read version 1 with much metadata', read) > 0);
+});
+
+test('after a crash the editor entry says so too, and starts again', async () => {
+  const { Document, Editor } = editors;
+  const editor = Editor.open(Document.create(4, 4, 'rgba'));
+  editor.addLayer('a');
+  editor.pointerDown(0, 0);
+  editor.addFrame();
+  crash(() => editor.resizeCanvas(5, 5), () => editor.width);
+  for (const call of [
+    () => editor.inStroke,
+    () => editor.pointerUp(1, 1),
+    () => editor.cancel(),
+    () => editor.tool,
+    () => editor.setTool({ kind: 'line' }),
+    () => editor.selectionOutline(),
+    () => editor.selectionMask({ x: 0, y: 0, width: 1, height: 1 }),
+    () => editor.setHistoryLimit(1),
+    () => editor.close(),
+    () => Document.create(1, 1),
+  ]) {
+    assert.throws(call, says('crashed'));
+  }
+  // The other entries go on.
+  documents.Document.create(1, 1).free();
+  await editors.init();
+  const fresh = Editor.open(Document.create(1, 1));
+  assert.throws(() => editor.pointerUp(1, 1), says('invalid-handle'));
+  assert.throws(() => editor.close(), says('invalid-handle'));
+  editor.free();
+  assert.equal(fresh.width, 1);
+  fresh.free();
 });

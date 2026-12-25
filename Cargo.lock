@@ -539,6 +539,7 @@ name = "octobit-wasm"
 version = "0.8.0"
 dependencies = [
  "octobit-core",
+ "octobit-editor",
  "octobit-lint",
  "octobit-pixel",
  "proptest",

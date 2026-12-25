@@ -1,6 +1,7 @@
 //! The document functions of `octobit-document.wasm`. Functions that edit a document put
 //! their changes into the word output, seven words each, and return the number of words.
-//! Booleans are 0 or 1. A place is a kind (0 top, 1 above, 2 below, 3 inside) and a layer id.
+//! On an editor they put an event record there instead, see `editor`. Booleans are 0 or 1. A
+//! place is a kind (0 top, 1 above, 2 below, 3 inside) and a layer id.
 
 use octobit_core::{Document, PixelFormat};
 
@@ -31,7 +32,7 @@ pub extern "C" fn octo_document_with_palette(
     }))
 }
 
-/// Frees a document. Its handle becomes invalid.
+/// Frees a document or an editor. Its handle becomes invalid.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_document_free(document: i32) -> i32 {
     code(with_any_memory(|state| state.document_free(document)))
@@ -77,13 +78,13 @@ pub extern "C" fn octo_document_frame_count(document: i32) -> i32 {
 /// Returns 1 if there is a step to undo, 0 if not.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_document_can_undo(document: i32) -> i32 {
-    read(document, |doc| i32::from(doc.can_undo()))
+    code(with_any_memory(|state| state.document_can_undo(document)))
 }
 
 /// Returns 1 if there is a step to redo, 0 if not.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_document_can_redo(document: i32) -> i32 {
-    read(document, |doc| i32::from(doc.can_redo()))
+    code(with_any_memory(|state| state.document_can_redo(document)))
 }
 
 /// Puts the palette as RGBA bytes into the output and returns their length.
