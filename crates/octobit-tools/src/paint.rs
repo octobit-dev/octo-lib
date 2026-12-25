@@ -100,14 +100,8 @@ impl Target {
             height: 1,
         };
         Ok(match self.format {
-            PixelFormat::Indexed => doc
-                .read_indexed(self.layer, self.frame, rect)?
-                .pixels()
-                .to_vec(),
-            _ => doc
-                .read_rgba(self.layer, self.frame, rect)?
-                .as_bytes()
-                .to_vec(),
+            PixelFormat::Indexed => copy(doc.read_indexed(self.layer, self.frame, rect)?.pixels())?,
+            _ => copy(doc.read_rgba(self.layer, self.frame, rect)?.as_bytes())?,
         })
     }
 
@@ -428,6 +422,33 @@ fn advance(line: &mut octobit_core::Line, mut n: u64) {
             line.nth(skip);
         }
         n -= step as u64;
+    }
+}
+
+/// Copies a list that may be too long for the memory that is left.
+pub(crate) fn copy<T: Copy>(list: &[T]) -> Result<Vec<T>, BufferError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(list.len())
+        .map_err(|_| list_too_large(list.len()))?;
+    out.extend_from_slice(list);
+    Ok(out)
+}
+
+/// Collects items that may be too many for the memory that is left.
+pub(crate) fn collect<T>(items: impl Iterator<Item = T>) -> Result<Vec<T>, BufferError> {
+    let mut out = Vec::new();
+    for item in items {
+        out.try_reserve(1).map_err(|_| list_too_large(out.len()))?;
+        out.push(item);
+    }
+    Ok(out)
+}
+
+/// The error for a list of `len` items that does not fit in memory.
+fn list_too_large(len: usize) -> BufferError {
+    BufferError::TooLarge {
+        width: u32::try_from(len).unwrap_or(u32::MAX),
+        height: 1,
     }
 }
 

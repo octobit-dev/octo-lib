@@ -1,9 +1,9 @@
 //! Lines, rectangles and ellipses from a drag, with a preview while dragging.
 
-use octobit_core::{Document, Span, StepToken, Style, ellipse, rectangle};
+use octobit_core::{BufferError, Document, Span, StepToken, Style, ellipse, rectangle};
 
 use crate::freehand::{abandon, active, in_progress};
-use crate::paint::{Ink, Target, canvas, line_on_canvas, square};
+use crate::paint::{Ink, Target, canvas, collect, line_on_canvas, square};
 use crate::preview::Preview;
 use crate::{Context, Modifiers, Point, Tool, ToolError, Update};
 
@@ -143,18 +143,18 @@ fn mirror(center: Point, point: Point) -> Point {
 
 impl Drag {
     /// Returns the spans of the shape on the canvas of `doc`.
-    fn spans(&self, doc: &Document, (a, b): (Point, Point)) -> Vec<Span> {
+    fn spans(&self, doc: &Document, (a, b): (Point, Point)) -> Result<Vec<Span>, BufferError> {
         let area = canvas(doc);
         match self.kind {
-            ShapeKind::Line => line_on_canvas(a, b, area.width, area.height)
-                .map(|(x, y)| Span {
+            ShapeKind::Line => collect(line_on_canvas(a, b, area.width, area.height).map(
+                |(x, y)| Span {
                     y,
                     left: x,
                     right: x,
-                })
-                .collect(),
-            ShapeKind::Rectangle => rectangle(a, b, self.style).clip(area).collect(),
-            ShapeKind::Ellipse => ellipse(a, b, self.style).clip(area).collect(),
+                },
+            )),
+            ShapeKind::Rectangle => collect(rectangle(a, b, self.style).clip(area)),
+            ShapeKind::Ellipse => collect(ellipse(a, b, self.style).clip(area)),
         }
     }
 
@@ -163,8 +163,10 @@ impl Drag {
         if self.corners.replace(corners) == Some(corners) {
             return Ok(());
         }
-        let spans = self.spans(doc, corners);
-        let shown = self.preview.show(doc, spans);
+        let shown = match self.spans(doc, corners) {
+            Ok(spans) => self.preview.show(doc, spans),
+            Err(error) => Err(error.into()),
+        };
         // The innermost open step is the drag's, a new one if the preview redrew.
         self.step = doc.step_token();
         if shown.is_err() {

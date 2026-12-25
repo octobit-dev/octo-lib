@@ -26,9 +26,9 @@
 //! preview read before, at once or when a later move removes it, and taking back the step
 //! drops such writes too.
 
-use octobit_core::{Change, Document, PixelFormat, Span};
+use octobit_core::{BufferError, Change, Document, PixelFormat, Span};
 
-use crate::paint::{Target, merge};
+use crate::paint::{Target, copy, merge};
 use crate::{Context, ToolError};
 
 /// Pixels the step may hold on top of twice the shape before it is redrawn.
@@ -140,7 +140,7 @@ impl Preview {
         }
         self.shown = new;
         if self.recorded > count(&self.shown).saturating_mul(2).saturating_add(SLACK) {
-            self.redraw(doc, self.shown.clone())?;
+            self.redraw(doc, copy(&self.shown)?)?;
         }
         Ok(())
     }
@@ -158,7 +158,7 @@ impl Preview {
             self.recorded = 0;
             self.painted = None;
         } else if !self.empty_ink && self.painted != bounds(&self.shown) {
-            self.redraw(doc, self.shown.clone())?;
+            self.redraw(doc, copy(&self.shown)?)?;
         }
         Ok(())
     }
@@ -261,11 +261,12 @@ impl Preview {
     }
 }
 
-/// The values of a layer before the drag painted it: for each row, a run of pixels from
-/// its first column.
+/// The values of a layer before the drag painted it: for each row of the canvas, a run of
+/// pixels from its first column, empty if the row has none. No rows at all before the first
+/// run.
 #[derive(Debug, Clone, Default)]
 struct Originals {
-    rows: std::collections::BTreeMap<i32, (i32, Vec<u8>)>,
+    rows: Vec<(i32, Vec<u8>)>,
 }
 
 impl Originals {
@@ -278,11 +279,23 @@ impl Originals {
     fn ensure(&mut self, doc: &Document, target: &Target, span: Span) -> Result<(), ToolError> {
         let last = i32::try_from(doc.width()).unwrap_or(i32::MAX) - 1;
         let bpp = target.pixel().len();
-        let Some((start, kept)) = self.rows.get_mut(&span.y) else {
-            let bytes = target.read_run(doc, span.y, span.left, span.right)?;
-            self.rows.insert(span.y, (span.left, bytes));
-            return Ok(());
+        if self.rows.is_empty() {
+            let height = usize::try_from(doc.height()).unwrap_or(usize::MAX);
+            self.rows
+                .try_reserve_exact(height)
+                .map_err(|_| too_large(doc))?;
+            self.rows.resize(height, (0, Vec::new()));
+        }
+        let row = usize::try_from(span.y).ok();
+        let Some((start, kept)) = row.and_then(|y| self.rows.get_mut(y)) else {
+            // The spans lie on the canvas, so this never happens.
+            return Err(BufferError::OutOfBounds { x: 0, y: 0 }.into());
         };
+        if kept.is_empty() {
+            *kept = target.read_run(doc, span.y, span.left, span.right)?;
+            *start = span.left;
+            return Ok(());
+        }
         let len = i32::try_from(kept.len() / bpp).unwrap_or(i32::MAX);
         let end = *start + len - 1;
         if span.left >= *start && span.right <= end {
@@ -315,7 +328,7 @@ impl Originals {
 
     /// Returns the kept values of `span`.
     fn get(&self, span: Span, bpp: usize) -> Option<&[u8]> {
-        let (start, kept) = self.rows.get(&span.y)?;
+        let (start, kept) = self.rows.get(usize::try_from(span.y).ok()?)?;
         let from = usize::try_from(span.left - start).ok()?;
         let to = usize::try_from(span.right - start).ok()? + 1;
         kept.get(from * bpp..to * bpp)
@@ -324,7 +337,7 @@ impl Originals {
 
 /// The error for a list that does not fit in memory.
 fn too_large(doc: &Document) -> ToolError {
-    octobit_core::BufferError::TooLarge {
+    BufferError::TooLarge {
         width: doc.width(),
         height: doc.height(),
     }
