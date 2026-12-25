@@ -1,7 +1,7 @@
 //! The functions JavaScript calls. Each one borrows the instance state, calls the method of the
 //! same name in `state.rs` or its submodules and turns an error into its negative [`Code`].
-//! The buffer functions here are in both modules; `canvas` and `document` hold the functions of
-//! one feature each.
+//! The buffer functions here are in every module; `canvas`, `document` and `editor` hold the
+//! functions of one feature each.
 //!
 //! Addresses are `u32` and 0 means failure, because no buffer starts at address 0. Everything
 //! else returns `i32`: a handle, a count or a length when it is 0 or more, a [`Code`] below 0.
@@ -22,6 +22,8 @@ use crate::state::{SMALL, State, room};
 mod canvas;
 #[cfg(feature = "document")]
 mod document;
+#[cfg(feature = "editor")]
+mod editor;
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::new());

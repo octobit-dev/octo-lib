@@ -142,8 +142,59 @@ document.free();
 info.free();
 ```
 
-A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers come from `layers()` depth first, each list bottom to top, with ids that stay the same across undo, redo and saving. Pass the `info` from `readOcto` to `writeOcto` to keep the file's name, metadata, history and unknown chunks. The history of a file holds everything that was ever drawn while it was recorded, also what was erased since; `writeOcto(doc, info, { history: false })` leaves it out. The two modules do not share objects: a `Canvas` cannot go into a `Document`. They also crash and restart on their own, each with its own `init`. A crash of this one takes every `Document` with its undo history and every `OctoInfo`, so keep the bytes of the last `writeOcto`.
+A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers come from `layers()` depth first, each list bottom to top, with ids that stay the same across undo, redo and saving. Pass the `info` from `readOcto` to `writeOcto` to keep the file's name, metadata, history and unknown chunks. The history of a file holds everything that was ever drawn while it was recorded, also what was erased since; `writeOcto(doc, info, { history: false })` leaves it out. The entries do not share objects: a `Canvas` cannot go into a `Document`. They also crash and restart on their own, each with its own `init`. A crash of this one takes every `Document` with its undo history and every `OctoInfo`, so keep the bytes of the last `writeOcto`.
 
 `document.d.ts` documents every function.
+
+## Editor
+
+`@octobit-dev/lib/editor` is the entry for a page that edits: pointer events and commands go in, and what to draw again comes out. It stands alone, with its own `init`, its own module of about 310 KB gzipped and everything of `@octobit-dev/lib/document`, so import only this one.
+
+```js
+import { Document, Editor, init, writeOcto } from '@octobit-dev/lib/editor';
+
+await init();
+
+const editor = Editor.open(Document.create(64, 64, 'rgba'));
+editor.addLayer('ink');
+editor.setTool({ kind: 'pencil', pixelPerfect: true });
+editor.setColor({ kind: 'rgba', r: 255, g: 0, b: 77, a: 255 });
+
+// Each call returns what it changed. Draw only that part of the picture again.
+function show({ redraw }) {
+  if (redraw === null) return;
+  const pixels = editor.composite(editor.activeFrame, redraw);
+  ctx.putImageData(new ImageData(pixels, redraw.width), redraw.x, redraw.y);
+}
+show({ redraw: { x: 0, y: 0, width: editor.width, height: editor.height } });
+
+// Only the first finger draws. Here a pixel is 8 CSS pixels wide.
+const at = (event) => [Math.floor(event.offsetX / 8), Math.floor(event.offsetY / 8)];
+function listen(type, call) {
+  canvas.addEventListener(type, (event) => {
+    if (event.isPrimary) show(call(event));
+  });
+}
+listen('pointerdown', (event) => {
+  // The stroke goes on, and ends, also when the pointer leaves the canvas.
+  canvas.setPointerCapture(event.pointerId);
+  return editor.pointerDown(...at(event));
+});
+listen('pointermove', (event) => editor.pointerMove(...at(event)));
+listen('pointerup', (event) => editor.pointerUp(...at(event)));
+listen('pointercancel', () => editor.cancel());
+
+// A filled ellipse, and back. A stroke, an edit and a change of the selection are a step each.
+editor.setTool({ kind: 'ellipse', filled: true });
+show(editor.pointerDown(4, 4));
+show(editor.pointerUp(20, 12));
+show(editor.undo());
+
+const bytes = writeOcto(editor);
+```
+
+To use `event.getCoalescedEvents()`, call `pointerMove` once for each and join the `redraw` rectangles.
+
+The tools are `pencil`, `eraser`, `line`, `rectangle`, `ellipse`, `fill`, `select` and `magic-wand`. The methods of `Document` that edit work on an `Editor` too. During a stroke they wait until it ends, and the call that ends it reports what they did. `Editor.open` takes the document over and `close()` gives it back; `free()` frees both. `editor.d.ts` documents every function.
 
 License: MIT OR Apache-2.0.

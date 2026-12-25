@@ -53,19 +53,25 @@ export type ErrorCode =
   | 'unsupported-octo'
   | 'draft'
   | 'limit'
+  | 'stroke-in-progress'
+  | 'no-layer'
+  | 'interrupted'
   | 'unknown';
 
 /**
- * Every error from the engine. A failed call changes nothing. For `invalid-palette-file` the
+ * Every error from the engine. A failed call changes nothing, except as `Editor` in
+ * `editor.d.ts` says for an event during a stroke. For `invalid-palette-file` the
  * message names the format and line, for example `HEX line 2 is not valid, expected a color line`.
- * The codes from `unknown-layer` on come from `@octobit-dev/lib/document`, whose messages
- * name the layer, frame or chunk.
+ * The codes from `unknown-layer` on come from `@octobit-dev/lib/document` and
+ * `@octobit-dev/lib/editor`, whose messages name the layer, frame or chunk, and the three from
+ * `stroke-in-progress` on only from the editor.
+ * `interrupted` means a bug in the editor: something else ended the undo step of a stroke.
  *
  * A call in which the WebAssembly module crashes throws `WebAssembly.RuntimeError`, or
  * `RangeError` when the JavaScript stack was full. Every later call into that module throws
  * `crashed`, also while `init()` starts a new one and after an `init()` that failed. Objects
  * from before the crash are lost: with the new module they throw `invalid-handle`, and
- * `free()` does nothing. The two entries have a module each and crash separately.
+ * `free()` does nothing. The entries have a module each and crash separately.
  *
  * Arguments of the wrong form throw `RangeError` before the engine runs: a size, coordinate,
  * index or count, or a value in a list of them, that is not an integer from 0 to 2^32 - 1,

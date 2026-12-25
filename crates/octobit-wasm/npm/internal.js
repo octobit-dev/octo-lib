@@ -1,4 +1,4 @@
-// Helpers shared by index.js and documents.js. Not part of the public API.
+// Helpers shared by index.js, documents.js and the entries that use it. Not part of the public API.
 //
 // Each entry loads its own WebAssembly module, so the helpers that touch memory come from
 // bind(), which takes a function that returns the instance's exports. This file keeps no state
@@ -27,6 +27,9 @@ const ERRORS = {
   [-20]: ['draft', 'the .octo file is a draft, and drafts are not allowed'],
   [-21]: ['limit', 'a limit of the .octo format is exceeded'],
   [-22]: ['crashed', 'the WebAssembly module crashed in an earlier call; await init() to start a new one; the old objects are lost'],
+  [-23]: ['stroke-in-progress', 'a stroke is in progress'],
+  [-24]: ['no-layer', 'there is no layer to draw on'],
+  [-25]: ['interrupted', 'the undo step of the stroke ended before the stroke'],
 };
 const CRASHED = -22;
 
@@ -165,14 +168,16 @@ export function byteArray(value, what) {
   throw new TypeError(`${what} takes a Uint8Array or an ArrayBuffer`);
 }
 
-// Checks the size and the data of an image.
-export function checkImage(image, bytesPerPixel) {
-  integer(image.width, 'image width');
-  integer(image.height, 'image height');
-  if (image.data.length !== image.width * image.height * bytesPerPixel) {
+// Returns the size and the data of an image after checking them. Use only these: a getter of
+// `image` could return something else the next time.
+export function checkImage({ width, height, data }, bytesPerPixel) {
+  integer(width, 'image width');
+  integer(height, 'image height');
+  if (data.length !== width * height * bytesPerPixel) {
     throw new RangeError(`image data must hold width * height * ${bytesPerPixel} bytes`);
   }
-  integers(image.data, 'image data', 0xff);
+  integers(data, 'image data', 0xff);
+  return { width, height, data };
 }
 
 export function rgbaBytes(colors) {
