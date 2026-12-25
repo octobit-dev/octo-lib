@@ -2,7 +2,8 @@
 //! removed and the history limit changing. Every undo returns the state from before its
 //! step, every redo the state after it, every reported change fits the document, redrawing
 //! only what is reported shows the whole new picture, and every flag of `Events` says
-//! exactly what changed.
+//! exactly what changed. An editor that records does the same, and its log replays to each
+//! document on the way.
 
 use std::collections::BTreeMap;
 
@@ -902,5 +903,167 @@ proptest! {
         prop_assert_eq!(one.selection(), two.selection());
         prop_assert_eq!((one.layer(), one.frame()), (two.layer(), two.frame()));
         prop_assert_eq!((one.can_undo(), one.can_redo()), (two.can_undo(), two.can_redo()));
+    }
+}
+
+/// Random sessions with a history log.
+#[cfg(feature = "octo")]
+mod recording {
+    use octobit_core::octo::history::{Event, Session};
+    use octobit_core::octo::{self, Info, ReadOptions};
+
+    use super::*;
+
+    /// A call, or something that happens to the log in between.
+    #[derive(Debug, Clone)]
+    enum Act {
+        Op(Op),
+        /// Saves after the name of the document or a color changed, or not.
+        Save(Option<u8>),
+        /// Saves, writes a file and goes on with a new recorder.
+        Again,
+    }
+
+    fn act() -> impl Strategy<Value = Act> {
+        prop_oneof![
+            12 => op(true).prop_map(Act::Op),
+            1 => proptest::option::of(0..6u8).prop_map(Act::Save),
+            1 => Just(Act::Again),
+        ]
+    }
+
+    /// Makes the calls of `op` and returns what they return.
+    fn play(editor: &mut Editor, op: &Op) -> Vec<Result<Events, EditorError>> {
+        match op.clone() {
+            Op::Stroke {
+                tool: id,
+                layer,
+                frame,
+                color,
+                points,
+                queued,
+                cancel,
+            } => {
+                let mut out = vec![editor.set_tool(tool(id))];
+                let roots = editor.document().roots().to_vec();
+                if let Some(&id) = roots.get(layer % roots.len().max(1)) {
+                    out.push(editor.set_layer(id));
+                }
+                out.push(editor.set_frame(frame % editor.document().frame_count()));
+                out.push(editor.set_color(Color::Index(color)));
+                let none = Modifiers::new();
+                let (&first, rest) = points.split_first().unwrap();
+                out.push(editor.pointer_down(first, none));
+                out.extend(rest.iter().map(|&p| editor.pointer_move(p, none)));
+                for ed in queued {
+                    out.push(editor.edit(edit(ed)).map(|(_, events)| events));
+                }
+                out.push(match cancel {
+                    true => editor.cancel(),
+                    false => editor.pointer_up(*points.last().unwrap(), none),
+                });
+                out
+            }
+            Op::SelectAll => vec![editor.select_all()],
+            Op::Deselect => vec![editor.deselect()],
+            Op::Invert => vec![editor.invert_selection()],
+            Op::Delete => vec![editor.clear()],
+            Op::AddGroup => vec![editor.add_group("g", Place::Top).map(|(_, events)| events)],
+            Op::Undo => vec![editor.undo()],
+            Op::Redo => vec![editor.redo()],
+            Op::Limit(limit) => vec![editor.set_history_limit(limit)],
+            Op::Edit(ed) => vec![editor.edit(edit(ed)).map(|(_, events)| events)],
+        }
+    }
+
+    fn save(editor: &mut Editor, info: &mut Info) -> Result<(), TestCaseError> {
+        editor.save_log(info).unwrap();
+        let log = info.history.as_ref().unwrap();
+        prop_assert_eq!(log.verify(editor.document(), info), Ok(()));
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+        #[test]
+        fn a_recorded_session_replays(
+            acts in prop::collection::vec(act(), 0..24),
+            limit in prop_oneof![Just(0usize), Just(1), Just(3), Just(50)],
+        ) {
+            let mut plain = start();
+            let mut editor = start();
+            let mut info = Info::default();
+            // More names than some palettes have colors.
+            info.color_names = vec![Some("ink".to_owned()); 4];
+            plain.set_history_limit(limit).unwrap();
+            editor.set_history_limit(limit).unwrap();
+            editor.start_recording(&info, Session::default()).unwrap();
+            // The document after every act.
+            let mut states = vec![editor.document().clone()];
+            for act in acts {
+                match act {
+                    Act::Op(op) => {
+                        let (one, two) = (play(&mut editor, &op), play(&mut plain, &op));
+                        // The log had no trouble, or this would differ too.
+                        prop_assert_eq!(one, two);
+                    }
+                    Act::Save(rename) => {
+                        match rename {
+                            Some(i @ 0..4) => {
+                                info.color_names[usize::from(i)] = Some(format!("{}", states.len()));
+                            }
+                            Some(_) => info.name.push('x'),
+                            None => {}
+                        }
+                        save(&mut editor, &mut info)?;
+                    }
+                    Act::Again => {
+                        save(&mut editor, &mut info)?;
+                        let mut options = ReadOptions::default();
+                        options.allow_draft = true;
+                        let bytes = octo::write(editor.document(), &info).unwrap();
+                        let read = octo::read(&bytes, &options).unwrap().into_parts().1;
+                        prop_assert_eq!(&read.history, &info.history);
+                        editor.stop_recording();
+                        prop_assert_eq!(editor.document().history_limit(), plain.history_limit());
+                        editor.start_recording(&read, Session::default()).unwrap();
+                    }
+                }
+                prop_assert!(editor.document() == plain.document());
+                prop_assert_eq!(editor.selection(), plain.selection());
+                prop_assert_eq!(
+                    (editor.can_undo(), editor.can_redo(), editor.history_limit()),
+                    (plain.can_undo(), plain.can_redo(), plain.history_limit())
+                );
+                let status = editor.recording().unwrap();
+                prop_assert_eq!((status.gaps, status.restarts, status.lost), (0, 0, false));
+                states.push(editor.document().clone());
+            }
+            save(&mut editor, &mut info)?;
+            states.dedup();
+
+            // The replay passes every document in order, with those of queued edits between.
+            let mut replay = info.history.as_ref().unwrap().replay().unwrap();
+            let mut left = states.iter().peekable();
+            loop {
+                while left.next_if(|&state| state == replay.document()).is_some() {}
+                match replay.advance().unwrap() {
+                    Some(event) => {
+                        prop_assert!(!matches!(event, Event::Gap { .. }), "a gap");
+                    }
+                    None => break,
+                }
+            }
+            prop_assert_eq!(left.count(), 0);
+
+            // Both go back the same way, and the document has the limit of the caller again.
+            while plain.can_undo() {
+                prop_assert_eq!(editor.undo(), plain.undo());
+                prop_assert!(editor.document() == plain.document());
+            }
+            prop_assert!(!editor.can_undo());
+            prop_assert_eq!(editor.into_document().history_limit(), plain.history_limit());
+        }
     }
 }

@@ -7,8 +7,9 @@
 //! fields of a later minor version, palette ramps and metadata that is not text; a small
 //! generator below builds them from a canonical file, without an `iNDX`, which is optional.
 //! `bad/<name>.octo` are invalid files, and [`bad_files`] names the error of each.
-//! `v1/studio.octo` is a version 1 file for the bindings, see [`version_1`]. Every
-//! file is compared byte by byte, so a writer change that changes one fails here;
+//! `v1/studio.octo` is a version 1 file for the bindings, see [`version_1`].
+//! `history-editor.octo` comes from the golden test of `octobit-editor`. Every file is
+//! compared byte by byte, so a writer change that changes one fails here or there;
 //! `OCTOBIT_BLESS=1` rewrites the files.
 
 #![cfg(feature = "octo")]

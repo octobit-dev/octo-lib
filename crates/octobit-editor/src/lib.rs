@@ -70,12 +70,27 @@
 //! assert!(!editor.can_undo());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+#![cfg_attr(
+    feature = "octo",
+    doc = "
+# Recording
 
+[`Editor::start_recording`] keeps a history log for `.octo` files: every step, undo and redo,
+with the tool that made it. [`Editor::save_log`] puts the log into the
+[`Info`](octobit_core::octo::Info) before a save. Nothing is recorded unless a program asks,
+and a problem with the log never stops the drawing: [`Events::log`] reports it. The feature
+`octo`, on by default, turns this on."
+)]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod clear;
 mod events;
+#[cfg(feature = "octo")]
+mod recording;
+#[cfg(not(feature = "octo"))]
+#[path = "no_recording.rs"]
+mod recording;
 mod saved;
 mod tool;
 
@@ -83,6 +98,8 @@ use std::collections::VecDeque;
 use std::fmt;
 
 pub use octobit_core;
+#[cfg(feature = "octo")]
+use octobit_core::octo::OctoError;
 use octobit_core::{
     BufferError, Change, Document, DocumentError, LayerId, PixelFormat, Place, Rect, Rgba8,
     Selection,
@@ -93,12 +110,16 @@ use octobit_tools::{Context, Tool, ToolError, Update};
 
 use clear::Clear;
 pub use events::Events;
+#[cfg(feature = "octo")]
+pub use recording::LogTrouble;
+use recording::{Label, Recording};
 use saved::Saved;
 pub use tool::AnyTool;
 
-/// An edit waiting for the stroke to end, with its id.
+/// An edit waiting for the stroke to end, with its id and what the log says about it.
 type Queued = (
     u64,
+    Label,
     Box<dyn FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError> + Send + Sync>,
 );
 
@@ -177,6 +198,7 @@ pub struct Editor {
     stroke: Option<Stroke>,
     queue: VecDeque<Queued>,
     next_edit: u64,
+    recording: Recording,
 }
 
 impl fmt::Debug for Editor {
@@ -192,6 +214,7 @@ impl fmt::Debug for Editor {
             .field("redo", &self.redo.len())
             .field("in_stroke", &self.stroke.is_some())
             .field("queued_edits", &self.queue.len())
+            .field("recording", &self.recording.is_on())
             .finish_non_exhaustive()
     }
 }
@@ -213,6 +236,12 @@ pub enum EditorError {
     StrokeInProgress,
     /// Pointer down or [`Editor::clear`] came while there is no active layer.
     NoLayer,
+    /// The history log cannot start, or cannot be saved as a whole.
+    #[cfg(feature = "octo")]
+    Log(OctoError),
+    /// [`Editor::start_recording`] came while the editor records.
+    #[cfg(feature = "octo")]
+    Recording,
 }
 
 impl fmt::Display for EditorError {
@@ -223,6 +252,10 @@ impl fmt::Display for EditorError {
             Self::Buffer(error) => write!(f, "{error}"),
             Self::StrokeInProgress => write!(f, "a stroke is in progress"),
             Self::NoLayer => write!(f, "there is no layer to draw on"),
+            #[cfg(feature = "octo")]
+            Self::Log(error) => write!(f, "{error}"),
+            #[cfg(feature = "octo")]
+            Self::Recording => write!(f, "the editor records already"),
         }
     }
 }
@@ -233,6 +266,8 @@ impl std::error::Error for EditorError {
             Self::Tool(error) => Some(error),
             Self::Document(error) => Some(error),
             Self::Buffer(error) => Some(error),
+            #[cfg(feature = "octo")]
+            Self::Log(error) => Some(error),
             _ => None,
         }
     }
@@ -253,6 +288,13 @@ impl From<DocumentError> for EditorError {
 impl From<BufferError> for EditorError {
     fn from(error: BufferError) -> Self {
         Self::Buffer(error)
+    }
+}
+
+#[cfg(feature = "octo")]
+impl From<OctoError> for EditorError {
+    fn from(error: OctoError) -> Self {
+        Self::Log(error)
     }
 }
 
@@ -292,6 +334,7 @@ impl Editor {
             stroke: None,
             queue: VecDeque::new(),
             next_edit: 0,
+            recording: Recording::OFF,
         }
     }
 
@@ -307,6 +350,7 @@ impl Editor {
     #[must_use]
     pub fn into_document(mut self) -> Document {
         self.document.clear_history();
+        self.recording.stop(&mut self.document, self.limit);
         self.document
     }
 
@@ -412,8 +456,9 @@ impl Editor {
     pub fn set_history_limit(&mut self, limit: usize) -> Result<Events, EditorError> {
         self.idle()?;
         self.track(|ed, _| {
+            ed.recording.retry(&mut ed.document);
             ed.limit = limit;
-            ed.document.set_history_limit(limit);
+            ed.document.set_history_limit(ed.recording.limit(limit));
             ed.trim();
             Ok(())
         })
@@ -447,6 +492,7 @@ impl Editor {
             None
         };
         self.track(|ed, events| {
+            ed.recording.retry(&mut ed.document);
             ed.stroke = Some(Stroke {
                 layer,
                 frame: ed.frame,
@@ -724,7 +770,7 @@ impl Editor {
         let layer = self.layer.ok_or(EditorError::NoLayer)?;
         let selection = self.selection.as_ref();
         match Clear::new(&self.document, selection, layer, self.frame)? {
-            Some(clear) => self.run(|doc| clear.write(doc)),
+            Some(clear) => self.run(Label::tool("clear"), |doc| clear.write(doc)),
             None => Ok(Events::default()),
         }
     }
@@ -770,6 +816,7 @@ impl Editor {
         self.idle()?;
         let mut added = None;
         let events = self.track(|ed, events| {
+            ed.recording.retry(&mut ed.document);
             let (before, active) = (ed.document.recorded_steps(), ed.active());
             let id = add(&mut ed.document)?;
             ed.layer = Some(id);
@@ -778,7 +825,7 @@ impl Editor {
                 active: ed.moved(active),
                 ..Restore::default()
             };
-            ed.record(steps, restore);
+            ed.record(steps, restore, Label::SCRIPT);
             events.changes.push(Change::Layers);
             added = Some(id);
             Ok(())
@@ -847,6 +894,15 @@ impl Editor {
         &mut self,
         edit: impl FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError> + Send + Sync + 'static,
     ) -> Result<(u64, Events), EditorError> {
+        self.submit(Label::SCRIPT, edit)
+    }
+
+    /// Applies `edit` now or, during a stroke, after it, with this label in the log.
+    fn submit(
+        &mut self,
+        label: Label,
+        edit: impl FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError> + Send + Sync + 'static,
+    ) -> Result<(u64, Events), EditorError> {
         let id = self.next_edit;
         // 2^64 edits never come, so ids do not repeat.
         self.next_edit = id.wrapping_add(1);
@@ -857,19 +913,20 @@ impl Editor {
                     width: u32::MAX,
                     height: 1,
                 })?;
-            self.queue.push_back((id, Box::new(edit)));
+            self.queue.push_back((id, label, Box::new(edit)));
             return Ok((id, Events::default()));
         }
-        Ok((id, self.run(edit)?))
+        Ok((id, self.run(label, edit)?))
     }
 
     /// Applies `edit` at once as one undo step and returns what changed.
     fn run(
         &mut self,
+        label: Label,
         edit: impl FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError>,
     ) -> Result<Events, EditorError> {
         self.track(|ed, events| {
-            let changes = ed.apply(edit)?;
+            let changes = ed.apply(label, edit)?;
             events.changes = events::valid(&ed.document, changes);
             Ok(())
         })
@@ -904,6 +961,10 @@ impl Editor {
         events.frame = before.frame != after.frame;
         events.active = events.frame.then_some(self.frame);
         events.color = before.color != after.color;
+        #[cfg(feature = "octo")]
+        {
+            events.log = self.recording.take_trouble();
+        }
         Ok(events)
     }
 
@@ -986,7 +1047,7 @@ impl Editor {
             selection,
             ..Restore::default()
         };
-        self.record(steps, restore);
+        self.record(steps, restore, Label::tool(self.tool.id()));
         if self.queue.is_empty() {
             return;
         }
@@ -998,8 +1059,8 @@ impl Editor {
             &self.document,
             std::mem::take(&mut events.changes),
         );
-        while let Some((id, edit)) = self.queue.pop_front() {
-            match self.apply(edit) {
+        while let Some((id, label, edit)) = self.queue.pop_front() {
+            match self.apply(label, edit) {
                 Ok(changes) => events::add_keyed(&mut keyed, &self.document, changes),
                 Err(error) => events.failed.push((id, error)),
             }
@@ -1012,8 +1073,10 @@ impl Editor {
     /// edit reported, as they are.
     fn apply(
         &mut self,
+        label: Label,
         edit: impl FnOnce(&mut Document) -> Result<Vec<Change>, DocumentError>,
     ) -> Result<Vec<Change>, DocumentError> {
+        self.recording.retry(&mut self.document);
         let (before, active, index) = (self.document.recorded_steps(), self.active(), self.index);
         let result = self.document.step(edit);
         self.fix_active();
@@ -1023,16 +1086,17 @@ impl Editor {
             active: self.moved(active),
             index: self.replaced(index),
         };
-        self.record(steps, restore);
+        self.record(steps, restore, label);
         result
     }
 
-    /// Records `steps` new document steps, the last one together with what else it changed.
-    /// `None` means the document's count went down, which only a replaced document does;
-    /// then both histories are cleared.
-    fn record(&mut self, steps: Option<u64>, restore: Restore) {
+    /// Records `steps` new document steps, the last one together with what else it changed,
+    /// and puts them into the log with `label`. `None` means the document's count went down,
+    /// which only a replaced document does; then both histories are cleared.
+    fn record(&mut self, steps: Option<u64>, restore: Restore, label: Label) {
         let Some(steps) = steps else {
             self.reset_history();
+            self.recording.record(&mut self.document, label);
             return;
         };
         // A step that changed nothing in the document cannot have moved the active layer
@@ -1052,6 +1116,9 @@ impl Editor {
             document: steps > 0,
             restore,
         });
+        if steps > 0 {
+            self.recording.record(&mut self.document, label);
+        }
     }
 
     /// Clears the history of the editor and the document.
@@ -1059,7 +1126,8 @@ impl Editor {
         self.undo.clear();
         self.redo.clear();
         self.document.clear_history();
-        self.document.set_history_limit(self.limit);
+        let limit = self.recording.limit(self.limit);
+        self.document.set_history_limit(limit);
         self.version = self.version.wrapping_add(1);
     }
 
@@ -1073,9 +1141,10 @@ impl Editor {
 
     /// Drops the oldest steps beyond the limit.
     ///
-    /// The document has the same limit and at most as many steps as the editor has
-    /// document entries, plus older ones the editor dropped first, so when the document
-    /// drops a step the editor drops the entry of the same step.
+    /// The document has the same limit, or 1 for a limit of 0 while the editor records. It
+    /// has at most as many steps as the editor has document entries, plus older ones the
+    /// editor dropped first, so when the document drops a step the editor drops the entry of
+    /// the same step.
     fn trim(&mut self) {
         while self.undo.len() > self.limit {
             self.undo.pop_front();
@@ -1103,12 +1172,14 @@ impl Editor {
         };
         let (target, current) = (entry.restore.active, self.active());
         if entry.document {
+            self.recording.retry(&mut self.document);
             let changes = if forward {
                 self.document.redo()?
             } else {
                 self.document.undo()?
             };
             events.changes = events::valid(&self.document, changes);
+            self.recording.record(&mut self.document, Label::UNDO);
         }
         let entry = if forward {
             self.redo.pop()
@@ -1167,7 +1238,7 @@ impl Editor {
                 selection: Some(before),
                 ..Restore::default()
             };
-            ed.record(Some(0), restore);
+            ed.record(Some(0), restore, Label::SCRIPT);
             events.selection = true;
             Ok(())
         })

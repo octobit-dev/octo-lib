@@ -53,6 +53,12 @@ pub struct Events {
     /// each with the id [`edit`](crate::Editor::edit) returned for it. Each was taken back
     /// and left nothing behind.
     pub failed: Vec<(u64, DocumentError)>,
+    /// What went wrong with the history log while the editor records, see
+    /// [`start_recording`](crate::Editor::start_recording). The call did everything else.
+    /// What went wrong in a call that failed, and what [`save_log`](crate::Editor::save_log)
+    /// could not save, comes with a later call.
+    #[cfg(feature = "octo")]
+    pub log: Option<crate::LogTrouble>,
     /// The index of the new active frame if [`frame`](Self::frame) is set.
     pub(crate) active: Option<usize>,
 }

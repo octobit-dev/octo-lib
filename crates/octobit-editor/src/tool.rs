@@ -1,6 +1,6 @@
 //! The tool an editor holds.
 
-use octobit_tools::{Eraser, FloodFill, MagicWand, Pencil, SelectTool, ShapeTool, Tool};
+use octobit_tools::{Eraser, FloodFill, MagicWand, Pencil, SelectTool, ShapeKind, ShapeTool, Tool};
 
 /// One of the tools of `octobit-tools`, with its options.
 ///
@@ -26,6 +26,36 @@ pub enum AnyTool {
 }
 
 impl AnyTool {
+    /// Returns the stable id of the tool, which the history log of `.octo` files keeps:
+    /// `pencil`, `eraser`, `line`, `rectangle`, `ellipse`, `fill`, `select` or `magic-wand`.
+    ///
+    /// ```
+    /// use octobit_editor::AnyTool;
+    /// use octobit_editor::octobit_core::Style;
+    /// use octobit_editor::octobit_tools::{ShapeKind, ShapeTool};
+    ///
+    /// assert_eq!(AnyTool::default().id(), "pencil");
+    /// let tool: AnyTool = ShapeTool::new(ShapeKind::Ellipse, Style::Fill).into();
+    /// assert_eq!(tool.id(), "ellipse");
+    /// ```
+    #[must_use]
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Pencil(_) => "pencil",
+            Self::Eraser(_) => "eraser",
+            Self::Shape(tool) => match tool.kind {
+                ShapeKind::Line => "line",
+                ShapeKind::Rectangle => "rectangle",
+                ShapeKind::Ellipse => "ellipse",
+                // A kind added later gets an id of its own here.
+                _ => "shape",
+            },
+            Self::FloodFill(_) => "fill",
+            Self::Select(_) => "select",
+            Self::MagicWand(_) => "magic-wand",
+        }
+    }
+
     pub(crate) fn as_tool(&mut self) -> &mut dyn Tool {
         match self {
             Self::Pencil(tool) => tool,
