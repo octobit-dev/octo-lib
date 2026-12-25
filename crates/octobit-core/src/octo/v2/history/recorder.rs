@@ -1,5 +1,6 @@
 //! Recording a log next to the document it describes.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -111,6 +112,28 @@ pub struct Recorder {
     /// Raw bytes and work since the last keyframe.
     raw: u64,
     pub(super) work: u64,
+    /// Raw bytes of all segments and keyframes in the log.
+    total: u64,
+    gaps: u64,
+    restarts: u64,
+}
+
+/// How recording goes, from [`Recorder::status`]. The counts start at 0 with each recorder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Status {
+    /// How many gaps this recorder marked. A gap that comes right after another one replaces
+    /// it in the log, and both count.
+    pub gaps: u64,
+    /// How often the log was full and started over at the document, without anything from
+    /// before.
+    pub restarts: u64,
+    /// Whether the log does not know the way to the document, so the next call that succeeds
+    /// marks a gap, or starts over if the log is full. So it is after a call failed while it
+    /// marked a gap, and in a new recorder whose log does not end at the document.
+    pub lost: bool,
+    /// The bytes of the log before compression. A log is full at 4 GiB.
+    pub raw_bytes: u64,
 }
 
 /// What goes into the log before the first entry of the recorder. It waits for that entry,
@@ -241,6 +264,14 @@ impl Names {
         })
     }
 
+    /// Returns `info`, or one with these names if there is none.
+    fn or_of<'a>(&self, info: Option<&'a Info>) -> Result<Cow<'a, Info>, OutOfMemory> {
+        match info {
+            Some(info) => Ok(Cow::Borrowed(info)),
+            None => self.to_info().map(Cow::Owned),
+        }
+    }
+
     /// Returns the bytes that count against [`MAX_STRINGS`].
     fn len(&self) -> usize {
         self.name.len() + self.palette.len() + self.colors.text_len()
@@ -367,7 +398,11 @@ impl Recorder {
             redo: Vec::new(),
             held: 0,
             work: 0,
+            total: 0,
+            gaps: 0,
+            restarts: 0,
         };
+        recorder.total = recorder.log.raw_len();
         recorder.first_step = recorder.next_step()?;
         recorder.go_on_at(doc, Names::of(doc, info)?);
         recorder.raw = raw;
@@ -435,6 +470,70 @@ impl Recorder {
         source: Source,
         tool: &str,
     ) -> Result<(), OctoError> {
+        self.update(doc, Some(info), source, tool)
+    }
+
+    /// Records what happened to the document since the last call, as [`record`](Self::record)
+    /// does, for a caller that has no [`Info`] at hand. The document name, pixel shape, grid,
+    /// palette name and color names stay those that the log has, and an undo brings back the
+    /// ones it had before the step. [`save`](Self::save) records what the info says instead.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`record`](Self::record).
+    ///
+    /// ```
+    /// use octobit_core::octo::Info;
+    /// use octobit_core::octo::history::{Recorder, Source};
+    /// use octobit_core::{Document, Place};
+    ///
+    /// let mut doc = Document::new(8, 8)?;
+    /// let mut info = Info::default();
+    /// let mut recorder = Recorder::new(&doc, &info)?;
+    /// doc.add_group("body", Place::Top)?;
+    /// recorder.record_document(&mut doc, Source::Script, "")?;
+    ///
+    /// info.name = "hero".to_owned();
+    /// recorder.save(&mut doc, &mut info)?;
+    /// let log = info.history.as_ref().expect("saving puts the log there");
+    /// // The group, and then the name.
+    /// assert_eq!(log.last_step()?, 2);
+    /// log.verify(&doc, &info)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn record_document(
+        &mut self,
+        doc: &mut Document,
+        source: Source,
+        tool: &str,
+    ) -> Result<(), OctoError> {
+        self.update(doc, None, source, tool)
+    }
+
+    /// Returns how recording goes. [`record`](Self::record) and [`save`](Self::save) succeed
+    /// also when part of the history is lost, and the counts here tell.
+    #[must_use]
+    pub fn status(&self) -> Status {
+        let pending = match self.count {
+            0 => 0,
+            _ => (SegmentHeader::LEN + self.pending.bytes.len()) as u64,
+        };
+        Status {
+            gaps: self.gaps,
+            restarts: self.restarts,
+            lost: self.at.is_none(),
+            raw_bytes: self.total.saturating_add(pending),
+        }
+    }
+
+    /// Records what happened, with the names of `info`, or with those the log has.
+    fn update(
+        &mut self,
+        doc: &mut Document,
+        info: Option<&Info>,
+        source: Source,
+        tool: &str,
+    ) -> Result<(), OctoError> {
         if tool.len() > MAX_NAME {
             return Err(OctoError::Limit(Limit::Name));
         }
@@ -472,11 +571,11 @@ impl Recorder {
                 Ok(()) | Err(Stop::Gap) => Ok(()),
             }
         } else {
-            let followed = self.follow(doc, info, Source::Script, "");
-            let result = self.settle(doc, info, followed);
+            let followed = self.follow(doc, Some(info), Source::Script, "");
+            let result = self.settle(doc, Some(info), followed);
             result.and_then(|()| {
                 let closed = self.close(doc, info);
-                self.settle(doc, info, closed)
+                self.settle(doc, Some(info), closed)
             })
         };
         match self.log.try_clone() {
@@ -497,7 +596,10 @@ impl Recorder {
             // Nothing may fail after the keyframe is in the log.
             let names = Names::of(doc, info)?;
             match self.log.set_keyframe(doc, info) {
-                Ok(()) => self.go_on_at(doc, names),
+                Ok(()) => {
+                    self.total = self.log.raw_len();
+                    self.go_on_at(doc, names);
+                }
                 // The log is complete without it.
                 Err(OctoError::Limit(Limit::History)) => {}
                 Err(error) if error.is_out_of_memory() => {}
@@ -511,7 +613,7 @@ impl Recorder {
     fn settle(
         &mut self,
         doc: &Document,
-        info: &Info,
+        info: Option<&Info>,
         result: Result<(), Stop>,
     ) -> Result<(), OctoError> {
         match result {
@@ -521,6 +623,7 @@ impl Recorder {
         }
         // Until the keyframe is there, the log does not know the document.
         self.at = None;
+        let info = &*self.names.or_of(info)?;
         check_names(doc, info)?;
         let names = Names::of(doc, info)?;
         let full = matches!(result, Err(Stop::Full))
@@ -529,19 +632,25 @@ impl Recorder {
                 Err(Stop::Gap | Stop::Full) => true,
                 Ok(()) => false,
             };
-        if full || !self.mark_gap(doc, info)? {
+        let restart = full || !self.mark_gap(doc, info)?;
+        if restart {
             // Like compaction (spec/octo.md, section 6.4), but nothing is left after the
             // keyframe.
             self.log.chunks = keyframe(doc, info, self.step, Margins::Kept, KEYFRAME_PART)?;
             self.pending.bytes.clear();
             self.count = 0;
             self.start = Start::Session;
+            // What was in the log is gone now, also if something below fails.
+            self.restarts += 1;
         } else if !matches!(self.start, Start::Done) {
             self.start = Start::Session;
         }
+        self.total = self.log.raw_len();
         self.hash = self.log.tail()?.hash;
         self.first_step = self.next_step()?;
         self.go_on_at(doc, names);
+        // If this call failed after it marked the gap, the next one replaces it.
+        self.gaps += u64::from(!restart);
         Ok(())
     }
 
@@ -568,11 +677,12 @@ impl Recorder {
         self.closed = true;
     }
 
-    /// Adds entries until the log is at the document.
+    /// Adds entries until the log is at the document, and at the names of `info` if there is
+    /// one.
     fn follow(
         &mut self,
         doc: &mut Document,
-        info: &Info,
+        info: Option<&Info>,
         source: Source,
         tool: &str,
     ) -> Result<(), Stop> {
@@ -597,6 +707,10 @@ impl Recorder {
         let result = self.catch_up(doc, info, offset, (source, tool));
         doc.set_history_limit(limit);
         result?;
+        let Some(info) = info else {
+            // An undo brought back the names it had, so there is nothing to compare with.
+            return Ok(());
+        };
         if self.names.edits_to(doc, info)?.is_empty() {
             return Ok(());
         }
@@ -616,7 +730,7 @@ impl Recorder {
     fn catch_up(
         &mut self,
         doc: &mut Document,
-        info: &Info,
+        info: Option<&Info>,
         offset: isize,
         (source, tool): (Source, &str),
     ) -> Result<(), Stop> {
@@ -648,13 +762,8 @@ impl Recorder {
             if result.is_ok() {
                 // The names at the steps before the last one are not known. The log keeps
                 // those it has until then.
-                result = match left {
-                    0 => self.hop(doc, info, last, (source, tool)),
-                    _ => match self.names.to_info() {
-                        Ok(info) => self.hop(doc, &info, last, (source, tool)),
-                        Err(error) => Err(error.into()),
-                    },
-                };
+                let info = info.filter(|_| left == 0);
+                result = self.hop(doc, info, last, (source, tool));
             }
             if left > 0 {
                 drop(held.take());
@@ -671,11 +780,11 @@ impl Recorder {
     }
 
     /// Records the step or the undo that brought the document from the state the log is at
-    /// to its current one.
+    /// to its current one, with the names of `info`, or with those the log has.
     fn hop(
         &mut self,
         doc: &mut Document,
-        info: &Info,
+        info: Option<&Info>,
         last: Last,
         (source, tool): (Source, &str),
     ) -> Result<(), Stop> {
@@ -689,6 +798,7 @@ impl Recorder {
         if redone.is_some_and(|step| (step.from, step.to) == (from, to)) {
             return self.redo_entry();
         }
+        let info = &*self.names.or_of(info)?;
         let step = collect(doc, info, last, MAX_IMAGE_PIXELS)?.ok_or(Stop::Gap)?;
         // A step that the log has been at before is made again by a redo.
         let made_by = match matches!(last, Last::Undo) || to <= self.newest {
@@ -797,6 +907,18 @@ impl Recorder {
         self.flush_if_long()
     }
 
+    /// Returns the bytes of the entries that wait for the next segment.
+    #[cfg(test)]
+    pub(super) fn pending_len(&self) -> usize {
+        self.pending.bytes.len()
+    }
+
+    /// Returns the names that the log has.
+    #[cfg(test)]
+    pub(super) fn known(&self) -> Info {
+        self.names.to_info().unwrap()
+    }
+
     /// Returns the bytes that the names on both stacks take.
     #[cfg(test)]
     pub(super) fn names_held(&self) -> usize {
@@ -873,6 +995,7 @@ impl Recorder {
                 }
                 let chunks = memory::copy(chunks)?;
                 self.log.replace_end(keep, chunks)?;
+                self.total = self.log.raw_len();
                 self.hash = self.log.tail()?.hash;
                 None
             }
@@ -916,6 +1039,7 @@ impl Recorder {
         }
         self.log.replace_end(end, vec![chunk])?;
         self.raw = self.raw.saturating_add(raw);
+        self.total = self.total.saturating_add(raw);
         self.pending.bytes.clear();
         self.pending.bytes.shrink_to(2 * caps().flush);
         self.count = 0;

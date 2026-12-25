@@ -4,6 +4,10 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Added
+
+- `octobit-core`: `Recorder::record_document` records a step without the info of the file, and `Recorder::status` counts gaps and logs that started over.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

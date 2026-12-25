@@ -305,6 +305,74 @@ struct Editor {
     states: BTreeMap<usize, State>,
     /// The log at the last of them.
     log: Log,
+    /// Whether to record without the info.
+    alone: bool,
+}
+
+/// Returns the part of an info that a log records, for this many colors.
+fn names_of(doc: &Document, info: &Info) -> Info {
+    let mut names = Info {
+        name: info.name.clone(),
+        pixel_width: info.pixel_width,
+        pixel_height: info.pixel_height,
+        grid: info.grid,
+        palette_name: info.palette_name.clone(),
+        color_names: info.color_names.clone(),
+        ..Info::default()
+    };
+    names.color_names.truncate(doc.palette().colors().len());
+    while names.color_names.last() == Some(&None) {
+        names.color_names.pop();
+    }
+    names
+}
+
+/// The segments of a log and the counts of its recorder before a call.
+struct Counted {
+    status: Status,
+    segments: Vec<Arc<OutChunk>>,
+}
+
+impl Counted {
+    fn of(recorder: &Recorder) -> Self {
+        let chunks = recorder.log.chunks.iter();
+        Self {
+            status: recorder.status(),
+            segments: chunks.filter(|c| c.tag == HIST).cloned().collect(),
+        }
+    }
+
+    /// Checks that what left the log or is missing in it was counted.
+    fn check(&self, recorder: &Recorder) {
+        let after = Self::of(recorder);
+        let (was, now) = (self.status, after.status);
+        assert!(!now.lost);
+        let pending = match recorder.count {
+            0 => 0,
+            _ => SegmentHeader::LEN + recorder.pending_len(),
+        };
+        assert_eq!(now.raw_bytes, recorder.log.raw_len() + pending as u64);
+        let is_gap = |chunk: &&Arc<OutChunk>| {
+            first_kind(&chunk.as_chunk().payload().unwrap()) == Ok(Some(ENTRY_GAP))
+        };
+        let gaps = |list: &[Arc<OutChunk>]| list.iter().filter(is_gap).count() as u64;
+        if now.restarts > was.restarts {
+            assert!(after.segments.is_empty());
+            return;
+        }
+        let marked = now.gaps - was.gaps;
+        let mut kept = &self.segments[..];
+        if marked > 0 && kept.last().as_ref().is_some_and(is_gap) {
+            // The new gap may have replaced it.
+            kept = &kept[..kept.len() - 1];
+        }
+        assert!(after.segments.starts_with(kept));
+        assert!(gaps(&after.segments) <= gaps(&self.segments) + marked);
+        assert_eq!(
+            marked > 0,
+            was.lost || gaps(&after.segments[kept.len()..]) > 0
+        );
+    }
 }
 
 /// Returns how many events a replay of a log gives.
@@ -328,7 +396,7 @@ fn events(log: &Log) -> usize {
 }
 
 impl Editor {
-    fn new(doc: Document) -> Self {
+    fn new(doc: Document, alone: bool) -> Self {
         let info = Info::default();
         let recorder = Recorder::new(&doc, &info).unwrap();
         Self {
@@ -337,6 +405,7 @@ impl Editor {
             recorder,
             states: BTreeMap::new(),
             log: Log::empty(),
+            alone,
         }
     }
 
@@ -357,7 +426,7 @@ impl Editor {
         self.states.retain(|&at, _| at < log);
         let state = State {
             doc: self.doc.clone(),
-            info: self.info.clone(),
+            info: self.recorder.known(),
             held,
             work: None,
         };
@@ -370,9 +439,18 @@ impl Editor {
         let before = events(&self.recorder.log) + self.recorder.count;
         let step = self.recorder.step;
         let source = Source::Tool;
-        self.recorder
-            .record(&mut self.doc, &self.info, source, "pen")
-            .unwrap();
+        let was = Counted::of(&self.recorder);
+        match self.alone {
+            true => self.recorder.record_document(&mut self.doc, source, "pen"),
+            false => self
+                .recorder
+                .record(&mut self.doc, &self.info, source, "pen"),
+        }
+        .unwrap();
+        was.check(&self.recorder);
+        if !self.alone && !open {
+            assert_eq!(self.recorder.known(), names_of(&self.doc, &self.info));
+        }
         assert_eq!(self.doc, doc, "recording changed the document");
         assert_eq!((self.doc.can_undo(), self.doc.can_redo()), (undo, redo));
         let after = events(&self.recorder.log) + self.recorder.count;
@@ -391,7 +469,10 @@ impl Editor {
 
     fn save(&mut self) {
         let (doc, undo, redo) = (self.doc.clone(), self.doc.can_undo(), self.doc.can_redo());
+        let was = Counted::of(&self.recorder);
         self.recorder.save(&mut self.doc, &mut self.info).unwrap();
+        was.check(&self.recorder);
+        assert_eq!(self.recorder.known(), names_of(&self.doc, &self.info));
         assert_eq!(self.doc, doc, "saving changed the document");
         assert_eq!((self.doc.can_undo(), self.doc.can_redo()), (undo, redo));
         self.note(
@@ -501,9 +582,9 @@ fn random_caps() -> impl Strategy<Value = Caps> {
 }
 
 /// Plays random edits and calls the recorder after some of them.
-fn play(ops: &[(Action, bool)], transparent: Option<u8>) -> Editor {
+fn play(ops: &[(Action, bool)], transparent: Option<u8>, alone: bool) -> Editor {
     let doc = Document::with_palette(16, 14, palette(6), transparent).unwrap();
-    let mut editor = Editor::new(doc);
+    let mut editor = Editor::new(doc, alone);
     for (op, record) in ops {
         editor.play(op);
         if *record {
@@ -571,9 +652,10 @@ proptest! {
         ops in actions(50),
         transparent in proptest::option::weighted(0.8, 0..2u8),
         caps in random_caps(),
+        alone in any::<bool>(),
     ) {
         let _caps = LowCaps::set(caps);
-        let editor = play(&ops, transparent);
+        let editor = play(&ops, transparent, alone);
         let log = editor.info.history.as_ref().unwrap();
         let mut replay = log.replay().unwrap();
         let mut before = replay.document().clone();
@@ -624,6 +706,18 @@ proptest! {
         prop_assert_eq!(octo::write(&doc, &info).unwrap(), bytes);
     }
 
+    /// Without names, a recorder that does not see the info writes the same log.
+    #[test]
+    fn the_info_is_not_needed(ops in actions(50), caps in random_caps()) {
+        let _caps = LowCaps::set(caps);
+        let renames = |op: &Action| matches!(op, Action::Rename(_) | Action::ColorNames(..));
+        let ops: Vec<_> = ops.into_iter().filter(|(op, _)| !renames(op)).collect();
+        let (one, two) = (play(&ops, Some(0), false), play(&ops, Some(0), true));
+        prop_assert_eq!(&one.doc, &two.doc);
+        prop_assert_eq!(&one.info, &two.info);
+        prop_assert_eq!(one.recorder.status(), two.recorder.status());
+    }
+
     /// Going to a step from anywhere gives the document that a replay from the start has
     /// there.
     #[test]
@@ -632,7 +726,7 @@ proptest! {
         steps in proptest::collection::vec(any::<proptest::sample::Index>(), 1..6),
     ) {
         let _caps = LowCaps::set(Caps { keyframe_distance: 200, ..CAPS });
-        let editor = play(&ops, Some(0));
+        let editor = play(&ops, Some(0), false);
         let log = editor.info.history.as_ref().unwrap();
         let mut replay = log.replay().unwrap();
         let mut states = vec![replay.document().clone()];
@@ -663,7 +757,7 @@ proptest! {
         at in any::<proptest::sample::Index>(),
         mask in 1..=255u8,
     ) {
-        let mut editor = play(&ops, Some(0));
+        let mut editor = play(&ops, Some(0), false);
         editor.doc.set_history_limit(50);
         for name in ["one", "two"] {
             editor.doc.add_group(name, Place::Top).unwrap();

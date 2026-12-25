@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 
 pub use entry::{Edit, Entry, Session, Source, Step};
 pub use error::{HistoryError, HistoryFault};
-pub use recorder::Recorder;
+pub use recorder::{Recorder, Status};
 pub use replay::{Event, Replay};
 
 use self::entry::{ENTRY_CHECKPOINT, ENTRY_GAP, ENTRY_REOPENED, ENTRY_STEP, FIRST_NOTE};
@@ -263,9 +263,12 @@ impl Log {
         if keep.saturating_add(chunks.len()) > caps().chunks {
             return false;
         }
-        // At most 1 Mi chunks of a `u32` length each, so the sum fits.
-        let lens = all.filter(|chunk| chunk.tag != HSIG);
-        lens.map(|c| c.as_chunk().raw_len() as u64).sum::<u64>() <= caps().log
+        raw_sum(all) <= caps().log
+    }
+
+    /// Returns the raw length of all segments and keyframes, which has a limit.
+    fn raw_len(&self) -> u64 {
+        raw_sum(self.chunks.iter())
     }
 
     /// Returns whether the lengths of the chunks are ones that a writer can store. A log that
@@ -591,6 +594,13 @@ impl Log {
             previous: tail.hash,
         })
     }
+}
+
+/// Returns the raw length of the segments and keyframes among these chunks.
+fn raw_sum<'a>(chunks: impl Iterator<Item = &'a Arc<OutChunk>>) -> u64 {
+    // At most 1 Mi chunks of a `u32` length each, so the sum fits.
+    let lens = chunks.filter(|chunk| chunk.tag != HSIG);
+    lens.map(|chunk| chunk.as_chunk().raw_len() as u64).sum()
 }
 
 const NO_SESSION: &str = "the log does not start with a session";
