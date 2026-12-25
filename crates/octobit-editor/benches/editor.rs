@@ -236,7 +236,7 @@ mod log {
         });
     }
 
-    /// The stroke that takes the entries past 1 MiB, so they are compressed.
+    /// The stroke that takes the entries past 256 KiB, so they are compressed.
     pub fn segment(c: &mut Criterion) {
         let palette = Palette::new(vec![Rgba8::opaque(9, 9, 9); 256]).unwrap();
         let mut doc = Document::with_palette(SIZE, SIZE, palette, None).unwrap();
@@ -246,8 +246,8 @@ mod log {
         doc.write_indexed(layer, 0, ALL, &vec![0; (SIZE * SIZE) as usize], None)
             .unwrap();
         let setup = |editor: &mut Editor| {
-            let area = Rect { height: 511, ..ALL };
-            let bytes = noise((SIZE * 511) as usize);
+            let area = Rect { height: 127, ..ALL };
+            let bytes = noise((SIZE * 127) as usize);
             editor
                 .edit(move |doc| doc.write_indexed(layer, 0, area, &bytes, None))
                 .unwrap();

@@ -67,8 +67,9 @@ struct Caps {
     undo: u64,
     /// Most work of one step.
     work: u64,
-    /// Entries are compressed into a segment once they pass 1 MiB. That takes about as long
-    /// as a few frames of a screen, and longer segments do not compress better.
+    /// Entries are compressed into a segment once they pass 256 KiB. The last step waits for
+    /// that, about 5 ms in WebAssembly. Compared with 1 MiB, files grow by about 1% in drawing
+    /// sessions and by up to 25% with large flat areas.
     flush: usize,
     /// A log gets no new keyframe before this many raw bytes after the last one.
     keyframe_distance: u64,
@@ -80,7 +81,7 @@ const CAPS: Caps = Caps {
     chunks: MAX_LOG_CHUNKS,
     undo: 1 << 30,
     work: 1 << 29,
-    flush: 1 << 20,
+    flush: 256 << 10,
     keyframe_distance: 1 << 20,
 };
 

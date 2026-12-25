@@ -11,6 +11,10 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-tools`: `ShapeKind::id` returns the stable id of a shape.
 - `@octobit-dev/lib/editor`: an `Editor` for pointer events, tools, selections and undo, in its own WebAssembly module.
 
+### Changed
+
+- `octobit-core`: `octo::history::Recorder` compresses the history every 256 KiB instead of 1 MiB, so files with a long history have other bytes and are about 1% larger, or up to 25% with large flat areas.
+
 ### Fixed
 
 - `octobit-core`: `Recorder::save` with a name that is too long no longer leaves a gap in the history.
