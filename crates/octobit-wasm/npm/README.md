@@ -148,7 +148,7 @@ A `Document` and an `OctoInfo` live in WebAssembly memory, so free them. Layers 
 
 ## Editor
 
-`@octobit-dev/lib/editor` is the entry for a page that edits: pointer events and commands go in, and what to draw again comes out. It stands alone, with its own `init`, its own module of about 310 KB gzipped and everything of `@octobit-dev/lib/document`, so import only this one.
+`@octobit-dev/lib/editor` is the entry for a page that edits: pointer events and commands go in, and what to draw again comes out. It stands alone, with its own `init`, its own module of about 330 KB gzipped and everything of `@octobit-dev/lib/document`, so import only this one.
 
 ```js
 import { Document, Editor, init, writeOcto } from '@octobit-dev/lib/editor';
@@ -196,5 +196,61 @@ const bytes = writeOcto(editor);
 To use `event.getCoalescedEvents()`, call `pointerMove` once for each and join the `redraw` rectangles.
 
 The tools are `pencil`, `eraser`, `line`, `rectangle`, `ellipse`, `fill`, `select` and `magic-wand`. The methods of `Document` that edit work on an `Editor` too. During a stroke they wait until it ends, and the call that ends it reports what they did. `Editor.open` takes the document over and `close()` gives it back; `free()` frees both. `editor.d.ts` documents every function.
+
+## Recording the history
+
+An `Editor` can record how a drawing was made into its `.octo` file: every stroke, edit, undo and redo. Such a file shows everything that was ever drawn, also what was erased, so nothing is recorded until the page asks for it, and the page should ask the user.
+
+```js
+import { Document, Editor, OctoInfo, init, writeOcto } from '@octobit-dev/lib/editor';
+
+await init();
+
+const info = OctoInfo.create(); // for a file, the one readOcto returned
+const editor = Editor.open(Document.create(64, 64, 'rgba'));
+
+// `message` is an element of the page, so telling something twice does no harm.
+function tell(trouble) {
+  const missing = 'Part of the history is missing.';
+  if (trouble === 'gap') message.textContent = missing;
+  if (trouble === 'restarted') message.textContent = 'The history was full and starts again. Keep the last saved file.';
+  // While the editor records it tries again after 'behind', unless the steps are lost.
+  if (trouble === 'behind' && editor.recording === null) message.textContent = missing;
+  if (trouble === 'behind' && editor.recording?.lost) {
+    message.textContent = `${missing} Save now: nothing is recorded until then.`;
+  }
+}
+
+if (confirm('Record the history? The file will show everything you draw, also what you erase.')) {
+  tell(editor.startRecording(info));
+}
+
+// Every call that returns events also tells trouble with the history.
+tell(editor.addLayer('ink').logTrouble);
+
+function save() {
+  if (editor.inStroke) return null; // writeOcto throws during a stroke, so try again later
+  const gaps = editor.recording?.gaps;
+  const file = writeOcto(editor, info);
+  const { recording } = editor;
+  if (recording?.behind) message.textContent = 'The history in this file is not complete. Save again later.';
+  if (recording?.gaps > gaps) tell('gap');
+  return file;
+}
+const file = save();
+const toShare = writeOcto(editor, info, { history: false });
+
+// Ends the session. The info has the history, for a later writeOcto(document, info).
+tell(editor.stopRecording());
+const document = editor.close();
+document.free();
+info.free();
+```
+
+Trouble with the history never stops the drawing or a save. While the editor records, `writeOcto` takes only the info that `startRecording` got, or none. `stopRecording()` and `close()` throw `out-of-memory` if the history cannot be saved for lack of memory, and the editor records on. To keep the drawing without that history, free the info and then call `close()`.
+
+`info.hasHistory` tells whether a file has a history, so the page can ask whether to go on with it and warn before the file is shared. Editing such a file without recording is the slow way: every saved file then gets a gap and another copy of the drawing.
+
+A save goes through every pixel. For 8 layers of 2048x2048 pixels it takes about half a second, in which the page does not react, so save a large drawing at a quiet moment, not after every stroke. Or run the editor in a Web Worker, where the module works the same. An editor cannot move to another thread, so all of it runs there: post the pointer events to the worker, and post the redrawn pixels and the bytes of a save back.
 
 License: MIT OR Apache-2.0.

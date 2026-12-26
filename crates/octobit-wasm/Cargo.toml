@@ -28,6 +28,6 @@ default = ["canvas"]
 canvas = ["octobit-core/png", "dep:octobit-pixel", "dep:octobit-lint"]
 # Documents and .octo files: the entry `@octobit-dev/lib/document`.
 document = ["octobit-core/octo"]
-# Documents, .octo files and the editor, which does not record history here: the entry
+# Documents, .octo files and the editor, which can record history: the entry
 # `@octobit-dev/lib/editor`.
-editor = ["document", "dep:octobit-editor"]
+editor = ["document", "dep:octobit-editor", "octobit-editor/octo"]

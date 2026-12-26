@@ -345,7 +345,7 @@ pub extern "C" fn octo_write(document: i32, info: i32, history: u32) -> i32 {
     code(with(|state| state.octo_write(document, info, history)))
 }
 
-/// Returns the version of the file an info was read from, 1 or 2.
+/// Returns the version of the file an info was read from, 1 or 2, plus 4 if it has a history log.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_info_version(info: i32) -> i32 {
     code(with_any_memory(|state| state.octo_info_version(info)))

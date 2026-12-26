@@ -11,6 +11,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 - `octobit-core`, `octobit-editor`: `Recorder::write` and `Editor::write_octo` write the same file as `octo::write`, in less time after the log was saved.
 - `octobit-tools`: `ShapeKind::id` returns the stable id of a shape.
 - `@octobit-dev/lib/editor`: an `Editor` for pointer events, tools, selections and undo, in its own WebAssembly module.
+- `@octobit-dev/lib/editor`: `Editor.startRecording` records the history of a drawing for `.octo` files.
+- `@octobit-dev/lib/document`, `@octobit-dev/lib/editor`: `OctoInfo.hasHistory` tells whether a `.octo` file has a history.
 
 ### Changed
 

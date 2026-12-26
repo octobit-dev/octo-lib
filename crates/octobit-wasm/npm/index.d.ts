@@ -56,6 +56,7 @@ export type ErrorCode =
   | 'stroke-in-progress'
   | 'no-layer'
   | 'interrupted'
+  | 'already-recording'
   | 'unknown';
 
 /**
@@ -63,7 +64,7 @@ export type ErrorCode =
  * `editor.d.ts` says for an event during a stroke. For `invalid-palette-file` the
  * message names the format and line, for example `HEX line 2 is not valid, expected a color line`.
  * The codes from `unknown-layer` on come from `@octobit-dev/lib/document` and
- * `@octobit-dev/lib/editor`, whose messages name the layer, frame or chunk, and the three from
+ * `@octobit-dev/lib/editor`, whose messages name the layer, frame or chunk, and the four from
  * `stroke-in-progress` on only from the editor.
  * `interrupted` means a bug in the editor: something else ended the undo step of a stroke.
  *

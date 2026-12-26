@@ -30,6 +30,7 @@ const ERRORS = {
   [-23]: ['stroke-in-progress', 'a stroke is in progress'],
   [-24]: ['no-layer', 'there is no layer to draw on'],
   [-25]: ['interrupted', 'the undo step of the stroke ended before the stroke'],
+  [-26]: ['already-recording', 'the editor records already'],
 };
 const CRASHED = -22;
 

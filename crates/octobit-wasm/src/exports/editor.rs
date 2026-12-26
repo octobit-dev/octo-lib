@@ -13,7 +13,7 @@ pub extern "C" fn octo_editor_new(document: i32) -> i32 {
 }
 
 /// Turns an editor back into its document, without a copy. Returns the handle of the document;
-/// the one of the editor becomes invalid.
+/// the one of the editor becomes invalid. If the editor records, its info gets the log.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_editor_into_document(editor: i32) -> i32 {
     code(with(|state| state.editor_into_document(editor)))
@@ -115,5 +115,51 @@ pub extern "C" fn octo_editor_outline(editor: i32, max_points: u32) -> i32 {
 pub extern "C" fn octo_editor_mask(editor: i32, x: u32, y: u32, width: u32, height: u32) -> i32 {
     code(with(|state| {
         state.editor_mask(editor, [x, y, width, height])
+    }))
+}
+
+/// Makes an info for a document that was not read from a file. Returns its handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_info_new() -> i32 {
+    code(with(|state| state.info_new()))
+}
+
+/// Starts to record the history log for an info, named by the first `software_len` bytes of the
+/// byte input and started at the Unix milliseconds in two words, or 0. Returns the trouble with
+/// the log: 0 none, 1 behind, 2 gap, 3 restarted.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_editor_start_recording(
+    editor: i32,
+    info: i32,
+    software_len: u32,
+    started_low: u32,
+    started_high: u32,
+) -> i32 {
+    let started = u64::from(started_high) << 32 | u64::from(started_low);
+    code(with(|state| {
+        state.editor_start_recording(editor, info, software_len, started)
+    }))
+}
+
+/// Puts the log into the info and stops recording. Returns the trouble with the log, as
+/// `octo_editor_start_recording` does.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_editor_stop_recording(editor: i32) -> i32 {
+    code(with(|state| state.editor_stop_recording(editor)))
+}
+
+/// Puts flags (bit 0 behind, bit 1 lost), the number of gaps, how often the log started over and
+/// the handle of the info, or 0 if it was freed, into the word output and returns 4. Returns 0 if
+/// the editor does not record.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_editor_recording(editor: i32) -> i32 {
+    code(with_any_memory(|state| state.editor_recording(editor)))
+}
+
+/// Adds milliseconds to the delay of the next step in the log.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_editor_add_delay(editor: i32, delay: u32) -> i32 {
+    code(with_any_memory(|state| {
+        state.editor_add_delay(editor, delay)
     }))
 }

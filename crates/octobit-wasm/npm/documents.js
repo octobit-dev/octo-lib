@@ -481,7 +481,11 @@ export function documents(engine, entry) {
     }
 
     get version() {
-      return check(lib().octo_info_version(this.#id));
+      return check(lib().octo_info_version(this.#id)) & 3;
+    }
+
+    get hasHistory() {
+      return check(lib().octo_info_version(this.#id)) > 3;
     }
 
     free() {
@@ -523,6 +527,6 @@ export function documents(engine, entry) {
     readOcto,
     writeOcto,
     // For editor.js.
-    shared: { lib, output, words, check, changeList, handleOf, moveHandle, makeDocument, edits, addLayer, foreign },
+    shared: { lib, output, words, check, changeList, handleOf, moveHandle, makeDocument, edits, addLayer, foreign, infoHandle, wrapInfo },
   };
 }

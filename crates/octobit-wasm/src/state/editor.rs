@@ -5,16 +5,18 @@
 //! through [`Editor::edit`] on one. A call that can change an editor puts an event record into
 //! the word output, see [`put_events`].
 
+use octobit_core::octo::Info;
+use octobit_core::octo::history::Session;
 use octobit_core::{BufferError, Change, Connectivity, PixelFormat, Rect, Rgba8, Style};
 use octobit_editor::octobit_tools::{
     Eraser, FloodFill, MagicWand, Pencil, SelectShape, SelectTool, SelectionMode, ShapeKind,
     ShapeTool, ToolError,
 };
-use octobit_editor::{AnyTool, Color, Editor, EditorError, Events, Modifiers};
+use octobit_editor::{AnyTool, Color, Editor, EditorError, Events, LogTrouble, Modifiers};
 
 use super::document::{
-    CHANGE_WORDS, EVERYTHING, Edit, Object, change_words, document_code, flag, message, place_from,
-    text, with_message,
+    CHANGE_WORDS, EVERYTHING, Edit, Object, OctoInfo, change_words, document_code, flag, message,
+    octo_code, place_from, text, with_message,
 };
 use super::{SMALL, State, put_words, reserve, room};
 use crate::Code;
@@ -35,12 +37,62 @@ const CAN_UNDO: u32 = 64;
 const CAN_REDO: u32 = 128;
 const QUEUED: u32 = 256;
 const EDIT: u32 = 512;
+/// The [trouble](Troubles) with the log is a number above the other flags.
+const TROUBLE_SHIFT: u32 = 10;
+
+/// Flags of [`State::editor_recording`].
+const LOG_BEHIND: u32 = 1;
+const LOG_LOST: u32 = 2;
 
 /// Words of [`State::editor_state`].
 const STATE_WORDS: usize = 11;
 
 /// A tool option that is left out: the tool keeps its default.
 const DEFAULT: u32 = u32::MAX;
+
+/// What went wrong with the history log and no call has told yet: a set of the numbers 1
+/// behind, 2 gap and 3 restarted, as the bits 1, 2 and 4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Troubles(u32);
+
+impl Troubles {
+    const BEHIND: u32 = 1;
+    const GAP: u32 = 2;
+    const RESTARTED: u32 = 4;
+
+    fn add(&mut self, trouble: Option<&LogTrouble>) {
+        self.0 |= match trouble {
+            None => 0,
+            Some(LogTrouble::Gap) => Self::GAP,
+            Some(LogTrouble::Restarted) => Self::RESTARTED,
+            // `Behind` and any trouble that a later editor adds.
+            Some(_) => Self::BEHIND,
+        };
+    }
+
+    /// Takes out the worst one and returns its number, or 0. The others wait for the next
+    /// call, but a log that started over has no gap any more.
+    fn take(&mut self) -> u32 {
+        let (number, rest) = match self.0 {
+            0 => (0, 0),
+            all if all & Self::RESTARTED != 0 => (3, all & Self::BEHIND),
+            all if all & Self::GAP != 0 => (2, all & Self::BEHIND),
+            _ => (1, 0),
+        };
+        self.0 = rest;
+        number
+    }
+}
+
+/// What the bindings know about the recording of an editor.
+#[derive(Debug, Default)]
+pub(crate) struct Link {
+    /// The handle of the info that gets the log, or 0 if the editor does not record or the info
+    /// was freed. No two editors have the same.
+    info: i32,
+    /// Trouble from a save, which has no event record to tell it.
+    troubles: Troubles,
+}
 
 /// What an event record holds besides the [`Events`].
 #[derive(Default)]
@@ -55,7 +107,7 @@ struct Extra {
 impl State {
     /// Whether `object` is the handle of an editor.
     pub(crate) fn is_editor(&self, object: i32) -> bool {
-        matches!(self.objects.get(object), Ok(Object::Editor(_)))
+        matches!(self.objects.get(object), Ok(Object::Editor(..)))
     }
 
     /// Takes the byte input, cut to its first `len` bytes, without a copy.
@@ -82,14 +134,15 @@ impl State {
         };
         // The slot of the document is free, so this needs no memory for the table.
         self.objects
-            .insert(Object::Editor(Box::new(Editor::new(doc))))
+            .insert(Object::Editor(Box::new(Editor::new(doc)), Link::default()))
     }
 
-    /// Turns an editor back into its document and returns the handle of that. Fails during a
-    /// stroke.
+    /// Turns an editor back into its document and returns the handle of that. If it records, the
+    /// info gets the log. Fails during a stroke, and with [`Code::OutOfMemory`] if there is no
+    /// memory to save the log whole.
     pub(crate) fn editor_into_document(&mut self, editor: i32) -> Result<i32, Code> {
-        self.idle(editor)?;
-        let Object::Editor(editor) = self.take_object(editor)? else {
+        self.end_log(editor)?;
+        let Object::Editor(editor, _) = self.take_object(editor)? else {
             return Err(Code::InvalidHandle);
         };
         self.objects
@@ -99,7 +152,7 @@ impl State {
     /// Fails with [`Code::StrokeInProgress`] during a stroke, and with [`Code::InvalidHandle`]
     /// for anything but an editor.
     pub(crate) fn idle(&mut self, editor: i32) -> Result<(), Code> {
-        let Object::Editor(editor) = self.objects.get(editor)? else {
+        let Object::Editor(editor, _) = self.objects.get(editor)? else {
             return Err(Code::InvalidHandle);
         };
         if editor.in_stroke() {
@@ -117,7 +170,7 @@ impl State {
     /// [`color_word`] packs it, the history limit, the number of queued edits, and x and y
     /// (signed), width and height of the rectangle around the selection.
     pub(crate) fn editor_state(&mut self, editor: i32) -> Result<i32, Code> {
-        let Object::Editor(editor) = self.objects.get(editor)? else {
+        let Object::Editor(editor, _) = self.objects.get(editor)? else {
             return Err(Code::InvalidHandle);
         };
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -204,7 +257,7 @@ impl State {
     /// Puts the tool into the word output, its kind and three options as [`tool_from`] reads
     /// them, and returns 4.
     pub(crate) fn editor_tool(&mut self, editor: i32) -> Result<i32, Code> {
-        let Object::Editor(editor) = self.objects.get(editor)? else {
+        let Object::Editor(editor, _) = self.objects.get(editor)? else {
             return Err(Code::InvalidHandle);
         };
         let words = tool_words(editor.tool())?;
@@ -294,7 +347,7 @@ impl State {
         editor: i32,
         result: Result<(u64, Events), EditorError>,
     ) -> Result<i32, Code> {
-        let Object::Editor(ed) = self.objects.get(editor)? else {
+        let Object::Editor(ed, _) = self.objects.get(editor)? else {
             return Err(Code::InvalidHandle);
         };
         let queued = ed.in_stroke();
@@ -310,11 +363,182 @@ impl State {
         self.report(editor, result, extra)
     }
 
+    /// Makes the info of a document that was not read from a file, and returns its handle.
+    pub(crate) fn info_new(&mut self) -> Result<i32, Code> {
+        self.infos.insert(OctoInfo {
+            // The version that `octo_write` writes.
+            version: 2,
+            info: Info::default(),
+        })
+    }
+
+    /// Starts to record the history log of an editor, for the info with this handle. The name of
+    /// the program is the first `software_len` bytes of the byte input, and `started` the time
+    /// in Unix milliseconds or 0. Returns the number of the [trouble](Troubles), or 0. Fails with
+    /// [`Code::AlreadyRecording`] if an editor records for this info, which can hold one log.
+    pub(crate) fn editor_start_recording(
+        &mut self,
+        editor: i32,
+        info: i32,
+        software_len: u32,
+        started: u64,
+    ) -> Result<i32, Code> {
+        let software = text(&self.input, software_len)?;
+        room(SMALL.saturating_add(software.len()))?;
+        let mut session = Session::default();
+        session.software = software.to_owned();
+        session.start = started;
+        let to = &self.infos.get(info)?.info;
+        let taken =
+            |object: &mut Object| matches!(object, Object::Editor(_, link) if link.info == info);
+        if self.objects.values_mut().any(taken) {
+            let text = "an editor records for this info already";
+            return Err(with_message(
+                &mut self.output,
+                Code::AlreadyRecording,
+                &text,
+            ));
+        }
+        let Object::Editor(ed, link) = self.objects.get_mut(editor)? else {
+            return Err(Code::InvalidHandle);
+        };
+        let trouble = ed
+            .start_recording(to, session)
+            .map_err(|e| editor_fail(&mut self.output, &e))?;
+        *link = Link {
+            info,
+            ..Link::default()
+        };
+        link.troubles.add(trouble.as_ref());
+        Ok(link.troubles.take().cast_signed())
+    }
+
+    /// Puts the log into the info and stops recording. Returns the number of the
+    /// [trouble](Troubles) with the log that no call has told yet, or 0. Without a recording it
+    /// does nothing. Fails during a stroke, and with [`Code::OutOfMemory`] if there is no memory
+    /// to save the log whole. Then the editor records on.
+    pub(crate) fn editor_stop_recording(&mut self, editor: i32) -> Result<i32, Code> {
+        self.end_log(editor)?;
+        let Object::Editor(ed, link) = self.objects.get_mut(editor)? else {
+            return Err(Code::InvalidHandle);
+        };
+        ed.stop_recording();
+        Ok(std::mem::take(link).troubles.take().cast_signed())
+    }
+
+    /// Puts how the recording of an editor goes into the word output and returns 4: flags (bit 0
+    /// something is not in the log or the info yet, bit 1 the log lost its place), the number of
+    /// gaps, how often the log started over, and the handle of the info, or 0 if it was freed.
+    /// Returns 0 if the editor does not record.
+    pub(crate) fn editor_recording(&mut self, editor: i32) -> Result<i32, Code> {
+        let Object::Editor(editor, link) = self.objects.get(editor)? else {
+            return Err(Code::InvalidHandle);
+        };
+        let Some(recording) = editor.recording() else {
+            return Ok(0);
+        };
+        let flags = [(recording.behind, LOG_BEHIND), (recording.lost, LOG_LOST)];
+        let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+        let words = [
+            all_set(&flags),
+            count(recording.gaps),
+            count(recording.restarts),
+            link.info.cast_unsigned(),
+        ];
+        put_words(&mut self.word_output, words, words.len())
+    }
+
+    /// Adds time to the delay of the next step in the log.
+    pub(crate) fn editor_add_delay(&mut self, editor: i32, delay: u32) -> Result<i32, Code> {
+        let Object::Editor(editor, _) = self.objects.get_mut(editor)? else {
+            return Err(Code::InvalidHandle);
+        };
+        editor.add_delay(delay.into());
+        Ok(0)
+    }
+
+    /// Returns the handle of the info to write an editor with. That is `info`, unless the
+    /// editor records: then it is the info of the recording, which gets the log first if
+    /// `history`. Another info would get a log that is not its own, so it is an error, and so is
+    /// an info of the recording that was freed. Fails during a stroke.
+    pub(crate) fn info_to_write(
+        &mut self,
+        editor: i32,
+        info: i32,
+        history: bool,
+    ) -> Result<i32, Code> {
+        self.idle(editor)?;
+        let linked = match self.objects.get(editor)? {
+            Object::Editor(ed, link) if ed.recording().is_some() => link.info,
+            _ => return Ok(info),
+        };
+        if info != 0 && info != linked {
+            self.infos.get(info)?;
+            return Err(Code::InvalidArgument);
+        }
+        if linked == 0 {
+            return Err(Code::InvalidHandle);
+        }
+        if history {
+            self.save_log(editor)?;
+        }
+        Ok(linked)
+    }
+
+    /// Tells the editor that records for an info that it was freed. Its handle comes again after
+    /// 32767 others in the same slot, for an info that is not the one of the editor.
+    pub(crate) fn unlink(&mut self, info: i32) {
+        for object in self.objects.values_mut() {
+            if let Object::Editor(_, link) = object
+                && link.info == info
+            {
+                link.info = 0;
+            }
+        }
+    }
+
+    /// Puts the log into the info before the recording ends. What is not in the info then is
+    /// gone, so this fails if more memory could bring it in. A limit of the format could stop
+    /// every later try too, so it does not count.
+    fn end_log(&mut self, editor: i32) -> Result<(), Code> {
+        let mut trouble = self.save_log(editor)?;
+        if matches!(trouble, Some(LogTrouble::Restarted)) {
+            // The log started over and may be behind too, which the next save tells.
+            trouble = self.save_log(editor)?;
+        }
+        match trouble {
+            Some(LogTrouble::Behind(error)) if octo_code(&error) == Code::OutOfMemory => {
+                Err(Code::OutOfMemory)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Puts the log of an editor that records into its info and returns what went wrong, which
+    /// also waits for the next event record. Does nothing if the info was freed, because nobody
+    /// could read the log. Fails during a stroke, also without a recording.
+    fn save_log(&mut self, editor: i32) -> Result<Option<LogTrouble>, Code> {
+        self.idle(editor)?;
+        let Object::Editor(ed, link) = self.objects.get_mut(editor)? else {
+            return Err(Code::InvalidHandle);
+        };
+        let Ok(info) = self.infos.get_mut(link.info) else {
+            return Ok(None);
+        };
+        let trouble = ed
+            .save_log(&mut info.info)
+            .map_err(|e| editor_fail(&mut self.output, &e))?;
+        // This save has what the last one left out, or says so again.
+        link.troubles.0 &= !Troubles::BEHIND;
+        link.troubles.add(trouble.as_ref());
+        Ok(trouble)
+    }
+
     /// Puts the outline of the selection into the word output and returns the number of words:
     /// for each loop its number of points, then x and y (signed) of each. An outline of more
     /// than `max_points` points is the one word `u32::MAX`.
     pub(crate) fn editor_outline(&mut self, editor: i32, max_points: u32) -> Result<i32, Code> {
-        let Object::Editor(editor) = self.objects.get(editor)? else {
+        let Object::Editor(editor, _) = self.objects.get(editor)? else {
             return Err(Code::InvalidHandle);
         };
         let loops = match editor.selection() {
@@ -350,7 +574,7 @@ impl State {
         editor: i32,
         [x, y, width, height]: [u32; 4],
     ) -> Result<i32, Code> {
-        let Object::Editor(editor) = self.objects.get(editor)? else {
+        let Object::Editor(editor, _) = self.objects.get(editor)? else {
             return Err(Code::InvalidHandle);
         };
         let doc = editor.document();
@@ -380,7 +604,7 @@ impl State {
     /// after the change: an event record with every edit in the queue failed, and the
     /// lists the editor builds it from.
     fn editor(&mut self, editor: i32) -> Result<&mut Editor, Code> {
-        let Object::Editor(editor) = self.objects.get_mut(editor)? else {
+        let Object::Editor(editor, _) = self.objects.get_mut(editor)? else {
             return Err(Code::InvalidHandle);
         };
         let edits = editor.queued_edits().saturating_add(1);
@@ -411,15 +635,17 @@ impl State {
         extra: Extra,
     ) -> Result<i32, Code> {
         let events = result.map_err(|e| editor_fail(&mut self.output, &e))?;
-        let Object::Editor(editor) = self.objects.get(editor)? else {
+        let Object::Editor(editor, link) = self.objects.get_mut(editor)? else {
             return Err(Code::InvalidHandle);
         };
+        link.troubles.add(events.log_trouble.as_ref());
         put_events(
             &mut self.word_output,
             &mut self.output,
             editor,
             &events,
             &extra,
+            link.troubles.take(),
         )
     }
 }
@@ -428,7 +654,7 @@ impl State {
 ///
 /// | words | content |
 /// |---|---|
-/// | 0 | flags: 1 selection, 2 history, 4 tool, 8 layer, 16 frame, 32 color, 64 can undo, 128 can redo, 256 the edit waits for the stroke to end, 512 the call was an edit |
+/// | 0 | flags: 1 selection, 2 history, 4 tool, 8 layer, 16 frame, 32 color, 64 can undo, 128 can redo, 256 the edit waits for the stroke to end, 512 the call was an edit; and 1024 times the number of the [trouble](Troubles) with the log: 1 behind, 2 gap, 3 restarted |
 /// | 1, 2 | the number of changes and of failed edits |
 /// | 3, 4 | the id of the edit, low and high word, or 0 |
 /// | 5 | the layer that was added and made active, or 0 |
@@ -445,6 +671,7 @@ fn put_events(
     editor: &Editor,
     events: &Events,
     extra: &Extra,
+    trouble: u32,
 ) -> Result<i32, Code> {
     let lists = events.failed.len() * FAILED_WORDS;
     words.clear();
@@ -477,9 +704,7 @@ fn put_events(
     let [low, high] = halves(extra.edit.unwrap_or(0));
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     words.extend([
-        flags
-            .iter()
-            .fold(0, |all, &(on, bit)| if on { all | bit } else { all }),
+        all_set(&flags) | (trouble << TROUBLE_SHIFT),
         count(changes.len()),
         count(events.failed.len()),
         low,
@@ -502,6 +727,12 @@ fn put_events(
         words.extend([low, high, (code as i32).unsigned_abs(), count(text.len())]);
     }
     super::output_len(words)
+}
+
+/// Joins the bits of the flags that are set.
+fn all_set(flags: &[(bool, u32)]) -> u32 {
+    let set = flags.iter().filter(|(on, _)| *on);
+    set.fold(0, |all, (_, bit)| all | bit)
 }
 
 /// The format of a new layer: 0 for indexed, 1 for RGBA and 2 for a group, which has none.
@@ -691,12 +922,16 @@ fn editor_code(error: &EditorError) -> Code {
             Code::StrokeInProgress
         }
         EditorError::NoLayer => Code::NoLayer,
+        EditorError::AlreadyRecording => Code::AlreadyRecording,
+        EditorError::Log(error) => octo_code(error),
         _ => Code::InvalidArgument,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use octobit_core::octo::history::{Entry, Event, Log};
+    use octobit_core::octo::{self, Limit, OctoError, ReadOptions};
     use octobit_core::{Document, DocumentError, LayerId, Palette, Place};
     use proptest::prelude::*;
 
@@ -1169,7 +1404,7 @@ mod tests {
                         }
                     }
                 }
-                let Ok(Object::Editor(got)) = state.objects.get(ed) else {
+                let Ok(Object::Editor(got, _)) = state.objects.get(ed) else {
                     return Err(TestCaseError::fail("no editor"));
                 };
                 prop_assert!(got.document() == expected.document());
@@ -1329,5 +1564,438 @@ mod tests {
             format: PixelFormat::Rgba,
         };
         assert_eq!(code(mismatch.into()), Code::FormatMismatch);
+        assert_eq!(code(EditorError::AlreadyRecording), Code::AlreadyRecording);
+        let limit = OctoError::Limit(Limit::Text);
+        assert_eq!(code(EditorError::Log(limit)), Code::Limit);
+    }
+
+    /// Starts to record for a new info and returns its handle.
+    fn start(state: &mut State, ed: i32) -> i32 {
+        let info = state.info_new().unwrap();
+        set_input(state, b"tests");
+        assert_eq!(state.editor_start_recording(ed, info, 5, 77), Ok(0));
+        info
+    }
+
+    fn session() -> Session {
+        let mut session = Session::default();
+        session.software = "tests".to_owned();
+        session.start = 77;
+        session
+    }
+
+    /// Adds an RGBA layer and returns the trouble in the event record.
+    fn add_layer(state: &mut State, ed: i32) -> u32 {
+        set_input(state, b"new");
+        state.editor_add_layer(ed, 1, [0, 0], 3).unwrap();
+        state.word_output[0] >> TROUBLE_SHIFT
+    }
+
+    /// Gives a layer a name longer than a file can hold, which the log cannot hold either.
+    fn name_too_long(state: &mut State, ed: i32) -> u32 {
+        const LEN: usize = (64 << 10) + 1;
+        set_input(state, &[b'n'; LEN]);
+        state.document_rename_layer(ed, 2, LEN as u32).unwrap();
+        state.word_output[0] >> TROUBLE_SHIFT
+    }
+
+    fn name_short(state: &mut State, ed: i32) -> u32 {
+        set_input(state, b"n");
+        state.document_rename_layer(ed, 2, 1).unwrap();
+        state.word_output[0] >> TROUBLE_SHIFT
+    }
+
+    /// Flags, gaps and restarts.
+    fn status(state: &mut State, ed: i32) -> [u32; 3] {
+        assert_eq!(state.editor_recording(ed), Ok(4));
+        state.word_output[..3].try_into().unwrap()
+    }
+
+    fn read(bytes: &[u8]) -> (Document, Info) {
+        let mut options = ReadOptions::default();
+        options.allow_draft = true;
+        octo::read(bytes, &options).unwrap().into_parts()
+    }
+
+    fn log(state: &State, info: i32) -> Option<&Log> {
+        state.infos.get(info).unwrap().info.history.as_ref()
+    }
+
+    fn count(log: Option<&Log>, kind: fn(&Entry) -> bool) -> usize {
+        let segments = log.unwrap().segments().map(Result::unwrap);
+        let entries = segments.flat_map(|s| s.entries().map(Result::unwrap).collect::<Vec<_>>());
+        entries.filter(kind).count()
+    }
+
+    fn steps(log: Option<&Log>) -> usize {
+        count(log, |entry| matches!(entry, Entry::Step(_)))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(CASES / 4))]
+
+        /// A session through the bindings gives the file of the same session with an
+        /// [`Editor`], with saves on the way.
+        #[test]
+        fn a_recorded_session_gives_the_file_of_the_editor(
+            calls in prop::collection::vec((call(), 0..12u32), 1..40),
+        ) {
+            let mut expected = Editor::new(document());
+            let (mut state, ed) = state_with(document());
+            let info = start(&mut state, ed);
+            let mut mine = Info::default();
+            expected.start_recording(&mine, session()).unwrap();
+            for (call, extra) in &calls {
+                let _ = send(&mut state, ed, call);
+                if !matches!(call, &Call::Tool(kind, options) if !valid_tool(kind, options)) {
+                    let _ = mirror(&mut expected, call);
+                }
+                state.editor_add_delay(ed, *extra).unwrap();
+                expected.add_delay(u64::from(*extra));
+                if *extra == 0 && !expected.in_stroke() {
+                    state.octo_write(ed, 0, 1).unwrap();
+                    expected.save_log(&mut mine).unwrap();
+                    let bytes = octo::write(expected.document(), &mine).unwrap();
+                    prop_assert_eq!(&state.output, &bytes);
+                }
+            }
+            if expected.in_stroke() {
+                state.editor_command(ed, 0).unwrap();
+                expected.cancel().unwrap();
+            }
+            state.octo_write(ed, info, 1).unwrap();
+            expected.save_log(&mut mine).unwrap();
+            let bytes = octo::write(expected.document(), &mine).unwrap();
+            prop_assert_eq!(&state.output, &bytes);
+            prop_assert_eq!(status(&mut state, ed), [0; 3]);
+
+            let (doc, info) = read(&bytes);
+            let log = info.history.as_ref().unwrap();
+            prop_assert!(log.verify(&doc, &info).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_recorded_session_replays_picture_by_picture() {
+        let (mut state, ed) = state_with(document());
+        let info = start(&mut state, ed);
+        let picture = |doc: &Document| doc.composite(0, whole(doc)).unwrap().as_bytes().to_vec();
+        let mut pictures = Vec::new();
+        for round in 0..3 {
+            let calls = [
+                Call::Color(1, 0xff00_ff00 + round),
+                Call::Pointer(0, (1, 1), 0),
+                Call::Pointer(1, (9, 4 + round as i32), 0),
+                Call::Pointer(2, (9, 8), 0),
+                Call::Write(3, 0, [round, 3, 2, 2], 90, true),
+                Call::Undo(true),
+                Call::Undo(true),
+                Call::Undo(false),
+                Call::Resize(W - round, H, 0, 0),
+            ];
+            for call in calls {
+                send(&mut state, ed, &call).unwrap();
+                if state.word_output[0] & HISTORY != 0 {
+                    pictures.push(picture(state.document(ed).unwrap()));
+                }
+            }
+            state.octo_write(ed, info, 1).unwrap();
+        }
+        let (doc, info) = read(&state.output);
+        let log = info.history.as_ref().unwrap();
+        log.verify(&doc, &info).unwrap();
+        assert_eq!(count(Some(log), |e| matches!(e, Entry::Gap(_))), 0);
+        let mut replay = log.replay().unwrap();
+        let mut replayed = Vec::new();
+        while let Some(event) = replay.advance().unwrap() {
+            if matches!(
+                event,
+                Event::Step { .. } | Event::Undo { .. } | Event::Redo { .. }
+            ) {
+                replayed.push(picture(replay.document()));
+            }
+        }
+        assert!(pictures.len() > 15);
+        assert!(replayed == pictures);
+    }
+
+    #[test]
+    fn a_save_takes_the_info_of_the_recording() {
+        let (mut state, ed) = state_with(document());
+        let other = state.info_new().unwrap();
+        // Without a recording any info is right.
+        assert!(state.octo_write(ed, other, 1).is_ok());
+        assert_eq!(state.editor_recording(ed), Ok(0));
+        let info = start(&mut state, ed);
+        assert_eq!(state.editor_recording(ed), Ok(4));
+        assert_eq!(state.word_output[3], info as u32);
+        add_layer(&mut state, ed);
+
+        // Another info is an error and changes nothing.
+        for history in [0, 1] {
+            let result = state.octo_write(ed, other, history);
+            assert_eq!(result, Err(Code::InvalidArgument));
+        }
+        assert!(log(&state, other).is_none() && log(&state, info).is_none());
+
+        // Without the history nothing gets the log.
+        for info in [0, info] {
+            state.octo_write(ed, info, 0).unwrap();
+            assert!(read(&state.output).1.history.is_none());
+        }
+        assert!(log(&state, info).is_none());
+
+        // The info of the recording, given or not.
+        state.octo_write(ed, info, 1).unwrap();
+        assert_eq!(steps(read(&state.output).1.history.as_ref()), 1);
+        assert_eq!(steps(log(&state, info)), 1);
+        add_layer(&mut state, ed);
+        state.octo_write(ed, 0, 1).unwrap();
+        assert_eq!(steps(read(&state.output).1.history.as_ref()), 2);
+
+        // Without the history the log in the info stays as the last save left it.
+        add_layer(&mut state, ed);
+        state.octo_write(ed, info, 0).unwrap();
+        assert!(read(&state.output).1.history.is_none());
+        assert_eq!(steps(log(&state, info)), 2);
+        state.octo_write(ed, info, 1).unwrap();
+        assert_eq!(steps(log(&state, info)), 3);
+        assert_eq!(count(log(&state, info), |e| matches!(e, Entry::Gap(_))), 0);
+    }
+
+    #[test]
+    fn the_end_of_a_recording_puts_the_log_into_the_info() {
+        for close in [false, true] {
+            let (mut state, ed) = state_with(document());
+            let info = start(&mut state, ed);
+            add_layer(&mut state, ed);
+            if close {
+                state.editor_into_document(ed).unwrap();
+            } else {
+                assert_eq!(state.editor_stop_recording(ed), Ok(0));
+                assert_eq!(state.editor_recording(ed), Ok(0));
+                assert_eq!(state.editor_stop_recording(ed), Ok(0));
+                // Nothing more is recorded, and any info is right again.
+                add_layer(&mut state, ed);
+                let other = state.info_new().unwrap();
+                assert!(state.octo_write(ed, other, 1).is_ok());
+            }
+            assert_eq!(steps(log(&state, info)), 1);
+        }
+        let (mut state, ed) = state_with(document());
+        let info = start(&mut state, ed);
+        add_layer(&mut state, ed);
+        state.document_free(ed).unwrap();
+        assert!(log(&state, info).is_none());
+    }
+
+    #[test]
+    fn an_info_that_was_freed_stops_only_a_save() {
+        let (mut state, ed) = state_with(document());
+        let info = start(&mut state, ed);
+        state.octo_info_free(info).unwrap();
+        // The next info takes its slot, and is another one.
+        let next = state.info_new().unwrap();
+        assert_ne!(next, info);
+        assert_eq!(status(&mut state, ed), [0; 3]);
+        assert_eq!(state.word_output[3], 0);
+        assert_eq!(add_layer(&mut state, ed), 0);
+        for history in [0, 1] {
+            let gone = Err(Code::InvalidHandle);
+            assert_eq!(state.octo_write(ed, 0, history), gone);
+            assert_eq!(state.octo_write(ed, info, history), gone);
+        }
+        assert_eq!(state.editor_stop_recording(ed), Ok(0));
+        assert!(state.octo_write(ed, 0, 1).is_ok());
+        assert!(log(&state, next).is_none());
+
+        let info = start(&mut state, ed);
+        state.octo_info_free(info).unwrap();
+        assert!(state.editor_into_document(ed).is_ok());
+    }
+
+    /// A slot gives out the same handle again after 32767 objects. An editor that outlives them
+    /// does not take the new info for the one it lost.
+    #[test]
+    fn an_info_with_the_handle_of_a_freed_one_is_another() {
+        let (mut state, ed) = state_with(document());
+        let info = start(&mut state, ed);
+        add_layer(&mut state, ed);
+        state.octo_info_free(info).unwrap();
+        let again = loop {
+            let next = state.info_new().unwrap();
+            if next == info {
+                break next;
+            }
+            state.octo_info_free(next).unwrap();
+        };
+        for history in [0, 1] {
+            let another = Err(Code::InvalidArgument);
+            assert_eq!(state.octo_write(ed, again, history), another);
+            assert_eq!(state.octo_write(ed, 0, history), Err(Code::InvalidHandle));
+        }
+        // Another editor can record for it.
+        let ed2 = state.objects.insert(Object::Document(document())).unwrap();
+        let ed2 = state.editor_new(ed2).unwrap();
+        assert_eq!(state.editor_start_recording(ed2, again, 0, 0), Ok(0));
+        assert_eq!(state.editor_stop_recording(ed), Ok(0));
+        assert!(log(&state, again).is_none());
+    }
+
+    #[test]
+    fn an_info_gets_the_log_of_one_editor() {
+        let (mut state, a) = state_with(document());
+        let b = state.objects.insert(Object::Document(document())).unwrap();
+        let b = state.editor_new(b).unwrap();
+        let info = start(&mut state, a);
+        state.output.clear();
+        let taken = Err(Code::AlreadyRecording);
+        assert_eq!(state.editor_start_recording(b, info, 0, 0), taken);
+        assert!(!state.output.is_empty());
+        assert_eq!(state.editor_recording(b), Ok(0));
+        // One that was freed is not taken, it is gone.
+        let gone = Err(Code::InvalidHandle);
+        assert_eq!(state.editor_start_recording(b, 0, 0, 0), gone);
+        // The editor that records says the same about any info.
+        let other = state.info_new().unwrap();
+        assert_eq!(state.editor_start_recording(a, other, 0, 0), taken);
+
+        // However the recording ends, the info is free again.
+        state.editor_stop_recording(a).unwrap();
+        assert_eq!(state.editor_start_recording(b, info, 0, 0), Ok(0));
+        assert_eq!(state.editor_start_recording(a, info, 0, 0), taken);
+        state.editor_into_document(b).unwrap();
+        assert_eq!(state.editor_start_recording(a, info, 0, 0), Ok(0));
+        state.document_free(a).unwrap();
+        let c = state.objects.insert(Object::Document(document())).unwrap();
+        let c = state.editor_new(c).unwrap();
+        assert_eq!(state.editor_start_recording(c, info, 0, 0), Ok(0));
+    }
+
+    #[test]
+    fn recording_starts_and_stops_between_strokes() {
+        let (mut state, ed) = state_with(document());
+        let info = state.info_new().unwrap();
+        let busy = Err(Code::StrokeInProgress);
+        state.editor_pointer(ed, 0, (1, 1), 0).unwrap();
+        assert_eq!(state.editor_start_recording(ed, info, 0, 0), busy);
+        assert_eq!(state.editor_stop_recording(ed), busy);
+        state.editor_command(ed, 0).unwrap();
+        assert_eq!(state.editor_recording(ed), Ok(0));
+
+        let gone = Err(Code::InvalidHandle);
+        assert_eq!(state.editor_start_recording(ed, info + 1, 0, 0), gone);
+        assert_eq!(state.editor_start_recording(info + 9, info, 0, 0), gone);
+        assert_eq!(state.editor_recording(ed), Ok(0));
+        assert_eq!(state.editor_start_recording(ed, info, 0, 0), Ok(0));
+        let again = Err(Code::AlreadyRecording);
+        assert_eq!(state.editor_start_recording(ed, info, 0, 0), again);
+        assert!(!state.output.is_empty());
+
+        state.editor_pointer(ed, 0, (1, 1), 0).unwrap();
+        assert_eq!(state.editor_stop_recording(ed), busy);
+        for history in [0, 1] {
+            assert_eq!(state.octo_write(ed, info, history), busy);
+        }
+        assert_eq!(state.editor_into_document(ed), busy);
+        assert_eq!(status(&mut state, ed), [0; 3]);
+        state.editor_command(ed, 0).unwrap();
+        assert!(log(&state, info).is_none());
+    }
+
+    #[test]
+    fn a_step_that_the_log_cannot_hold_is_late_and_then_a_gap() {
+        let (mut state, ed) = state_with(document());
+        let info = start(&mut state, ed);
+        assert_eq!(name_too_long(&mut state, ed), 1);
+        assert_eq!(status(&mut state, ed)[0] & LOG_BEHIND, LOG_BEHIND);
+        // Each save says so in the next event record, once.
+        assert_eq!(state.octo_write(ed, info, 1), Err(Code::Limit));
+        assert_eq!(status(&mut state, ed)[0] & LOG_BEHIND, LOG_BEHIND);
+        state.editor_command(ed, 1).unwrap();
+        assert_eq!(state.word_output[0] >> TROUBLE_SHIFT, 1);
+        state.editor_command(ed, 2).unwrap();
+        assert_eq!(state.word_output[0] >> TROUBLE_SHIFT, 0);
+
+        name_short(&mut state, ed);
+        state.octo_write(ed, info, 1).unwrap();
+        let [flags, gaps, restarts] = status(&mut state, ed);
+        assert_eq!((flags, restarts), (0, 0));
+        let bytes = state.output.clone();
+        let (doc, file) = read(&bytes);
+        file.history.as_ref().unwrap().verify(&doc, &file).unwrap();
+        let in_file = count(file.history.as_ref(), |e| matches!(e, Entry::Gap(_)));
+        assert_eq!((gaps, in_file), (1, 1));
+        state.editor_command(ed, 1).unwrap();
+        assert_eq!(state.word_output[0] >> TROUBLE_SHIFT, 2);
+        assert_eq!(state.editor_stop_recording(ed), Ok(0));
+    }
+
+    #[test]
+    fn a_save_that_fails_is_behind_until_one_works() {
+        let (mut state, ed) = state_with(document());
+        let info = start(&mut state, ed);
+        add_layer(&mut state, ed);
+        let name = |state: &mut State, len| {
+            state.infos.get_mut(info).unwrap().info.name = "n".repeat(len);
+        };
+        // Every step is in the log, but the name does not fit into it.
+        name(&mut state, (64 << 10) + 1);
+        for history in [1, 0] {
+            assert_eq!(state.octo_write(ed, 0, history), Err(Code::Limit));
+            assert_eq!(status(&mut state, ed), [LOG_BEHIND, 0, 0]);
+        }
+        name(&mut state, 1);
+        state.octo_write(ed, 0, 1).unwrap();
+        assert_eq!(status(&mut state, ed), [0; 3]);
+        // The save that worked took the trouble back before an event record told it.
+        assert_eq!(add_layer(&mut state, ed), 0);
+    }
+
+    #[test]
+    fn stopping_returns_what_no_event_told() {
+        let (mut state, ed) = state_with(document());
+        start(&mut state, ed);
+        assert_eq!(name_too_long(&mut state, ed), 1);
+        assert_eq!(state.editor_stop_recording(ed), Ok(1));
+
+        // The gap of the save, which no event record told.
+        name_short(&mut state, ed);
+        let info = start(&mut state, ed);
+        name_too_long(&mut state, ed);
+        name_short(&mut state, ed);
+        state.octo_write(ed, info, 1).unwrap();
+        assert_eq!(state.editor_stop_recording(ed), Ok(2));
+    }
+
+    #[test]
+    fn a_document_changed_without_a_recording_starts_with_a_gap() {
+        let (mut state, ed) = state_with(document());
+        let info = start(&mut state, ed);
+        state.editor_stop_recording(ed).unwrap();
+        assert_eq!(state.editor_start_recording(ed, info, 0, 0), Ok(0));
+        state.editor_stop_recording(ed).unwrap();
+        add_layer(&mut state, ed);
+        assert_eq!(state.editor_start_recording(ed, info, 0, 0), Ok(2));
+        assert_eq!(status(&mut state, ed), [0, 1, 0]);
+    }
+
+    #[test]
+    fn the_worst_trouble_comes_first() {
+        let mut all = Troubles::default();
+        assert_eq!(all.take(), 0);
+        for trouble in [
+            LogTrouble::Behind(OctoError::OutOfMemory),
+            LogTrouble::Gap,
+            LogTrouble::Restarted,
+        ] {
+            all.add(Some(&trouble));
+        }
+        // A log that started over has no gap any more.
+        assert_eq!([all.take(), all.take(), all.take()], [3, 1, 0]);
+        all.add(Some(&LogTrouble::Gap));
+        all.add(Some(&LogTrouble::Behind(OctoError::OutOfMemory)));
+        all.add(None);
+        assert_eq!([all.take(), all.take(), all.take()], [2, 1, 0]);
     }
 }

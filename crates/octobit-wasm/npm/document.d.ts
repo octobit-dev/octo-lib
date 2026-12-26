@@ -336,6 +336,15 @@ export class Document {
 export class OctoInfo {
   private constructor();
   readonly version: 1 | 2;
+  /**
+   * Whether it has a history: how the drawing was made, which a program recorded. It shows
+   * everything that was drawn, also what was erased since, so ask before you publish the file.
+   *
+   * After an edit that nobody recorded, `writeOcto` marks a gap in the history and adds a copy
+   * of the whole drawing. For a large drawing that takes about three times as long as a save
+   * with `history: false`, which leaves the history out.
+   */
+  readonly hasHistory: boolean;
   /** Frees the info. Later calls throw `invalid-handle`; `free()` again does nothing. */
   free(): void;
 }

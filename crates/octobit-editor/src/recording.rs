@@ -44,9 +44,10 @@ pub enum LogTrouble {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Recording {
-    /// Whether steps are missing in the log because recording them failed. See
-    /// [`LogTrouble::Behind`] for when the editor tries again. A save that fails while no step
-    /// is missing, for example because of a name in the info, does not set it.
+    /// Whether something is not in the log or not in the info yet: steps that could not be
+    /// recorded, or what the last [`Editor::save_log`] could not save, for example because of a
+    /// name in the info that is too long. After such a save it stays true until one works. See
+    /// [`LogTrouble::Behind`] for when the editor tries again.
     pub behind: bool,
     /// Whether those steps are gone for good. Nothing is recorded until an
     /// [`Editor::save_log`] succeeds, which marks a gap or, if the log is full, starts it over.
@@ -85,6 +86,8 @@ struct Active {
     recorder: Recorder,
     /// The label of the steps that are not in the log yet, if a call failed.
     behind: Option<Label>,
+    /// Whether the last save could not put the whole log into the info.
+    unsaved: bool,
     /// What later [`Events`] report. It waits here, because a call that fails returns none.
     trouble: Trouble,
 }
@@ -172,6 +175,7 @@ impl Active {
         self.retry(doc);
         let before = self.recorder.status();
         let result = failing::check().and_then(|()| self.recorder.save(doc, info));
+        self.unsaved = result.is_err();
         if result.is_ok() {
             self.behind = None;
         }
@@ -311,6 +315,7 @@ impl Editor {
         self.log = EditorLog(Some(Box::new(Active {
             recorder,
             behind: None,
+            unsaved: false,
             trouble: Trouble::default(),
         })));
         let limit = self.log.limit(self.limit);
@@ -335,7 +340,7 @@ impl Editor {
         let active = self.log.0.as_ref()?;
         let status = active.recorder.status();
         Some(Recording {
-            behind: active.behind.is_some() || status.lost,
+            behind: active.behind.is_some() || active.unsaved || status.lost,
             lost: status.lost,
             gaps: status.gaps,
             restarts: status.restarts,
@@ -355,8 +360,8 @@ impl Editor {
     /// out or the document or a name in `info` is beyond the limits of the format. Then the
     /// info still gets the log as far as it is written, unless memory does not suffice for
     /// that, and a file with it gets a gap. The editor keeps what is missing for the next
-    /// call, unless [`Recording::lost`] is set. A step that only the save could record has
-    /// [`Source::Script`].
+    /// call, unless [`Recording::lost`] is set, and [`Recording::behind`] is set until then. A
+    /// step that only the save could record has [`Source::Script`].
     ///
     /// # Errors
     ///
@@ -673,15 +678,21 @@ mod tests {
         stroke(&mut editor, 1);
         failing::next(1);
         assert_eq!(editor.save_log(&mut info), Ok(BEHIND));
-        // No step is missing.
-        assert!(!editor.recording().unwrap().behind);
+        // Every step is in the log of the editor, but not in the info. That stays so until a
+        // save works, whatever the editor records.
+        assert!(editor.recording().unwrap().behind);
+        assert_eq!(stroke(&mut editor, 3).log_trouble, None);
+        editor.undo().unwrap();
+        assert!(editor.recording().unwrap().behind);
+        assert!(!editor.recording().unwrap().lost);
         // The stroke, the try before the save, and the save.
         failing::next(3);
         stroke(&mut editor, 2);
         assert_eq!(editor.save_log(&mut info), Ok(BEHIND));
         assert!(editor.recording().unwrap().behind);
         same_file(&editor, &info);
-        assert_eq!(labels(&mut editor, &mut info), ["pencil", "pencil"]);
+        let expected = ["pencil", "pencil", "-", "pencil"];
+        assert_eq!(labels(&mut editor, &mut info), expected);
         assert!(!editor.recording().unwrap().behind);
         assert_eq!(editor.select_all().unwrap().log_trouble, None);
     }

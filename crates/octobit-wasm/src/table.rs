@@ -70,6 +70,12 @@ impl<T> Table<T> {
             .ok_or(Code::InvalidHandle)
     }
 
+    /// Every object.
+    #[cfg(feature = "editor")]
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.slots.iter_mut().filter_map(|slot| slot.value.as_mut())
+    }
+
     /// Removes the object and makes its handle invalid.
     pub(crate) fn remove(&mut self, handle: i32) -> Result<T, Code> {
         let (index, generation) = split(handle)?;

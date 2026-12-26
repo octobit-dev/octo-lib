@@ -6,14 +6,19 @@
 // src/state/editor.rs has its layout.
 
 import { CHANGE_WORDS, boolean, documents, isObject, rect } from './documents.js';
-import { OctoError, choose, decoder, integer, loader } from './internal.js';
+import { OctoError, bind, choose, decoder, integer, loader } from './internal.js';
 
 const engine = loader('octobit-editor.wasm');
 
-const { Document, OctoInfo, readOcto, writeOcto, shared } = documents(engine, '@octobit-dev/lib/editor');
+const { Document, OctoInfo, readOcto, writeOcto: write, shared } = documents(engine, '@octobit-dev/lib/editor');
 const { lib, output, words, check, changeList, handleOf, moveHandle, makeDocument, edits, addLayer, foreign } = shared;
+const { infoHandle, wrapInfo } = shared;
+const { input } = bind(lib);
 
-export { Document, OctoError, OctoInfo, readOcto, writeOcto };
+// Only a page that records needs an info without a file.
+Object.defineProperty(OctoInfo, 'create', { value: () => wrapInfo(check(lib().octo_info_new())) });
+
+export { Document, OctoError, OctoInfo, readOcto };
 
 export function init(source = new URL('./octobit-editor.wasm', import.meta.url)) {
   return engine.init(source);
@@ -46,6 +51,11 @@ const COLOR_KINDS = { indexed: 0, rgba: 1 };
 const [DOWN, MOVE, UP] = [0, 1, 2];
 const [CANCEL, SELECT_ALL, DESELECT, INVERT, CLEAR] = [0, 1, 2, 3, 4];
 
+// Trouble with the history log, by its number in the module.
+const TROUBLES = [null, 'behind', 'gap', 'restarted'];
+// Flags of octo_editor_recording.
+const [BEHIND, LOST] = [1, 2];
+
 const wide = (low, high) => high * 2 ** 32 + low;
 
 // Reads the event record a call put into the word output.
@@ -76,6 +86,7 @@ function events(length) {
     canUndo: flag(64),
     canRedo: flag(128),
     failed,
+    logTrouble: TROUBLES[(flags >> 10) & 3],
   };
   if (flag(512)) {
     result.edit = wide(low, high);
@@ -131,6 +142,31 @@ function state(editor) {
     limit,
     queued,
   };
+}
+
+// Reads how the recording of an editor goes, or returns null if it does not record.
+function recordingOf(editor) {
+  const length = check(lib().octo_editor_recording(handleOf(editor)));
+  if (length === 0) {
+    return null;
+  }
+  const [flags, gaps, restarts, info] = words(length);
+  return { flags, gaps, restarts, info };
+}
+
+export function writeOcto(document, info = undefined, options = undefined) {
+  const recording = document instanceof Editor ? recordingOf(document) : null;
+  if (recording !== null) {
+    if (info === undefined || info === null) {
+      if (recording.info === 0) {
+        throw new OctoError(-1, 'the info that the editor records for was freed');
+      }
+    } else if (![0, recording.info].includes(infoHandle(info))) {
+      // An info that was freed has handle 0, and write() says so.
+      throw new RangeError('the editor records for another info; pass that one or none');
+    }
+  }
+  return write(document, info, options);
 }
 
 // Lets only Editor.open call the constructor.
@@ -243,6 +279,38 @@ export class Editor extends edits(events) {
   setHistoryLimit(limit) {
     integer(limit, 'history limit');
     return events(check(lib().octo_editor_set_history_limit(handleOf(this), limit)));
+  }
+
+  startRecording(info, session = undefined) {
+    const handle = infoHandle(info);
+    const software = session?.software ?? '';
+    if (typeof software !== 'string') {
+      throw new RangeError(`software must be a string, not ${String(software)}`);
+    }
+    const started = integer(session?.startedAt ?? 0, 'startedAt', 0, Number.MAX_SAFE_INTEGER);
+    const name = new TextEncoder().encode(software);
+    input(name);
+    const start = lib().octo_editor_start_recording;
+    return TROUBLES[check(start(handleOf(this), handle, name.length, started >>> 0, Math.floor(started / 2 ** 32)))];
+  }
+
+  stopRecording() {
+    return TROUBLES[check(lib().octo_editor_stop_recording(handleOf(this)))];
+  }
+
+  get recording() {
+    const recording = recordingOf(this);
+    if (recording === null) {
+      return null;
+    }
+    const { flags, gaps, restarts } = recording;
+    return { behind: (flags & BEHIND) !== 0, lost: (flags & LOST) !== 0, gaps, restarts };
+  }
+
+  addDelay(milliseconds) {
+    integer(milliseconds, 'milliseconds', 0, Number.MAX_SAFE_INTEGER);
+    // The log cuts a delay there too.
+    check(lib().octo_editor_add_delay(handleOf(this), Math.min(milliseconds, 0xffffffff)));
   }
 
   selectAll() {

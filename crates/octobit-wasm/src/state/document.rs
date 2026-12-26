@@ -13,6 +13,9 @@ use octobit_core::{
 #[cfg(feature = "editor")]
 use octobit_editor::Editor;
 
+#[cfg(feature = "editor")]
+use super::editor::Link;
+
 use super::{State, address, output_len, put_palette, put_words, reserve, room};
 use crate::Code;
 
@@ -27,7 +30,7 @@ use crate::Code;
 pub(crate) enum Object {
     Document(Document),
     #[cfg(feature = "editor")]
-    Editor(Box<Editor>),
+    Editor(Box<Editor>, Link),
 }
 
 impl Object {
@@ -35,7 +38,16 @@ impl Object {
         match self {
             Self::Document(doc) => doc,
             #[cfg(feature = "editor")]
-            Self::Editor(editor) => editor.document(),
+            Self::Editor(editor, _) => editor.document(),
+        }
+    }
+
+    /// Writes a file. An editor that just saved its log does it without hashing the pixels again.
+    fn write(&self, info: &Info) -> Result<Vec<u8>, OctoError> {
+        match self {
+            Self::Document(doc) => octo::write(doc, info),
+            #[cfg(feature = "editor")]
+            Self::Editor(editor, _) => editor.write_octo(info),
         }
     }
 
@@ -44,7 +56,7 @@ impl Object {
         match self {
             Self::Document(doc) => Ok(doc),
             #[cfg(feature = "editor")]
-            Self::Editor(_) => Err(Code::InvalidHandle),
+            Self::Editor(..) => Err(Code::InvalidHandle),
         }
     }
 }
@@ -52,8 +64,8 @@ impl Object {
 /// What `.octo` reading returns next to the document, for writing it back.
 pub(crate) struct OctoInfo {
     /// The version of the file: 1 or 2.
-    version: u8,
-    info: Info,
+    pub(super) version: u8,
+    pub(super) info: Info,
 }
 
 /// An edit of a document. It owns what it needs, and one boxed type keeps the code that runs
@@ -134,7 +146,7 @@ impl State {
         Ok(i32::from(match self.objects.get(document)? {
             Object::Document(doc) => doc.can_undo(),
             #[cfg(feature = "editor")]
-            Object::Editor(editor) => editor.can_undo(),
+            Object::Editor(editor, _) => editor.can_undo(),
         }))
     }
 
@@ -142,7 +154,7 @@ impl State {
         Ok(i32::from(match self.objects.get(document)? {
             Object::Document(doc) => doc.can_redo(),
             #[cfg(feature = "editor")]
-            Object::Editor(editor) => editor.can_redo(),
+            Object::Editor(editor, _) => editor.can_redo(),
         }))
     }
 
@@ -513,7 +525,8 @@ impl State {
     /// Writes a document as a version 2 `.octo` file into the output and returns its
     /// length. `info` is the handle from [`Self::octo_read`], or 0 for none. `history` is 0
     /// to leave the history log out and 1 to keep it. Fails on an editor during a stroke, whose
-    /// document holds a preview.
+    /// document holds a preview. While an editor records, its info gets the log first, see
+    /// `State::info_to_write` in `editor.rs`.
     pub(crate) fn octo_write(
         &mut self,
         document: i32,
@@ -521,19 +534,20 @@ impl State {
         history: u32,
     ) -> Result<i32, Code> {
         #[cfg(feature = "editor")]
-        if self.is_editor(document) {
-            self.idle(document)?;
-        }
-        let doc = self.objects.get(document)?.document();
+        let info = if self.is_editor(document) {
+            self.info_to_write(document, info, flag(history)?)?
+        } else {
+            info
+        };
+        let object = self.objects.get(document)?;
         let keep = flag(history)?;
-        let empty = Info::default();
         let result = if info == 0 {
-            octo::write(doc, &empty)
+            object.write(&Info::default())
         } else {
             let info = &mut self.infos.get_mut(info)?.info;
             // The log only leaves for the call: a copy of the rest could run out of memory.
             let log = if keep { None } else { info.history.take() };
-            let result = octo::write(doc, info);
+            let result = object.write(info);
             if log.is_some() {
                 info.history = log;
             }
@@ -543,13 +557,18 @@ impl State {
         output_len(&self.output)
     }
 
-    /// Returns the version of the file an info was read from: 1 or 2.
+    /// Returns the version of the file an info was read from, 1 or 2, plus 4 if it has a history
+    /// log. One function for both keeps the module of documents small.
     pub(crate) fn octo_info_version(&self, info: i32) -> Result<i32, Code> {
-        Ok(i32::from(self.infos.get(info)?.version))
+        let OctoInfo { version, info } = self.infos.get(info)?;
+        Ok(i32::from(*version) + 4 * i32::from(info.history.is_some()))
     }
 
     pub(crate) fn octo_info_free(&mut self, info: i32) -> Result<i32, Code> {
-        self.infos.remove(info).map(|_| 0)
+        self.infos.remove(info)?;
+        #[cfg(feature = "editor")]
+        self.unlink(info);
+        Ok(0)
     }
 
     /// Undoes a step, or redoes one if `forward`.
@@ -810,7 +829,7 @@ pub(crate) fn document_code(error: &DocumentError) -> Code {
 }
 
 /// The code of an `.octo` error (section 4 of the bindings spec).
-fn octo_code(error: &OctoError) -> Code {
+pub(crate) fn octo_code(error: &OctoError) -> Code {
     match error {
         OctoError::Document(error) => document_code(error),
         OctoError::Png(PngError::Buffer(error)) => error.clone().into(),

@@ -11,6 +11,7 @@ import { crc32, deflateSync, gzipSync } from 'node:zlib';
 import * as lib from '../index.js';
 import * as documents from '../document.js';
 import * as editors from '../editor.js';
+import { steps } from './history.mjs';
 
 const { Canvas, OctoError } = lib;
 const { Document, readOcto, writeOcto } = documents;
@@ -539,6 +540,15 @@ test('editor calls without enough memory throw out-of-memory and change nothing'
         opened.free();
       }
     },
+    octo_editor_start_recording: () => {
+      const info = editors.OctoInfo.create();
+      try {
+        editor.startRecording(info, { software: long });
+        editor.stopRecording();
+      } finally {
+        info.free();
+      }
+    },
     octo_editor_set_tool: () => void editor.setTool({ kind: 'fill' }),
     octo_editor_set_color: () => void editor.setColor({ kind: 'indexed', index: 3 }),
     octo_editor_set_layer: () => void editor.setActiveLayer(indexed),
@@ -578,7 +588,10 @@ test('editor calls without enough memory throw out-of-memory and change nothing'
   const shared = WebAssembly.Module.exports(module)
     .map(({ name }) => name)
     .filter((name) => name.startsWith('octo_') && !name.startsWith('octo_editor_'));
-  const other = ['octo_editor_state', 'octo_editor_tool', 'octo_editor_outline', 'octo_editor_mask'];
+  // The next test is about saving a log.
+  const other = ['state', 'tool', 'outline', 'mask', 'recording', 'stop_recording', 'add_delay'].map(
+    (name) => `octo_editor_${name}`,
+  );
   sweepAll('editor', calls, [...shared, ...other]);
 
   // With a selection of every other pixel.
@@ -631,12 +644,218 @@ test('editor calls without enough memory throw out-of-memory and change nothing'
   for (const used of [editor, document, info]) used.free();
 });
 
+// Edits, strokes and saves while the free memory goes up and down by a few KiB, and a picture of
+// what must be there. Whatever happens to the log, the drawing is right and every file reads.
+test('a recording with little memory never harms the drawing or a file', () => {
+  const SIDE = 64;
+  const FRAMES = 40;
+  const { Document, Editor, OctoInfo } = editors;
+  const source = Document.create(SIDE, SIDE, 'rgba');
+  const layer = source.addLayer('a');
+  for (let i = 1; i < FRAMES; i++) source.addFrame();
+  const editor = Editor.open(source);
+  const info = OctoInfo.create();
+  assert.equal(editor.startRecording(info), null);
+  editor.setTool({ kind: 'rectangle', filled: true });
+
+  let seed = 7;
+  const random = (limit) => {
+    seed = (seed * 48271) % 2147483647;
+    return seed % limit;
+  };
+  let expected = new Uint8ClampedArray(SIDE * SIDE * 4);
+  let last = null;
+  const count = { failed: 0, behind: 0, gap: 0, saved: 0, unsaved: 0 };
+  // Returns whether the call had enough memory.
+  const works = (call) => {
+    try {
+      const trouble = call()?.logTrouble ?? null;
+      if (trouble !== null) count[trouble] += 1;
+      return true;
+    } catch (error) {
+      assert.ok(says('out-of-memory')(error), `${error}`);
+      count.failed += 1;
+      return false;
+    }
+  };
+  const paint = (x, y, width, height, pixel) => {
+    const next = expected.slice();
+    for (let row = y; row < y + height; row++) {
+      for (let column = x; column < x + width; column++) next.set(pixel(row, column), (row * SIDE + column) * 4);
+    }
+    return next;
+  };
+  const same = (document) => Buffer.from(document.composite(0)).equals(Buffer.from(expected));
+  const check = (bytes) => {
+    const { document, info: read } = documents.readOcto(bytes, { allowDraft: true });
+    assert.ok(same(document));
+    document.free();
+    read.free();
+    assert.ok(!steps(bytes).includes('gap') || editor.recording.behind);
+  };
+
+  for (let round = 0; round < 12; round++) {
+    const fillers = fill('editor', PAGE / 4).flat().reverse();
+    for (let turn = 0; turn < 100; turn++) {
+      // Up to 3 KiB more in small blocks, then up to 48 KiB, and now and then full again.
+      for (let i = random(4); i > 0; i--) fillers.pop()?.free();
+      if (random(30) === 0) fillers.push(...fill('editor', PAGE / 4).flat().reverse());
+      const [x, y] = [random(SIDE), random(SIDE)];
+      const [width, height] = [1 + random(SIDE - x), 1 + random(SIDE - y)];
+      const kind = random(8);
+      if (kind < 3) {
+        const data = Uint8Array.from({ length: width * height * 4 }, (_, i) => (i % 4 === 3 ? 255 : random(256)));
+        const next = paint(x, y, width, height, (row, column) => {
+          const at = ((row - y) * width + column - x) * 4;
+          return data.subarray(at, at + 4);
+        });
+        if (works(() => editor.writeRgba(layer, 0, x, y, { width, height, data }))) {
+          [last, expected] = [expected, next];
+        }
+      } else if (kind < 6) {
+        const [r, g, b] = [random(256), random(256), random(256)];
+        const next = paint(x, y, width, height, () => [r, g, b, 255]);
+        const [right, bottom] = [x + width - 1, y + height - 1];
+        const drawn =
+          works(() => editor.setColor({ kind: 'rgba', r, g, b, a: 255 })) &&
+          works(() => editor.pointerDown(x, y)) &&
+          works(() => editor.pointerMove(right, bottom)) &&
+          works(() => editor.pointerUp(right, bottom));
+        if (drawn) [last, expected] = [expected, next];
+        else while (editor.inStroke && !works(() => editor.cancel())) fillers.pop().free();
+      } else if (kind === 6 && last !== null) {
+        if (works(() => editor.undo())) [last, expected] = [null, last];
+      } else {
+        let bytes = null;
+        if (works(() => void (bytes = editors.writeOcto(editor)))) {
+          count.saved += 1;
+          check(bytes);
+        } else {
+          count.unsaved += 1;
+        }
+      }
+    }
+    for (const filler of fillers) filler.free();
+    assert.ok(same(editor));
+    const bytes = editors.writeOcto(editor);
+    assert.equal(editor.recording.behind, false);
+    assert.equal(editor.recording.restarts, 0);
+    check(bytes);
+  }
+  for (const [name, times] of Object.entries(count)) {
+    // Memory alone gives no gap: the log catches up.
+    if (name !== 'gap') assert.ok(times > 0, `${name}: ${JSON.stringify(count)}`);
+  }
+  assert.equal(editor.recording.gaps, 0);
+  const document = editor.close();
+  assert.ok(same(document));
+  document.free();
+  info.free();
+});
+
+// Steps wait for a save to compress them, which takes much memory for a small drawing.
+test('a save of a recording without enough memory loses no step', () => {
+  const SIDE = 64;
+  const { Document, Editor, OctoInfo } = editors;
+  for (const block of [512, 1024, 4096]) {
+    const document = Document.create(SIDE, SIDE, 'rgba');
+    const layer = document.addLayer('a');
+    const editor = Editor.open(document);
+    const info = OctoInfo.create();
+    editor.startRecording(info);
+    let seed = 7;
+    const data = new Uint8ClampedArray(SIDE * SIDE * 4);
+    for (let round = 0; round < 12; round++) {
+      for (let i = 0; i < data.length; i++) {
+        seed = (seed * 48271) % 2147483647;
+        data[i] = i % 4 === 3 ? 255 : seed % 256;
+      }
+      editor.writeRgba(layer, 0, 0, 0, { width: SIDE, height: SIDE, data });
+    }
+    const fillers = fill('editor', block).flat().reverse();
+    let failed = 0;
+    for (;;) {
+      let bytes = null;
+      try {
+        bytes = editors.writeOcto(editor);
+      } catch (error) {
+        assert.ok(says('out-of-memory')(error), `${error}`);
+        failed += 1;
+      }
+      if (bytes !== null) {
+        const read = documents.readOcto(bytes, { allowDraft: true });
+        assert.deepEqual(read.document.composite(0).slice(), data);
+        read.document.free();
+        read.info.free();
+        // A file lacks something only if the page hears it.
+        if (!editor.recording.behind) {
+          assert.deepEqual(steps(bytes), Array(12).fill('script'));
+          break;
+        }
+      }
+      fillers.pop().free();
+    }
+    assert.ok(failed > 0);
+    for (const filler of fillers) filler.free();
+    assert.deepEqual(editor.recording, { behind: false, lost: false, gaps: 0, restarts: 0 });
+    editor.free();
+    info.free();
+  }
+});
+
+// The log goes with the editor, so these calls work only once it is whole in the info.
+test('the end of a recording without enough memory loses no step', () => {
+  const { Document, Editor, OctoInfo } = editors;
+  const calls = {
+    close: (editor) => editor.close(),
+    stopRecording: (editor) => {
+      assert.equal(editor.stopRecording(), null);
+      return editor.close();
+    },
+  };
+  for (const [name, end] of Object.entries(calls)) {
+    for (const [side, block] of [[16, 256], [64, 512], [64, 4096], [200, 1024]]) {
+      const editor = Editor.open(Document.create(side, side, 'rgba'));
+      const { layer } = editor.addLayer('a');
+      const info = OctoInfo.create();
+      editor.startRecording(info);
+      let seed = 7;
+      for (let round = 0; round < 10; round++) {
+        const data = Uint8Array.from({ length: side * side * 4 }, () => (seed = (seed * 48271) % 2147483647) & 0xff);
+        editor.writeRgba(layer, 0, 0, 0, { width: side, height: side, data });
+      }
+      const fillers = fill('editor', block).flat().reverse();
+      let document = null;
+      let failed = 0;
+      while (document === null) {
+        try {
+          document = end(editor);
+        } catch (error) {
+          assert.ok(says('out-of-memory')(error), `${error}`);
+          failed += 1;
+          // The editor records on.
+          assert.notEqual(editor.recording, null);
+          fillers.pop().free();
+        }
+      }
+      assert.ok(failed > 0);
+      for (const filler of fillers) filler.free();
+      const what = `${name}, ${side} pixels, blocks of ${block}`;
+      assert.deepEqual(steps(editors.writeOcto(document, info)), Array(10).fill('script'), what);
+      document.free();
+      info.free();
+    }
+  }
+});
+
 test('the state of an editor can be read when the memory is full', () => {
   const { Document, Editor } = editors;
   const editor = Editor.open(Document.create(4, 4, 'rgba'));
   const { layer } = editor.addLayer('a');
   editor.selectAll();
   editor.setTool({ kind: 'line' });
+  const info = editors.OctoInfo.create();
+  editor.startRecording(info);
   editor.pointerDown(0, 0);
   const fillers = fill('editor', PAGE).flat();
   assert.throws(() => editor.setOpacity(layer, 1), says('out-of-memory'));
@@ -648,9 +867,12 @@ test('the state of an editor can be read when the memory is full', () => {
   assert.deepEqual(editor.color, editor.colors.rgba);
   assert.equal(editor.historyLimit, 50);
   assert.deepEqual(editor.selectionBounds, { x: 0, y: 0, width: 4, height: 4 });
+  assert.deepEqual(editor.recording, { behind: false, lost: false, gaps: 0, restarts: 0 });
+  editor.addDelay(1);
   for (const filler of fillers) filler.free();
   editor.cancel();
   editor.free();
+  info.free();
 });
 
 // Makes the module crash inside `call`: calls it deeper and deeper on the stack until the
@@ -823,6 +1045,8 @@ test('after a crash the editor entry says so too, and starts again', async () =>
   const { Document, Editor } = editors;
   const editor = Editor.open(Document.create(4, 4, 'rgba'));
   editor.addLayer('a');
+  const info = editors.OctoInfo.create();
+  editor.startRecording(info);
   editor.pointerDown(0, 0);
   editor.addFrame();
   crash(() => editor.resizeCanvas(5, 5), () => editor.width);
@@ -835,6 +1059,12 @@ test('after a crash the editor entry says so too, and starts again', async () =>
     () => editor.selectionOutline(),
     () => editor.selectionMask({ x: 0, y: 0, width: 1, height: 1 }),
     () => editor.setHistoryLimit(1),
+    () => editor.startRecording(info),
+    () => editor.stopRecording(),
+    () => editor.recording,
+    () => editor.addDelay(1),
+    () => editors.writeOcto(editor, info),
+    () => editors.OctoInfo.create(),
     () => editor.close(),
     () => Document.create(1, 1),
   ]) {
