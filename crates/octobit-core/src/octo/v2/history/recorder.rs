@@ -5,14 +5,15 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use super::super::container::{Out, OutChunk};
-use super::super::write::{Margins, names_len};
-use super::super::{Grid, MAX_IMAGE_PIXELS, MAX_NAME, MAX_STRINGS};
+use super::super::write::{Margins, names_len, write_within};
+use super::super::{Grid, LIMITS, MAX_IMAGE_PIXELS, MAX_NAME, MAX_STRINGS};
 use super::collect::{Collected, collect};
 use super::entry::{Edit, Entry, Op, Session, Source, Step};
 use super::replay::{PackedNames, UNDO_OVERHEAD, work_of};
 use super::{
     Hash, Info, KEYFRAME_PART, Limit, Log, OctoError, SESSION_STARTED, SegmentHeader, StateHash,
-    TOO_MANY_STEPS, caps, gap, image_bytes, keyframe, malformed, segment, state_hash,
+    TOO_MANY_STEPS, Tail, caps, first_keyframe, gap, image_bytes, keyframe, malformed, segment,
+    state_hash,
 };
 use crate::document::{Content, Last, Model, Removed};
 use crate::memory::{self, OutOfMemory, Room, room};
@@ -351,8 +352,16 @@ impl Recorder {
         let mut start = Start::Session;
         let mut known = !doc.is_step_open();
         let mut raw = 0;
-        let log = match &info.history {
-            None => Log::new(doc, info)?,
+        let (log, tail) = match &info.history {
+            None => {
+                let (log, hash) = Log::new(doc, info)?;
+                let tail = Tail {
+                    step: 0,
+                    hash,
+                    closed: None,
+                };
+                (log, tail)
+            }
             Some(log) => {
                 if !log.has_valid_lengths() {
                     return Err(OctoError::Limit(Limit::History));
@@ -371,10 +380,9 @@ impl Recorder {
                         Start::Keyframe(keyframe(doc, info, step, Margins::Kept, KEYFRAME_PART)?)
                     };
                 }
-                log.try_clone()?
+                (log.try_clone()?, log.tail()?)
             }
         };
-        let tail = log.tail()?;
         let mut recorder = Self {
             raw: 0,
             log,
@@ -535,8 +543,8 @@ impl Recorder {
 
     /// Prepares a file: records what is missing, with [`Source::Script`], ends the log at the
     /// document and puts it into [`Info::history`]. Then write the file with
-    /// [`octo::write`](fn@crate::octo::write). Recording can go on afterwards, for the next
-    /// file.
+    /// [`write`](Self::write) or [`octo::write`](fn@crate::octo::write). Recording can go on
+    /// afterwards, for the next file.
     ///
     /// Without an edit since the last call, or since the file was read, the log stays the
     /// same. If a step is open, the document is ahead of the log, and the file has a gap. The
@@ -568,6 +576,61 @@ impl Recorder {
             Err(error) => return result.and(Err(error.into())),
         }
         result
+    }
+
+    /// Writes a file with the same bytes as [`octo::write`](fn@crate::octo::write). It takes
+    /// less time after a [`save`](Self::save) that worked: the recorder knows that the log in
+    /// `info` ends at the document, so nothing has to go through all pixels to find out.
+    ///
+    /// It does not record or save anything. Like [`octo::write`](fn@crate::octo::write), it
+    /// writes a gap if the log in `info` does not end at the document.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`octo::write`](fn@crate::octo::write).
+    ///
+    /// ```
+    /// use octobit_core::octo::history::{Recorder, Source};
+    /// use octobit_core::octo::{self, Info};
+    /// use octobit_core::{Document, Place};
+    ///
+    /// let mut doc = Document::new(8, 8)?;
+    /// let mut info = Info::default();
+    /// let mut recorder = Recorder::new(&doc, &info)?;
+    /// doc.add_group("body", Place::Top)?;
+    /// recorder.record(&mut doc, &info, Source::Script, "")?;
+    ///
+    /// recorder.save(&mut doc, &mut info)?;
+    /// let bytes = recorder.write(&doc, &info)?;
+    /// assert_eq!(bytes, octo::write(&doc, &info)?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn write(&self, doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
+        write_within(doc, info, &LIMITS, self.has_saved(doc, info))
+    }
+
+    /// Returns whether the log in `info` is the one of this recorder and ends at the document,
+    /// as far as the recorder knows without a look at the pixels.
+    pub(super) fn has_saved(&self, doc: &Document, info: &Info) -> bool {
+        let saved = info.history.as_ref().is_some_and(|log| {
+            log.chunks.len() == self.log.chunks.len()
+                && log
+                    .chunks
+                    .iter()
+                    .zip(&self.log.chunks)
+                    .all(|(a, b)| Arc::ptr_eq(a, b))
+        });
+        // Every change of a document gives it a state with a new number, and only an undo or a
+        // redo brings a number back.
+        saved
+            && self.closed
+            && self.count == 0
+            && !doc.is_step_open()
+            && self.at == Some(doc.history().state())
+            && self
+                .names
+                .edits_to(doc, info)
+                .is_ok_and(|edits| edits.is_empty())
     }
 
     /// Records what is missing and ends the log at the document.
@@ -630,7 +693,7 @@ impl Recorder {
         if restart {
             // Like compaction (spec/octo.md, section 6.4), but nothing is left after the
             // keyframe.
-            self.log.chunks = keyframe(doc, info, self.step, Margins::Kept, KEYFRAME_PART)?;
+            (self.log.chunks, self.hash) = first_keyframe(doc, info, self.step)?;
             self.pending.bytes.clear();
             self.count = 0;
             self.start = Start::Session;
@@ -639,7 +702,9 @@ impl Recorder {
         } else if !matches!(self.start, Start::Done) {
             self.start = Start::Session;
         }
-        self.hash = self.log.tail()?.hash;
+        if !restart {
+            self.hash = self.log.tail()?.hash;
+        }
         self.first_step = self.next_step()?;
         self.go_on_at(doc, names);
         // If this call failed after it marked the gap, the next one replaces it.

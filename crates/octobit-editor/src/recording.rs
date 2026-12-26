@@ -248,7 +248,7 @@ impl Editor {
     ///
     /// ```
     /// use octobit_editor::octobit_core::octo::history::{Entry, Session, Source};
-    /// use octobit_editor::octobit_core::octo::{self, Info};
+    /// use octobit_editor::octobit_core::octo::Info;
     /// use octobit_editor::octobit_core::{Document, PixelFormat, Place};
     /// use octobit_editor::{Editor, Modifiers};
     ///
@@ -265,7 +265,7 @@ impl Editor {
     ///
     /// // Every save: the log first, then the file, whatever happened to the log.
     /// let trouble = editor.save_log(&mut info)?;
-    /// let bytes = octo::write(editor.document(), &info)?;
+    /// let bytes = editor.write_octo(&info)?;
     /// assert_eq!(trouble, None);
     ///
     /// let log = info.history.as_ref().expect("saving puts the log there");
@@ -343,8 +343,8 @@ impl Editor {
 
     /// Ends the log at the document and puts it into [`Info::history`], together with a step
     /// for the names that changed in `info`. Then write the file with
-    /// [`octo::write`](fn@octobit_core::octo::write). Recording goes on afterwards. Without a
-    /// recording it does nothing, so a program can call it before every save.
+    /// [`write_octo`](Self::write_octo). Recording goes on afterwards. Without a recording it
+    /// does nothing, so a program can call it before every save.
     ///
     /// Returns what went wrong with the log, also in a call before that failed and had no
     /// events to report it, or `None`. Write the file in any case. If two things went wrong,
@@ -365,6 +365,38 @@ impl Editor {
         self.idle()?;
         let active = self.log.0.as_mut();
         Ok(active.and_then(|active| active.save(&mut self.document, info)))
+    }
+
+    /// Writes a file with the same bytes as [`octo::write`](fn@octobit_core::octo::write) with
+    /// [`document`](Self::document). It takes less time after a [`save_log`](Self::save_log)
+    /// that saved the log whole, because nothing has to go through all pixels to find out where
+    /// the log ends. It does not save the log itself, and works without a recording too.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`octo::write`](fn@octobit_core::octo::write).
+    ///
+    /// ```
+    /// use octobit_editor::Editor;
+    /// use octobit_editor::octobit_core::octo::history::Session;
+    /// use octobit_editor::octobit_core::octo::{self, Info};
+    /// use octobit_editor::octobit_core::{Document, Place};
+    ///
+    /// let mut editor = Editor::new(Document::new(8, 8)?);
+    /// let mut info = Info::default();
+    /// editor.start_recording(&info, Session::default())?;
+    /// editor.add_group("body", Place::Top)?;
+    ///
+    /// editor.save_log(&mut info)?;
+    /// let bytes = editor.write_octo(&info)?;
+    /// assert_eq!(bytes, octo::write(editor.document(), &info)?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn write_octo(&self, info: &Info) -> Result<Vec<u8>, OctoError> {
+        match &self.log.0 {
+            Some(active) => active.recorder.write(&self.document, info),
+            None => octobit_core::octo::write(&self.document, info),
+        }
     }
 
     /// Adds time to the delay of the next step in the log. Call it only if the user turned
@@ -488,12 +520,19 @@ mod tests {
         doc.add_frame(0)
     }
 
+    /// The editor writes the file that `octo::write` does.
+    fn same_file(editor: &Editor, info: &Info) {
+        let bytes = octo::write(editor.document(), info).unwrap();
+        assert_eq!(editor.write_octo(info).unwrap(), bytes);
+    }
+
     /// Saves the log, checks it against the document and returns the tools, or the sources
     /// where no tool made the step.
     fn labels(editor: &mut Editor, info: &mut Info) -> Vec<String> {
         assert_eq!(editor.save_log(info), Ok(None));
         let log = info.history.as_ref().unwrap();
         log.verify(editor.document(), info).unwrap();
+        same_file(editor, info);
         let segments = log.segments().map(Result::unwrap);
         let entries = segments.flat_map(|segment| segment.entries().collect::<Vec<_>>());
         entries
@@ -640,6 +679,7 @@ mod tests {
         stroke(&mut editor, 2);
         assert_eq!(editor.save_log(&mut info), Ok(BEHIND));
         assert!(editor.recording().unwrap().behind);
+        same_file(&editor, &info);
         assert_eq!(labels(&mut editor, &mut info), ["pencil", "pencil"]);
         assert!(!editor.recording().unwrap().behind);
         assert_eq!(editor.select_all().unwrap().log_trouble, None);
@@ -679,6 +719,7 @@ mod tests {
         failing::next(1);
         assert_eq!(editor.save_log(&mut info), Ok(BEHIND));
         let bytes = octo::write(editor.document(), &info).unwrap();
+        same_file(&editor, &info);
         let mut options = ReadOptions::default();
         options.allow_draft = true;
         let (doc, mut read) = octo::read(&bytes, &options).unwrap().into_parts();

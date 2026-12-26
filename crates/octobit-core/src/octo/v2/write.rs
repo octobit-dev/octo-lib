@@ -93,14 +93,16 @@ impl Sink for FileChunks {
 
 /// Writes a document and its info as a version 2 file.
 pub(crate) fn write(doc: &Document, info: &Info) -> Result<Vec<u8>, OctoError> {
-    write_within(doc, info, &LIMITS)
+    write_within(doc, info, &LIMITS, false)
 }
 
-/// Writes a document and its info as a version 2 file that stays within `limits`.
+/// Writes a document and its info as a version 2 file that stays within `limits`. `log_ends` is
+/// whether the caller knows that the log in `info` ends at the document.
 pub(super) fn write_within(
     doc: &Document,
     info: &Info,
     limits: &Limits,
+    log_ends: bool,
 ) -> Result<Vec<u8>, OctoError> {
     // The document never hands out u32::MAX, so its next id fits.
     let next_id = u32::try_from(doc.next_id()).map_err(|_| DocumentError::IdsExhausted)?;
@@ -127,7 +129,7 @@ pub(super) fn write_within(
     }
     // A log that does not end at this document gets a gap (spec/octo.md, section 6.2).
     let (log, gap) = match &info.history {
-        Some(log) => log.for_file(doc, info)?,
+        Some(log) => log.for_file(doc, info, log_ends)?,
         None => (&[][..], Vec::new()),
     };
     let mut unknown = list(info.unknown_chunks.len())?;

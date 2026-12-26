@@ -515,6 +515,19 @@ impl Editor {
         self.log = kept;
     }
 
+    /// Checks that the recorder writes the file that everybody else does, whatever it knows.
+    fn write(&self) {
+        let bytes = self.recorder.write(&self.doc, &self.info);
+        assert_eq!(bytes, octo::write(&self.doc, &self.info));
+        // Also with the log that the recorder has right now, which may miss entries.
+        let info = Info {
+            history: Some(self.recorder.log.clone()),
+            ..self.info.clone()
+        };
+        let bytes = self.recorder.write(&self.doc, &info);
+        assert_eq!(bytes, octo::write(&self.doc, &info));
+    }
+
     fn play(&mut self, op: &Action) {
         apply(&mut self.doc, op);
         let name = |n: usize| ["", "day", "night"][n % 3].to_owned();
@@ -582,8 +595,10 @@ fn play(ops: &[(Action, bool)], transparent: Option<u8>, alone: bool) -> Editor 
     let mut editor = Editor::new(doc, alone);
     for (op, record) in ops {
         editor.play(op);
+        editor.write();
         if *record {
             editor.record();
+            editor.write();
         }
     }
     editor.save();

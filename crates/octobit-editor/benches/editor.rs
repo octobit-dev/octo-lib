@@ -339,6 +339,9 @@ mod log {
                 editor.save_log(&mut info).unwrap();
             });
         });
+        group.bench_function("write the file", |b| {
+            b.iter(|| black_box(editor.write_octo(&info).unwrap()));
+        });
         group.finish();
     }
 

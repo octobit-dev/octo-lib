@@ -980,6 +980,8 @@ mod recording {
         prop_assert_eq!(editor.save_log(info), Ok(None));
         let log = info.history.as_ref().unwrap();
         prop_assert_eq!(log.verify(editor.document(), info), Ok(()));
+        let bytes = octo::write(editor.document(), info);
+        prop_assert_eq!(editor.write_octo(info), bytes);
         Ok(())
     }
 

@@ -118,12 +118,12 @@ proptest! {
         info in info(),
         limits in limits(),
     ) {
-        let full = write_within(&doc, &info, &LIMITS).unwrap();
+        let full = write_within(&doc, &info, &LIMITS, false).unwrap();
         let (read_doc, read_info) = read_within(&full, &DRAFTS, &LIMITS).unwrap();
         prop_assert_eq!(&read_info, &info);
-        prop_assert_eq!(&write_within(&read_doc, &read_info, &LIMITS).unwrap(), &full);
+        prop_assert_eq!(&write_within(&read_doc, &read_info, &LIMITS, false).unwrap(), &full);
 
-        match write_within(&doc, &info, &limits) {
+        match write_within(&doc, &info, &limits, false) {
             Ok(bytes) => {
                 prop_assert_eq!(&bytes, &full);
                 let again = read_within(&bytes, &DRAFTS, &limits);
@@ -149,11 +149,11 @@ fn every_string_the_writer_writes_counts() {
         meta: [("ij".to_owned(), "klm".to_owned())].into(),
         ..Info::default()
     };
-    let bytes = write_within(&doc, &info, &LIMITS).unwrap();
+    let bytes = write_within(&doc, &info, &LIMITS, false).unwrap();
     for strings in 0..=14 {
         let limits = Limits { strings, ..LIMITS };
         let expected = (strings < 13).then_some(OctoError::Limit(Limit::Strings));
-        assert_eq!(write_within(&doc, &info, &limits).err(), expected);
+        assert_eq!(write_within(&doc, &info, &limits, false).err(), expected);
         assert_eq!(read_within(&bytes, &DRAFTS, &limits).err(), expected);
     }
 }
@@ -167,7 +167,7 @@ fn strings_that_are_dropped_count() {
         out.extend_from_slice(text.as_bytes());
     };
     let doc = build(1, &[]);
-    let bytes = write_within(&doc, &Info::default(), &LIMITS).unwrap();
+    let bytes = write_within(&doc, &Info::default(), &LIMITS, false).unwrap();
     let palette_id = doc.model().palette_id;
 
     // A palette without a name, with one color and the ramp "ab" of that color.

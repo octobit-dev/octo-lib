@@ -196,11 +196,11 @@ impl Log {
         Ok(Self { chunks })
     }
 
-    /// Starts a log at a document. The first step is then made on this document.
-    fn new(doc: &Document, info: &Info) -> Result<Self, OctoError> {
-        Ok(Self {
-            chunks: keyframe(doc, info, 0, Margins::Kept, KEYFRAME_PART)?,
-        })
+    /// Starts a log at a document. The first step is then made on this document. Returns the log
+    /// with the hash that its first segment has.
+    fn new(doc: &Document, info: &Info) -> Result<(Self, Hash), OctoError> {
+        let (chunks, hash) = first_keyframe(doc, info, 0)?;
+        Ok((Self { chunks }, hash))
     }
 
     /// Adds a segment with these entries, to build logs that a recorder would not write. The
@@ -281,16 +281,27 @@ impl Log {
     /// a keyframe if the log does not end at the document. A log whose end cannot be read or
     /// that claims impossible lengths is stored as it is. A sound log without room for the
     /// gap loses its start, as compaction does (spec/octo.md, section 6.4).
-    pub(super) fn for_file(&self, doc: &Document, info: &Info) -> Result<FileLog<'_>, OctoError> {
+    ///
+    /// `ends` is whether the caller knows that the log ends at the document. Then nothing is
+    /// hashed.
+    pub(super) fn for_file(
+        &self,
+        doc: &Document,
+        info: &Info,
+        ends: bool,
+    ) -> Result<FileLog<'_>, OctoError> {
         let as_it_is = Ok((&self.chunks[..], Vec::new()));
         if !self.has_valid_lengths() {
+            return as_it_is;
+        }
+        // A reader counts the chunks of the log together with the unknown ones.
+        let most = caps().chunks.saturating_sub(info.unknown_chunks.len());
+        if ends && self.chunks.len() <= most {
             return as_it_is;
         }
         let Some(end) = readable(self.end_state())? else {
             return as_it_is;
         };
-        // A reader counts the chunks of the log together with the unknown ones.
-        let most = caps().chunks.saturating_sub(info.unknown_chunks.len());
         if end == Some(state_hash(doc, info)?) && self.chunks.len() <= most {
             return as_it_is;
         }
@@ -976,7 +987,35 @@ fn keyframe(
     margins: Margins,
     max: usize,
 ) -> Result<Vec<Arc<OutChunk>>, OctoError> {
-    struct Stream {
+    build_keyframe(doc, info, step, margins, max, |_| {})
+}
+
+/// Builds the keyframe that a log starts with, and the hash that its first segment has. The hash
+/// is of the raw parts, so taking it here saves inflating them again.
+fn first_keyframe(
+    doc: &Document,
+    info: &Info,
+    step: u64,
+) -> Result<(Vec<Arc<OutChunk>>, Hash), OctoError> {
+    let mut hash = Sha256::new();
+    let chunks = build_keyframe(doc, info, step, Margins::Kept, KEYFRAME_PART, |raw| {
+        hash.update(raw);
+    })?;
+    Ok((chunks, hash.finalize().into()))
+}
+
+/// Builds a keyframe as [`keyframe`] does and gives its raw bytes to `seen`. Generic, so a
+/// WebAssembly module that never takes the hash has no code for it.
+fn build_keyframe<F: FnMut(&[u8])>(
+    doc: &Document,
+    info: &Info,
+    step: u64,
+    margins: Margins,
+    max: usize,
+    seen: F,
+) -> Result<Vec<Arc<OutChunk>>, OctoError> {
+    struct Stream<F> {
+        seen: F,
         step: u64,
         max: usize,
         parts: Vec<Arc<OutChunk>>,
@@ -984,7 +1023,7 @@ fn keyframe(
         chunks: usize,
         deflater: Deflater,
     }
-    impl Stream {
+    impl<F: FnMut(&[u8])> Stream<F> {
         fn end_part(&mut self, more: bool) -> Result<(), OctoError> {
             let mut header = Out::default();
             header.reserve(KeyframeHeader::LEN)?;
@@ -993,13 +1032,14 @@ fn keyframe(
             header.u16(MINOR);
             header.u16(if more { FLAG_MORE } else { 0 });
             let parts = [&header.bytes[..], &self.part[..]];
+            parts.iter().for_each(|part| (self.seen)(part));
             let chunk = OutChunk::deflated(HKEY, &parts, &mut self.deflater)?;
             push(&mut self.parts, shared(chunk)?)?;
             self.part.clear();
             Ok(())
         }
     }
-    impl Sink for Stream {
+    impl<F: FnMut(&[u8])> Sink for Stream<F> {
         fn chunk(&mut self, tag: Tag, _: write::Entry, parts: &[&[u8]]) -> Result<(), OctoError> {
             self.chunks += 1;
             if self.chunks > LIMITS.chunks {
@@ -1014,6 +1054,7 @@ fn keyframe(
     }
     let next_id = u32::try_from(doc.next_id()).map_err(|_| DocumentError::IdsExhausted)?;
     let mut stream = Stream {
+        seen,
         step,
         max,
         parts: Vec::new(),

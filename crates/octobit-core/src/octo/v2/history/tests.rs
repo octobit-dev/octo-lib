@@ -52,7 +52,7 @@ struct Script {
 
 impl Script {
     fn new(doc: &Document) -> Self {
-        let log = Log::new(doc, &Info::default()).unwrap();
+        let log = Log::new(doc, &Info::default()).unwrap().0;
         Self {
             doc: doc.clone(),
             info: Info::default(),
@@ -691,7 +691,9 @@ fn documents_stay_within_the_limits_of_a_file() {
 
 #[test]
 fn append_checks_sessions_and_limits() {
-    let mut log = Log::new(&Document::new(4, 4).unwrap(), &Info::default()).unwrap();
+    let mut log = Log::new(&Document::new(4, 4).unwrap(), &Info::default())
+        .unwrap()
+        .0;
     let session = || Entry::Session(Session::default());
     let error = |reason| {
         Err(OctoError::Malformed {
@@ -928,7 +930,7 @@ proptest! {
             ..Session::default()
         };
         let entries: Vec<Entry> = [Entry::Session(session)].into_iter().chain(entries).collect();
-        let mut log = Log::new(&Document::new(4, 4).unwrap(), &Info::default()).unwrap();
+        let mut log = Log::new(&Document::new(4, 4).unwrap(), &Info::default()).unwrap().0;
         log.append(&entries).unwrap();
         let segment = log.segments().next().unwrap().unwrap();
         let read: Vec<Entry> = segment.entries().map(Result::unwrap).collect();
@@ -1215,7 +1217,7 @@ fn notes_at_the_end_do_not_count() {
         assert!(log.ends_at(&r.doc, &r.info).unwrap());
         assert_eq!(log.tail().unwrap().closed, Some(true));
         log.verify(&r.doc, &r.info).unwrap();
-        let (kept, new) = log.for_file(&r.doc, &r.info).unwrap();
+        let (kept, new) = log.for_file(&r.doc, &r.info, false).unwrap();
         assert_eq!((kept, new.len()), (&log.chunks[..], 0));
         // Recording goes on without a gap, and a change that nobody recorded is one.
         let mut info = r.info.clone();
@@ -1223,7 +1225,7 @@ fn notes_at_the_end_do_not_count() {
         let mut doc = r.doc.clone();
         let mut recorder = Recorder::new(&doc, &info).unwrap();
         doc.set_opacity(INK, 9).unwrap();
-        let (kept, new) = log.for_file(&doc, &info).unwrap();
+        let (kept, new) = log.for_file(&doc, &info, false).unwrap();
         let marked = Log {
             chunks: [kept, &new].concat(),
         };
@@ -1259,7 +1261,7 @@ fn notes_at_the_end_do_not_count() {
     add_note(&mut log);
     assert_eq!(log.tail().unwrap().closed, Some(false));
     assert!(!log.ends_at(&r.doc, &r.info).unwrap());
-    let mut log = Log::new(&r.doc, &r.info).unwrap();
+    let mut log = Log::new(&r.doc, &r.info).unwrap().0;
     add_note(&mut log);
     assert_eq!(log.tail().unwrap().closed, None);
     assert!(log.ends_at(&r.doc, &r.info).unwrap());
@@ -1280,7 +1282,7 @@ fn signatures_do_not_split_the_last_keyframe() {
     }
     log.verify(&r.doc, &r.info).unwrap();
     assert!(log.ends_at(&r.doc, &r.info).unwrap());
-    let (kept, new) = log.for_file(&r.doc, &r.info).unwrap();
+    let (kept, new) = log.for_file(&r.doc, &r.info, false).unwrap();
     assert_eq!((kept, new.len()), (&log.chunks[..], 0));
     // Another keyframe replaces all parts.
     log.set_keyframe(&r.doc, &r.info).unwrap();
@@ -1712,7 +1714,7 @@ fn a_log_at_the_chunk_cap_can_be_written_again() {
         let mut log = r.log.clone();
         log.chunks.resize(len, signature.clone());
         info.history = Some(log);
-        write::write_within(doc, &info, limits)
+        write::write_within(doc, &info, limits, false)
     };
     let mut doc = r.doc.clone();
     doc.set_opacity(INK, 9).unwrap();
@@ -2334,4 +2336,166 @@ fn files_with_history_without_memory_are_errors() {
 
 fn is_memory_fault(error: &HistoryError) -> bool {
     matches!(&error.reason, HistoryFault::Invalid(error) if error.is_out_of_memory())
+}
+
+/// Whatever the recorder knows or misses, it writes the file that `octo::write` does. It takes
+/// the short way only when its log is saved and ends at the document.
+#[test]
+fn a_recorder_writes_the_same_file_in_every_state() {
+    let check = |recorder: &Recorder, doc: &Document, info: &Info, saved: bool| {
+        assert_eq!(recorder.has_saved(doc, info), saved);
+        let bytes = recorder.write(doc, info).unwrap();
+        assert_eq!(bytes, crate::octo::write(doc, info).unwrap());
+        let (read, read_info) = read_draft(&bytes).unwrap();
+        if let Some(log) = &read_info.history {
+            log.verify(&read, &read_info).unwrap();
+        }
+        for once in [true, false] {
+            for count in 0.. {
+                match failing::after(count, once, || recorder.write(doc, info)) {
+                    Ok(again) => {
+                        assert_eq!(again, bytes);
+                        break;
+                    }
+                    Err(error) => assert!(error.is_out_of_memory(), "{error:?}"),
+                }
+            }
+        }
+    };
+    let record = |recorder: &mut Recorder, doc: &mut Document, info: &Info| {
+        recorder.record(doc, info, Source::Tool, "pencil").unwrap();
+    };
+    let mut doc = Document::with_palette(8, 8, palette(9), Some(0)).unwrap();
+    let layer = doc.add_layer("ink", Place::Top, PixelFormat::Indexed);
+    layer.unwrap();
+    let mut info = Info::default();
+    let mut recorder = Recorder::new(&doc, &info).unwrap();
+    // Nothing is saved yet.
+    check(&recorder, &doc, &info, false);
+    recorder.save(&mut doc, &mut info).unwrap();
+    check(&recorder, &doc, &info, true);
+    draw(&mut doc, 8, 1);
+    check(&recorder, &doc, &info, false);
+    record(&mut recorder, &mut doc, &info);
+    check(&recorder, &doc, &info, false);
+    recorder.save(&mut doc, &mut info).unwrap();
+    check(&recorder, &doc, &info, true);
+
+    // The info changes: what the log records, what it does not, and the log itself.
+    info.name = "day".to_owned();
+    check(&recorder, &doc, &info, false);
+    info.name.clear();
+    info.color_names = vec![None, Some("ink".to_owned())];
+    check(&recorder, &doc, &info, false);
+    // Names without a color are not in a file.
+    info.color_names = vec![None; 20];
+    info.meta.insert("k".to_owned(), "v".to_owned());
+    check(&recorder, &doc, &info, true);
+    let log = info.history.take();
+    check(&recorder, &doc, &info, false);
+    let mut other = Recorder::new(&doc, &info).unwrap();
+    other.save(&mut doc, &mut info).unwrap();
+    check(&recorder, &doc, &info, false);
+    info.history = log;
+
+    // The document changes behind its back, and comes back to the same state.
+    let saved = doc.clone();
+    draw(&mut doc, 8, 2);
+    check(&recorder, &doc, &info, false);
+    doc.undo().unwrap();
+    check(&recorder, &doc, &info, true);
+    doc.set_history_limit(0);
+    doc.clear_history();
+    check(&recorder, &doc, &info, true);
+    doc.set_frame_duration(0, 70).unwrap();
+    check(&recorder, &doc, &info, false);
+    doc = saved;
+    doc.begin_step();
+    draw(&mut doc, 8, 3);
+    check(&recorder, &doc, &info, false);
+    doc.cancel_step().unwrap();
+    check(&recorder, &doc, &info, true);
+
+    // Behind: the call without memory did not get the step into the log.
+    draw(&mut doc, 8, 4);
+    let error = failing::after(0, true, || {
+        recorder.record(&mut doc, &info, Source::Tool, "pencil")
+    });
+    assert!(is_memory(error) && !recorder.status().lost);
+    check(&recorder, &doc, &info, false);
+    let error = failing::after(0, false, || recorder.save(&mut doc, &mut info));
+    assert!(is_memory(error));
+    check(&recorder, &doc, &info, false);
+
+    // A save that stops anywhere, also between the checkpoint and the segment with it.
+    for count in 0.. {
+        let (mut recorder, mut info) = (recorder.clone(), info.clone());
+        let result = failing::after(count, false, || recorder.save(&mut doc, &mut info));
+        let saved = !is_memory(result);
+        info.history = Some(recorder.log.clone());
+        assert!(!saved || recorder.has_saved(&doc, &info));
+        let bytes = recorder.write(&doc, &info).unwrap();
+        assert_eq!(bytes, crate::octo::write(&doc, &info).unwrap());
+        if saved {
+            break;
+        }
+    }
+
+    // Lost, and then a gap.
+    doc.clear_history();
+    draw(&mut doc, 8, 5);
+    doc.clear_history();
+    for count in 0.. {
+        let mut recorder = recorder.clone();
+        let error = failing::after(count, false, || {
+            recorder.record(&mut doc, &info, Source::Tool, "pencil")
+        });
+        assert!(is_memory(error));
+        if recorder.status().lost {
+            check(&recorder, &doc, &info, false);
+            break;
+        }
+    }
+    record(&mut recorder, &mut doc, &info);
+    assert_eq!(recorder.status().gaps, 1);
+    check(&recorder, &doc, &info, false);
+    recorder.save(&mut doc, &mut info).unwrap();
+    check(&recorder, &doc, &info, true);
+
+    // A full log starts over.
+    let _caps = LowCaps::set(Caps {
+        chunks: recorder.log.chunks.len(),
+        ..CAPS
+    });
+    draw(&mut doc, 8, 6);
+    recorder.save(&mut doc, &mut info).unwrap();
+    assert_eq!(recorder.status().restarts, 1);
+    check(&recorder, &doc, &info, true);
+    // The first segment after that goes on from the hash that came with the keyframe.
+    draw(&mut doc, 8, 7);
+    record(&mut recorder, &mut doc, &info);
+    recorder.save(&mut doc, &mut info).unwrap();
+    check(&recorder, &doc, &info, true);
+    // Unknown chunks count together with those of the log, so one more leaves it no room.
+    let _caps = LowCaps::set(Caps {
+        chunks: recorder.log.chunks.len(),
+        ..CAPS
+    });
+    info.unknown_chunks.push((*b"teSt", Vec::new()));
+    check(&recorder, &doc, &info, true);
+}
+
+/// The hash that comes with a new log is the one of its keyframe, also in several parts.
+#[test]
+fn a_new_log_knows_its_hash() {
+    let doc = Document::new(8, 8).unwrap();
+    let info = Info::default();
+    let (log, hash) = Log::new(&doc, &info).unwrap();
+    assert_eq!(hash, log.tail().unwrap().hash);
+    let mut hash = Sha256::new();
+    let parts = build_keyframe(&doc, &info, 7, Margins::Kept, 1, |raw| hash.update(raw)).unwrap();
+    assert!(parts.len() > 2);
+    assert_eq!(parts, keyframe(&doc, &info, 7, Margins::Kept, 1).unwrap());
+    let hash: Hash = hash.finalize().into();
+    assert_eq!(hash, Log { chunks: parts }.tail().unwrap().hash);
 }

@@ -97,6 +97,7 @@ fn saved(editor: &Editor, info: &Info) -> Vec<String> {
     let log = info.history.as_ref().unwrap();
     log.verify(editor.document(), info).unwrap();
     let bytes = octo::write(editor.document(), info).unwrap();
+    assert_eq!(editor.write_octo(info).unwrap(), bytes);
     let (_, read) = read(&bytes);
     assert_eq!(read.history, info.history);
     shape(log)
@@ -316,6 +317,20 @@ fn without_recording_nothing_happens() {
     drag(&mut editor, (0, 0), (3, 3));
     editor.save_log(&mut info).unwrap();
     assert_eq!(info.history, None);
+    let bytes = octo::write(editor.document(), &info);
+    assert_eq!(editor.write_octo(&info), bytes);
+    // An edit after a save is missing in the log of the info, so both mark a gap.
+    editor.start_recording(&info, Session::default()).unwrap();
+    editor.save_log(&mut info).unwrap();
+    drag(&mut editor, (1, 0), (3, 7));
+    let bytes = octo::write(editor.document(), &info);
+    assert_eq!(editor.write_octo(&info), bytes);
+    // During a stroke too.
+    editor.save_log(&mut info).unwrap();
+    editor.pointer_down((0, 0), NONE).unwrap();
+    editor.pointer_move((5, 0), NONE).unwrap();
+    let bytes = octo::write(editor.document(), &info);
+    assert_eq!(editor.write_octo(&info), bytes);
 }
 
 #[test]
