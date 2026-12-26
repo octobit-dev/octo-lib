@@ -1,7 +1,7 @@
 //! Recording a log next to the document it describes.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::super::container::{Out, OutChunk};
@@ -748,9 +748,10 @@ impl Recorder {
         if doc.history().offset_of(at).is_none() {
             // The document undid steps and then went another way, so its history does not
             // have the last steps of the log any more.
-            room(&[(doc.history().states().count(), 32)])?;
-            let line: BTreeSet<u64> = doc.history().states().collect();
-            let known = |step: &Logged| line.contains(&step.from);
+            // The states are in order. A set of them would take more code in WebAssembly.
+            let mut line = memory::list(doc.history().states().count())?;
+            line.extend(doc.history().states());
+            let known = |step: &Logged| line.binary_search(&step.from).is_ok();
             let steps = self.undo.iter().rev().position(known).ok_or(Stop::Gap)?;
             for _ in 0..=steps {
                 self.undo_entry()?;

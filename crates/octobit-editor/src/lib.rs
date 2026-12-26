@@ -514,11 +514,13 @@ impl Editor {
                 before,
                 shown: None,
             });
-            let result = ed.forward(events, |tool, ctx| tool.pointer_down(ctx, point, modifiers));
+            let result = ed.forward(events, &mut |tool, ctx| {
+                tool.pointer_down(ctx, point, modifiers)
+            });
             if result.is_err() {
                 // A tool that failed halfway gets the chance to take back what it began.
                 if ed.tool.is_active() {
-                    let _ = ed.forward(events, |tool, ctx| tool.cancel(ctx));
+                    let _ = ed.forward(events, &mut |tool, ctx| tool.cancel(ctx));
                 }
                 // Nothing was queued yet, so ending the stroke here loses no edit.
                 ed.end_stroke(events, None);
@@ -540,7 +542,9 @@ impl Editor {
         modifiers: Modifiers,
     ) -> Result<Events, EditorError> {
         self.track(|ed, events| {
-            ed.forward(events, |tool, ctx| tool.pointer_move(ctx, point, modifiers))
+            ed.forward(events, &mut |tool, ctx| {
+                tool.pointer_move(ctx, point, modifiers)
+            })
         })
     }
 
@@ -558,7 +562,9 @@ impl Editor {
         modifiers: Modifiers,
     ) -> Result<Events, EditorError> {
         self.track(|ed, events| {
-            ed.forward(events, |tool, ctx| tool.pointer_up(ctx, point, modifiers))
+            ed.forward(events, &mut |tool, ctx| {
+                tool.pointer_up(ctx, point, modifiers)
+            })
         })
     }
 
@@ -571,7 +577,7 @@ impl Editor {
     /// take the stroke back, and [`EditorError::Buffer`] when a list of the editor does not
     /// fit in memory; the stroke stays and the queued edits wait.
     pub fn cancel(&mut self) -> Result<Events, EditorError> {
-        self.track(|ed, events| ed.forward(events, |tool, ctx| tool.cancel(ctx)))
+        self.track(|ed, events| ed.forward(events, &mut |tool, ctx| tool.cancel(ctx)))
     }
 
     /// Takes back the last step of this editor's user: a stroke, an edit, a selection
@@ -968,6 +974,15 @@ impl Editor {
         &mut self,
         f: impl FnOnce(&mut Self, &mut Events) -> Result<(), EditorError>,
     ) -> Result<Events, EditorError> {
+        let before = self.begin()?;
+        let mut events = Events::default();
+        let result = f(self, &mut events);
+        self.finish(&before, events, result)
+    }
+
+    /// The part of [`track`](Self::track) before `f`. It is apart, as [`finish`](Self::finish)
+    /// is, so that not every caller has a copy.
+    fn begin(&mut self) -> Result<State, EditorError> {
         // A step beyond the limit goes in before the oldest one is dropped.
         let steps = self.queue.len().saturating_add(1).min(self.limit).max(1);
         let too_large = BufferError::TooLarge {
@@ -977,9 +992,16 @@ impl Editor {
         if self.undo.try_reserve(steps).is_err() || self.redo.try_reserve(1).is_err() {
             return Err(too_large.into());
         }
-        let before = self.state();
-        let mut events = Events::default();
-        let result = f(self, &mut events);
+        Ok(self.state())
+    }
+
+    /// The part of [`track`](Self::track) after `f`.
+    fn finish(
+        &mut self,
+        before: &State,
+        mut events: Events,
+        result: Result<(), EditorError>,
+    ) -> Result<Events, EditorError> {
         // During a stroke only the tool writes, and it cannot remove a layer or a frame.
         if self.stroke.is_none() {
             self.fix_active();
@@ -1016,7 +1038,7 @@ impl Editor {
     fn forward(
         &mut self,
         events: &mut Events,
-        f: impl FnOnce(&mut dyn Tool, &mut Context<'_>) -> Result<Update, ToolError>,
+        f: &mut dyn FnMut(&mut dyn Tool, &mut Context<'_>) -> Result<Update, ToolError>,
     ) -> Result<(), EditorError> {
         let Some((layer, frame, color)) = self.stroke.as_ref().map(|s| (s.layer, s.frame, s.color))
         else {

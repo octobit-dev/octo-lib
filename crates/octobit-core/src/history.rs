@@ -880,10 +880,12 @@ impl History {
         self.undo.back().map_or(self.base, |step| step.state)
     }
 
-    /// Returns the numbers of the states that undo and redo reach.
+    /// Returns the numbers of the states that undo and redo reach, from the lowest to the
+    /// highest: a step gets a higher number than those before it.
     #[cfg(feature = "octo")]
     pub(crate) fn states(&self) -> impl Iterator<Item = u64> + '_ {
-        let steps = self.undo.iter().chain(&self.redo);
+        // The step that redo makes next is the last one in the list.
+        let steps = self.undo.iter().chain(self.redo.iter().rev());
         std::iter::once(self.base).chain(steps.map(|step| step.state))
     }
 

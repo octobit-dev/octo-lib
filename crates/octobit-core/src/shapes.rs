@@ -674,7 +674,8 @@ impl Polygon {
         if self.style == Style::Fill {
             self.inside_runs(y, &mut runs);
         }
-        runs.sort_unstable();
+        // By a key, as the other lists, so that WebAssembly gets less code for sorting.
+        runs.sort_unstable_by_key(|&run| run);
         // Merge runs that overlap or touch, in place.
         let mut merged = 0;
         for i in 0..runs.len() {

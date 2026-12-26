@@ -331,12 +331,16 @@ impl State {
         // A selection starts on a canvas of at most 65535 pixels a side, so its corners fit.
         let word = |at: i64| i32::try_from(at).unwrap_or(i32::MAX).cast_unsigned();
         let len = loops.iter().map(|points| 1 + 2 * points.len()).sum();
-        let words = loops.iter().flat_map(|points| {
-            let count = u32::try_from(points.len()).unwrap_or(u32::MAX);
-            let corners = points.iter().flat_map(move |&(x, y)| [word(x), word(y)]);
-            std::iter::once(count).chain(corners)
-        });
-        put_words(&mut self.word_output, words, len)
+        let words = &mut self.word_output;
+        words.clear();
+        reserve(words, len)?;
+        for points in &loops {
+            words.push(u32::try_from(points.len()).unwrap_or(u32::MAX));
+            for &(x, y) in points {
+                words.extend([word(x), word(y)]);
+            }
+        }
+        super::output_len(words)
     }
 
     /// Puts one byte per pixel of a rectangle of the canvas into the output, 1 for selected

@@ -2499,3 +2499,66 @@ fn a_new_log_knows_its_hash() {
     let hash: Hash = hash.finalize().into();
     assert_eq!(hash, Log { chunks: parts }.tail().unwrap().hash);
 }
+
+/// Plays steps (`s`), undos (`-`), redos (`+`) and calls of `record` (`r`) on a document with
+/// `before` steps. Returns the gaps and the steps in the log.
+fn forgetful(before: usize, acts: &str) -> (u64, u64) {
+    let mut doc = Document::new(4, 4).unwrap();
+    let step = |doc: &mut Document| {
+        doc.add_group("a", Place::Top).unwrap();
+    };
+    (0..before).for_each(|_| step(&mut doc));
+    let mut info = Info::default();
+    let mut recorder = Recorder::new(&doc, &info).unwrap();
+    for act in acts.chars() {
+        match act {
+            's' => step(&mut doc),
+            '-' => drop(doc.undo().unwrap()),
+            '+' => drop(doc.redo().unwrap()),
+            _ => recorder
+                .record(&mut doc, &info, Source::Script, "")
+                .unwrap(),
+        }
+    }
+    recorder.save(&mut doc, &mut info).unwrap();
+    let log = info.history.as_ref().unwrap();
+    log.verify(&doc, &info).unwrap();
+    (recorder.status().gaps, log.last_step().unwrap())
+}
+
+/// The document made steps that nobody recorded, took them back and is before the last
+/// step of the log. Its history still has the way there.
+#[test]
+fn undone_steps_that_nobody_recorded_are_no_gap() {
+    // The second step here takes back the one from before the recording.
+    assert_eq!(forgetful(1, "sr-s--r"), (0, 2));
+    assert_eq!(forgetful(3, "sr-s---r"), (0, 3));
+}
+
+proptest! {
+    /// However often `record` is forgotten, a document that keeps its undo steps has no gap in
+    /// its log. Only one that goes back to before the recording and then another way does.
+    #[test]
+    fn a_forgotten_record_is_no_gap(
+        before in 0..4usize,
+        acts in proptest::collection::vec(prop_oneof![
+            3 => Just('s'), 4 => Just('-'), 2 => Just('+'), 1 => Just('r'),
+        ], 0..40),
+    ) {
+        let (mut undo, mut redo) = (before, 0);
+        let mut played = String::new();
+        for act in acts {
+            match act {
+                // This would leave the line that the log is on.
+                's' if undo < before => continue,
+                's' => (undo, redo) = (undo + 1, 0),
+                '-' if undo > 0 => (undo, redo) = (undo - 1, redo + 1),
+                '+' if redo > 0 => (undo, redo) = (undo + 1, redo - 1),
+                'r' => {}
+                _ => continue,
+            }
+            played.push(act);
+        }
+        prop_assert_eq!(forgetful(before, &played).0, 0, "{}", played);
+    }
+}

@@ -1,6 +1,6 @@
 //! What one editor call changed.
 
-use std::collections::{BTreeMap, HashSet, TryReserveError};
+use std::collections::{BTreeMap, TryReserveError};
 
 use octobit_core::{Change, Document, DocumentError, Rect};
 
@@ -240,9 +240,12 @@ fn add_keyed(out: &mut Vec<Keyed>, doc: &Document, changes: Vec<Change>) {
 
 /// Returns the changes with the frames where they are in `doc` now, as [`valid`] does.
 fn resolve(doc: &Document, keyed: Vec<Keyed>) -> Vec<Change> {
-    let frames: BTreeMap<u64, usize> = (0..doc.frame_count())
-        .filter_map(|frame| Some((doc.frame_key(frame)?, frame)))
-        .collect();
+    let mut frames = BTreeMap::new();
+    for frame in 0..doc.frame_count() {
+        if let Some(key) = doc.frame_key(frame) {
+            frames.insert(key, frame);
+        }
+    }
     let changes = keyed
         .into_iter()
         .filter_map(|Keyed { mut change, key }| {
@@ -297,23 +300,30 @@ fn merge(changes: Vec<Change>) -> Vec<Change> {
         return changes;
     }
     let mut out: Vec<Change> = Vec::with_capacity(changes.len());
-    let mut pixels: BTreeMap<(u32, usize), usize> = BTreeMap::new();
-    // Only asked for membership, so the hash order never shows.
-    let mut seen: HashSet<Change> = HashSet::new();
+    // Where the changes with a layer are in `out`, by kind, layer and frame.
+    let mut places: BTreeMap<(u8, u32, usize), usize> = BTreeMap::new();
+    // The others, of which there are only a few kinds.
+    let mut whole: Vec<Change> = Vec::new();
     for change in changes {
-        if let Change::Pixels { layer, frame, rect } = change {
-            match pixels
-                .get(&(layer.get(), frame))
-                .and_then(|&i| out.get_mut(i))
-            {
-                Some(Change::Pixels { rect: joined, .. }) => *joined = union(*joined, rect),
-                _ => {
-                    pixels.insert((layer.get(), frame), out.len());
+        let key = match change {
+            Change::Pixels { layer, frame, .. } => (0, layer.get(), frame),
+            Change::Cel { layer, frame } => (1, layer.get(), frame),
+            Change::Layer(layer) => (2, layer.get(), 0),
+            _ => {
+                if !whole.contains(&change) {
+                    whole.push(change);
                     out.push(change);
                 }
+                continue;
             }
-        } else if seen.insert(change) {
-            out.push(change);
+        };
+        let place = *places.entry(key).or_insert(out.len());
+        match (out.get_mut(place), change) {
+            (None, _) => out.push(change),
+            (Some(Change::Pixels { rect: joined, .. }), Change::Pixels { rect, .. }) => {
+                *joined = union(*joined, rect);
+            }
+            _ => {}
         }
     }
     out
