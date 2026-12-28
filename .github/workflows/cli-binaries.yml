@@ -28,7 +28,9 @@ jobs:
           # Linux builds on 22.04 link against glibc 2.35, so they run on 22.04 and newer.
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          # GitHub has few Intel Macs, and a job can wait for one until it is cancelled. The Arm
+          # runner builds this target too and runs the binary through Rosetta.
+          - { os: macos-15, target: x86_64-apple-darwin }
           - { os: macos-15, target: aarch64-apple-darwin }
           - { os: windows-2025, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
