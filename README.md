@@ -7,7 +7,7 @@
 
 A deterministic pixel art engine in Rust. One codebase for the browser (WebAssembly), Python, native apps and the `octo` command-line tool.
 
-Status: early development, milestone M2. The design document, roadmap and decision log are in [docs.md](docs.md), and changes in [CHANGELOG.md](CHANGELOG.md).
+Status: early development, milestone M2. The design document, roadmap and decision log are in [docs.md](https://github.com/octobit-dev/octo-lib/blob/main/docs.md), and changes in [CHANGELOG.md](https://github.com/octobit-dev/octo-lib/blob/main/CHANGELOG.md).
 
 ## Crates
 
@@ -40,11 +40,11 @@ It holds colors with sRGB, linear RGB, OKLab and OKLCH conversions, palettes, in
 
 `octobit-editor` puts the document, the tools, the color, the active layer and frame and the selection behind one `Editor`. A shell forwards pointer events and commands such as undo or select all, and redraws the rectangles each call returns. Selection changes are undo steps too: `cargo add octobit-editor`.
 
-The `octo` command line tool lints PNG files with text, JSON, SARIF or GitHub Actions output, converts PNG, palette and `.octo` files, and exports upscaled images, sprite sheets and GIFs: `cargo install octobit-cli`. See [its README](crates/octobit-cli/README.md).
+The `octo` command line tool lints PNG files with text, JSON, SARIF or GitHub Actions output, converts PNG, palette and `.octo` files, and exports upscaled images, sprite sheets and GIFs: `cargo install octobit-cli`. See [its README](https://github.com/octobit-dev/octo-lib/blob/main/crates/octobit-cli/README.md).
 
-For browsers and Node, the npm package `@octobit-dev/lib` holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines, and in `@octobit-dev/lib/document` layered documents and `.octo` files: `npm install @octobit-dev/lib`. See [its README](crates/octobit-wasm/npm/README.md).
+For browsers and Node, the npm package `@octobit-dev/lib` holds canvas buffers, PNG, photo to template, canvas masks, palette files, template progress and lines, and in `@octobit-dev/lib/document` layered documents and `.octo` files: `npm install @octobit-dev/lib`. See [its README](https://github.com/octobit-dev/octo-lib/blob/main/crates/octobit-wasm/npm/README.md).
 
-For Python, the package `octobit` holds palettes and canvases as NumPy arrays, replay of pixel change streams, color regions, lint rules, masks and templates: `pip install octobit`. See [its README](crates/octobit-py/README.md).
+For Python, the package `octobit` holds palettes and canvases as NumPy arrays, replay of pixel change streams, color regions, lint rules, masks and templates: `pip install octobit`. See [its README](https://github.com/octobit-dev/octo-lib/blob/main/crates/octobit-py/README.md).
 
 ## Build
 
@@ -82,6 +82,6 @@ Golden-image tests compare results with PNG files in `tests/golden/`. When a cha
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/octobit-dev/octo-lib/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/octobit-dev/octo-lib/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

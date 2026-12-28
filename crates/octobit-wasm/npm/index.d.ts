@@ -230,7 +230,8 @@ export class Canvas {
   /**
    * Sets pixels from a flat list of x, y and palette index for every pixel. Either every
    * change is valid and applied, or the call throws and nothing changes. Returns the rectangle
-   * around the listed pixels, or `null` for an empty list.
+   * around the listed pixels, or `null` for an empty list. For a few pixels far apart on a
+   * large canvas, drawing each pixel is faster than drawing that rectangle.
    */
   apply(changes: ArrayLike<number>): Rect | null;
 
@@ -240,7 +241,7 @@ export class Canvas {
    */
   rgba(rect?: Rect): Uint8ClampedArray<ArrayBuffer>;
 
-  /** Returns the palette indices, row by row, as a view. */
+  /** Returns the palette indices, row by row, as a view. Only read it: writes are not checked. */
   pixels(): Uint8Array<ArrayBuffer>;
 
   /** Returns a copy of the palette, 4 bytes (RGBA) per color. */
@@ -256,8 +257,10 @@ export class Canvas {
   /**
    * Turns an image, for example a photo, into a new canvas in this canvas's palette:
    * downscaled to `width` x `height` (at most the image size), then every pixel mapped to the
-   * nearest palette color in OKLab, with optional dithering. The result is the same on every
-   * device.
+   * nearest palette color in OKLab, with optional dithering; `bayer` uses a 4x4 matrix. The
+   * result is the same on every device. A pixel with alpha below 128 takes the first fully
+   * transparent palette color. Without one, it takes the color nearest to its RGB, which is
+   * often black, so draw the image on a background first.
    */
   template(image: RgbaImage, width?: number, height?: number, dither?: Dither): Canvas;
 
@@ -318,9 +321,10 @@ export class Canvas {
   unusedColors(): Uint32Array<ArrayBuffer>;
 
   /**
-   * Returns the changes that fix orphan findings: each orphan takes the most common index
-   * among its neighbours. Returns x, y and index for every changed pixel, in row order: the
-   * format `apply` takes. A copy.
+   * Returns the changes that fix orphan findings. Orphans are fixed in row order, and each
+   * takes the most common index among its neighbours that are not orphans or are already
+   * fixed, or among all of them if there are none. Returns x, y and index for every changed
+   * pixel, in row order: the format `apply` takes. A copy.
    * @param findings x and y for every pixel, as `orphanPixels` returns them. Each must lie
    * inside the canvas; pixels that are not orphans are skipped.
    */

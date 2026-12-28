@@ -20,6 +20,24 @@ const template = canvas.template(photoImageData, 64, 64, 'floyd-steinberg');
 const png = canvas.encodePng();
 ```
 
+`apply` returns one rectangle around all changes. When a batch has a few pixels far apart on a large canvas, draw each pixel instead.
+
+A palette without a transparent color has no place for the transparent parts of an image, and `template` often turns them black. Draw such an image on a background color before `getImageData`.
+
+## Bundlers and CSP
+
+Vite 8 needs no configuration. The dev server of Vite 5, 6 and 7 does not find the `.wasm` file until the package is left out of dependency optimization, in `vite.config.ts`:
+
+```ts
+export default {
+  optimizeDeps: { exclude: ['@octobit-dev/lib'] },
+};
+```
+
+A page with a Content Security Policy needs `'wasm-unsafe-eval'` in `script-src`.
+
+## More examples
+
 Templates, masks, palette files and lines:
 
 ```js

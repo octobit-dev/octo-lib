@@ -4,6 +4,11 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Fixed
+
+- `octobit-editor`: the crate includes the license files.
+- All packages: README links work on crates.io, and the docs cover setup with Vite and CSP, platforms with Python wheels, transparent pixels in templates and the size of GIFs.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added
