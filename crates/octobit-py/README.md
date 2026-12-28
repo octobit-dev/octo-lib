@@ -8,7 +8,7 @@ Python bindings of [octo-lib](https://github.com/octobit-dev/octo-lib), a determ
 pip install octobit
 ```
 
-Wheels need Python 3.10 or newer and NumPy 1.24 or newer.
+Wheels need Python 3.10 or newer and NumPy 1.24 or newer. They exist for Linux with glibc 2.28 or newer (x86_64 and ARM64), macOS (Intel and Apple silicon) and Windows (x64). There are none for Alpine or a free-threaded Python; pip then tries to build the package from source, which needs Rust.
 
 ## Example
 
@@ -27,6 +27,8 @@ events = np.array([[3, 4, 1], [5, 6, 2], [3, 4, 2]] * 1000)
 for applied, pixels in octobit.replay(canvas, events, every=1000):
     print(applied, np.count_nonzero(pixels))
 ```
+
+Changes must be integers. A pandas column of type `Int64` becomes an array of objects, so convert it: `df[["x", "y", "color"]].to_numpy(dtype="int64")`. Coordinates come back as `uint32`, so cast them before you subtract.
 
 Find connected regions, lint findings and the pixels a template still needs, all as NumPy arrays:
 

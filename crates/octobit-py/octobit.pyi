@@ -171,7 +171,9 @@ class Canvas:
         self, image: NDArray[np.uint8], width: int, height: int, dither: str = "none"
     ) -> Canvas:
         """Turns an RGBA image of shape (h, w, 4) into a new width x height canvas, at most
-        64 Mi pixels, in this canvas's palette. dither is "none", "bayer" or "floyd-steinberg"."""
+        64 Mi pixels, in this canvas's palette. dither is "none", "bayer" (a 4x4 matrix) or
+        "floyd-steinberg". A pixel with alpha below 128 takes the first fully transparent palette
+        color. Without one, it takes the color nearest to its RGB, which is often black."""
     def __eq__(self, other: object) -> bool: ...
 
 class Replay(Iterator[tuple[int, NDArray[np.uint8]]]):
@@ -247,7 +249,7 @@ smallest difference people see between two colors side by side."""
 
 def orphan_pixels(canvas: Canvas) -> NDArray[np.uint32]:
     """Returns the (x, y) rows, in row order, of pixels with no neighbour of their own
-    palette index among the up to 8 pixels around them."""
+    palette index among the up to 8 pixels around them. A 1x1 canvas has none."""
 
 def off_palette(image: NDArray[np.uint8], palette: Palette) -> NDArray[np.uint32]:
     """Returns the (x, y) rows, in row order, of pixels of an RGBA image of shape (h, w, 4)
@@ -275,8 +277,9 @@ def near_duplicate_colors(
 
 def fix_orphan_pixels(canvas: Canvas, findings: ArrayLike) -> NDArray[np.uint32]:
     """Returns the (x, y, index) rows, in row order, that fix the (x, y) findings of
-    orphan_pixels: each orphan takes the most common index among its neighbours. Findings
-    must lie inside the canvas; pixels that are not orphans are skipped."""
+    orphan_pixels. Orphans are fixed in row order, and each takes the most common index among
+    its neighbours that are not orphans or are already fixed, or among all of them if there are
+    none. Findings must lie inside the canvas; pixels that are not orphans are skipped."""
 
 def fix_double_pixels(canvas: Canvas, findings: ArrayLike) -> NDArray[np.uint32]:
     """Returns the (x, y, index) rows, in row order, that fix the (x, y) findings of

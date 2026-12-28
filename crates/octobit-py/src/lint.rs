@@ -79,8 +79,8 @@ pub(crate) fn default_threshold() -> f64 {
 }
 
 /// Finds orphan pixels: pixels with no neighbour of their own palette index among the up to 8
-/// pixels that share an edge or a corner with them. Returns a NumPy `uint32` array of `(x, y)`
-/// rows in row order. Rule id: `ORPHAN_PIXEL`.
+/// pixels that share an edge or a corner with them. A 1x1 canvas has none. Returns a NumPy
+/// `uint32` array of `(x, y)` rows in row order. Rule id: `ORPHAN_PIXEL`.
 #[pyfunction]
 pub fn orphan_pixels<'py>(
     py: Python<'py>,
@@ -176,9 +176,11 @@ pub fn near_duplicate_colors<'py>(
 }
 
 /// Returns the changes that fix orphan findings of `canvas`, `(x, y)` rows as
-/// `orphan_pixels` returns them: each orphan takes the most common index among its
-/// neighbours. Rows must lie inside the canvas; pixels that are not orphans are skipped.
-/// Returns a NumPy `uint32` array of `(x, y, index)` rows in row order, for `Canvas.apply`.
+/// `orphan_pixels` returns them. Orphans are fixed in row order, and each takes the most
+/// common index among its neighbours that are not orphans or are already fixed, or among all
+/// of them if there are none. Rows must lie inside the canvas; pixels that are not orphans are
+/// skipped. Returns a NumPy `uint32` array of `(x, y, index)` rows in row order, for
+/// `Canvas.apply`.
 #[pyfunction]
 pub fn fix_orphan_pixels<'py>(
     py: Python<'py>,

@@ -1,8 +1,10 @@
 //! GIF files. Requires the `gif` feature, which is on by default.
 //!
 //! [`AnimationEncoder`] writes an animated GIF frame by frame, for example a timelapse of
-//! canvas snapshots. With an opaque palette, every frame after the first stores only the
-//! rectangle that changed, so a long timelapse of a large canvas stays small.
+//! canvas snapshots. With an opaque palette, every frame after the first stores only one
+//! rectangle around all pixels that changed. Frames whose changes are close together are small.
+//! A few changes far apart store almost the whole canvas: 240 frames of 1000x1000 with 100
+//! changes each took 0.5 MB with the changes in a 64x64 area and 20 MB with them anywhere.
 
 use std::borrow::Cow;
 use std::fmt;
