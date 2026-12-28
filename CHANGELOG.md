@@ -4,6 +4,10 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+### Added
+
+- `@octobit-dev/lib`: `Canvas.fromPixels` creates a canvas from palette indices, one byte per pixel.
+
 ## [0.8.1] - 2026-12-28
 
 ### Fixed

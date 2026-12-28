@@ -117,6 +117,64 @@ test('bad palettes and sizes throw', () => {
   assert.throws(() => Canvas.decodePng(new Uint8Array([1, 2, 3])), { code: 'invalid-png' });
 });
 
+test('fromPixels restores the pixels and palette of a canvas', () => {
+  const source = Canvas.decodePng(golden('core/timelapse-frames.png'));
+  const { width, height } = source;
+  const same = (canvas) => {
+    assert.deepEqual([canvas.width, canvas.height], [width, height]);
+    assert.deepEqual(canvas.pixels().slice(), source.pixels().slice());
+    assert.deepEqual(canvas.palette(), source.palette());
+    assert.deepEqual(canvas.encodePng(), source.encodePng());
+    canvas.free();
+  };
+  const bytes = source.pixels().slice();
+  // A view of the module's memory, a copy, a buffer, and a palette as a plain array.
+  same(Canvas.fromPixels(width, height, source.palette(), source.pixels()));
+  same(Canvas.fromPixels(width, height, source.palette(), bytes));
+  same(Canvas.fromPixels(width, height, [...source.palette()], bytes.buffer));
+
+  // The canvas has its own copy.
+  const copy = Canvas.fromPixels(width, height, source.palette(), bytes);
+  bytes.fill(0);
+  same(copy);
+  source.free();
+});
+
+test('fromPixels keeps a view valid while the memory grows', () => {
+  const source = Canvas.create(2048, 2048, [...BLACK, ...WHITE]);
+  source.apply([0, 0, 1, 2047, 2047, 1]);
+  const copies = [];
+  for (let i = 0; i < 8; i++) {
+    copies.push(Canvas.fromPixels(2048, 2048, source.palette(), source.pixels()));
+  }
+  for (const copy of copies) {
+    assert.deepEqual([copy.get(0, 0), copy.get(1, 0), copy.get(2047, 2047)], [1, 0, 1]);
+    copy.free();
+  }
+  source.free();
+});
+
+test('fromPixels checks its input', () => {
+  const colors = [...BLACK, ...WHITE];
+  const bytes = (...values) => new Uint8Array(values);
+  assert.throws(() => Canvas.fromPixels(2, 1, colors, bytes(0, 2)), { code: 'index-out-of-palette' });
+  assert.throws(() => Canvas.fromPixels(2, 1, colors, bytes(255, 0)), { code: 'index-out-of-palette' });
+  assert.throws(() => Canvas.fromPixels(2, 1, [], bytes(0, 0)), { code: 'invalid-palette' });
+  assert.throws(() => Canvas.fromPixels(0, 0, colors, bytes()), { code: 'invalid-argument' });
+  assert.throws(() => Canvas.fromPixels(0, 5, colors, bytes()), { code: 'invalid-argument' });
+  for (const pixels of [bytes(), bytes(0), bytes(0, 0, 0)]) {
+    assert.throws(() => Canvas.fromPixels(2, 1, colors, pixels), RangeError);
+  }
+  for (const size of [-1, 1.5, NaN, 2 ** 32]) {
+    assert.throws(() => Canvas.fromPixels(size, 1, colors, bytes(0)), RangeError, String(size));
+    assert.throws(() => Canvas.fromPixels(1, size, colors, bytes(0)), RangeError, String(size));
+  }
+  assert.throws(() => Canvas.fromPixels(1, 1, [0, 0, 0], bytes(0)), RangeError);
+  for (const pixels of [[0, 0], 'ab', null, undefined, new Uint16Array(2)]) {
+    assert.throws(() => Canvas.fromPixels(2, 1, colors, pixels), TypeError);
+  }
+});
+
 test('views stay correct after the memory grows', () => {
   const canvas = Canvas.create(4, 4, [...BLACK, ...WHITE]);
   canvas.apply([3, 3, 1]);

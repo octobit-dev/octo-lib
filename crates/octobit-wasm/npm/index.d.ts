@@ -218,6 +218,19 @@ export class Canvas {
    */
   static create(width: number, height: number, palette: ArrayLike<number>): Canvas;
 
+  /**
+   * Creates a canvas from palette indices, one byte per pixel, row by row: the format of
+   * `pixels()`. The bytes are copied. Throws `index-out-of-palette` for an index the palette
+   * does not have, and `RangeError` unless there are exactly `width * height` bytes.
+   * @param palette 1 to 256 colors, 4 bytes (RGBA) each.
+   */
+  static fromPixels(
+    width: number,
+    height: number,
+    palette: ArrayLike<number>,
+    pixels: Uint8Array | ArrayBuffer,
+  ): Canvas;
+
   /** Creates a canvas from an indexed PNG, with the PNG's palette. At most 64 Mi pixels. */
   static decodePng(png: Uint8Array | ArrayBuffer): Canvas;
 

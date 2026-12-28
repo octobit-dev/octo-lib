@@ -183,6 +183,7 @@ test('canvas calls without enough memory throw out-of-memory', () => {
   assert.equal(everywhere.length, 2 * 128 * 128);
   const remap = Array.from({ length: 256 }, (_, i) => i);
   const png = canvas.encodePng();
+  const indices = canvas.pixels().slice();
   const rgba = photo(200, 150);
   const fixed = canvas.fixOrphanPixels(orphans);
   const equal = new Array(1024).fill(255);
@@ -194,6 +195,7 @@ test('canvas calls without enough memory throw out-of-memory', () => {
     octo_input: () => lib.readPalette('\n'.repeat(100000) + hex),
     octo_words: () => void canvas.apply(new Uint32Array(600000)),
     octo_canvas_new: () => Canvas.create(256, 256, PALETTE),
+    octo_canvas_from_pixels: () => Canvas.fromPixels(256, 256, PALETTE, indices),
     octo_canvas_rgba: () => void canvas.rgba(),
     octo_canvas_palette: () => canvas.palette(),
     octo_canvas_encode_png: () => canvas.encodePng(),

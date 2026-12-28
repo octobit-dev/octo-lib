@@ -101,6 +101,18 @@ export class Canvas {
     return new Canvas(created, check(lib().octo_canvas_new(width, height, palette.length / 4)));
   }
 
+  static fromPixels(width, height, palette, pixels) {
+    integer(width, 'width');
+    integer(height, 'height');
+    const colors = rgbaBytes(palette);
+    const indices = byteArray(pixels, 'Canvas.fromPixels');
+    if (indices.length !== width * height) {
+      throw new RangeError('pixels must hold width * height bytes');
+    }
+    input(colors, indices);
+    return new Canvas(created, check(lib().octo_canvas_from_pixels(width, height, colors.length / 4)));
+  }
+
   static decodePng(png) {
     const bytes = byteArray(png, 'Canvas.decodePng');
     input(bytes);

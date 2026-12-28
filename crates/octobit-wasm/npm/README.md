@@ -18,6 +18,10 @@ ctx.putImageData(new ImageData(canvas.rgba(rect), rect.width), rect.x, rect.y);
 const template = canvas.template(photoImageData, 64, 64, 'floyd-steinberg');
 
 const png = canvas.encodePng();
+
+// pixels() has one byte per pixel, row by row. The same bytes from a server make a canvas.
+const copy = Canvas.fromPixels(64, 64, canvas.palette(), canvas.pixels());
+copy.free();
 ```
 
 `apply` returns one rectangle around all changes. When a batch has a few pixels far apart on a large canvas, draw each pixel instead.

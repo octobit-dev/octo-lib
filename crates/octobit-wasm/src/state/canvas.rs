@@ -30,6 +30,35 @@ impl State {
         self.canvases.insert(Canvas { pixels, palette })
     }
 
+    /// Creates a canvas from palette indices. The byte input holds `colors` RGBA colors, then
+    /// `width * height` indices, row by row. An index outside the palette is
+    /// [`Code::IndexOutOfPalette`].
+    pub(crate) fn canvas_from_pixels(
+        &mut self,
+        width: u32,
+        height: u32,
+        colors: u32,
+    ) -> Result<i32, Code> {
+        let palette = self.input_palette(colors)?;
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or(Code::OutOfMemory)?;
+        let start = palette_len(colors)?;
+        let end = start.checked_add(len).ok_or(Code::OutOfMemory)?;
+        let indices = self.input.get(start..end).ok_or(Code::InvalidArgument)?;
+        let limit = palette.colors().len();
+        if indices.iter().any(|&index| usize::from(index) >= limit) {
+            return Err(Code::IndexOutOfPalette);
+        }
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(len)
+            .map_err(|_| Code::OutOfMemory)?;
+        pixels.extend_from_slice(indices);
+        let pixels = IndexedBuffer::from_pixels(width, height, pixels)?;
+        self.canvases.insert(Canvas { pixels, palette })
+    }
+
     pub(crate) fn free(&mut self, canvas: i32) -> Result<i32, Code> {
         self.canvases.remove(canvas).map(|_| 0)
     }
@@ -777,6 +806,41 @@ mod tests {
     }
 
     #[test]
+    fn from_pixels_takes_colors_then_indices() {
+        let mut state = State::new();
+        let input = [BLACK.as_slice(), &WHITE, &[0, 1, 1, 1, 0, 0]].concat();
+        set_input(&mut state, &input);
+        let canvas = state.canvas_from_pixels(3, 2, 2).unwrap();
+        let made = state.canvas(canvas).unwrap();
+        assert_eq!((made.width(), made.height()), (3, 2));
+        assert_eq!(made.pixels.pixels(), [0, 1, 1, 1, 0, 0]);
+        assert_eq!(made.palette.colors().len(), 2);
+    }
+
+    #[test]
+    fn from_pixels_checks_its_input() {
+        let mut state = State::new();
+        let input = [BLACK.as_slice(), &WHITE, &[0, 2]].concat();
+        set_input(&mut state, &input);
+        for (size, colors, code) in [
+            ([2, 1], 2, Code::IndexOutOfPalette),
+            ([3, 1], 2, Code::InvalidArgument),
+            ([0, 1], 2, Code::InvalidArgument),
+            ([1, 0], 2, Code::InvalidArgument),
+            ([1, 1], 0, Code::InvalidPalette),
+        ] {
+            assert_eq!(
+                state.canvas_from_pixels(size[0], size[1], colors),
+                Err(code)
+            );
+        }
+        for size in [[u32::MAX, u32::MAX], [u32::MAX, 1], [1 << 16, 1 << 16]] {
+            assert!(state.canvas_from_pixels(size[0], size[1], 2).is_err());
+        }
+        assert!(state.canvas_from_pixels(1, 1, u32::MAX).is_err());
+    }
+
+    #[test]
     fn apply_returns_the_rectangle_of_the_batch() {
         let (mut state, canvas) = state_with_canvas(8, 6);
 
@@ -1400,6 +1464,24 @@ mod tests {
     }
 
     proptest::proptest! {
+        /// Indices give the same canvas as one change per pixel.
+        #[test]
+        fn from_pixels_equals_apply((width, height, indices) in any_canvas()) {
+            let palette = [BLACK, WHITE, RED, RED];
+            let (mut state, canvas) = state_with_colors(width, height, &palette);
+            let changes: Vec<u32> = (0..width * height)
+                .zip(&indices)
+                .flat_map(|(i, &index)| [i % width, i / width, index])
+                .collect();
+            apply(&mut state, canvas, &changes).unwrap();
+            let bytes: Vec<u8> = indices.iter().map(|&index| index as u8).collect();
+            set_input(&mut state, &[palette.as_flattened(), &bytes].concat());
+            let copy = state.canvas_from_pixels(width, height, 4).unwrap();
+            let (canvas, copy) = (state.canvas(canvas).unwrap(), state.canvas(copy).unwrap());
+            proptest::prop_assert_eq!(&canvas.pixels, &copy.pixels);
+            proptest::prop_assert_eq!(&canvas.palette, &copy.palette);
+        }
+
         /// Every fix of a canvas rule and every palette fix leaves the canvas valid: the
         /// changes apply and the remapped pixels fit the new palette.
         #[test]

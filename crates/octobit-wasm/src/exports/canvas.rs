@@ -15,6 +15,15 @@ pub extern "C" fn octo_canvas_new(width: u32, height: u32, colors: u32) -> i32 {
     code(with(|state| state.canvas_new(width, height, colors)))
 }
 
+/// Creates a canvas from the byte input: `colors` RGBA colors, then `width * height` palette
+/// indices, row by row. Returns its handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn octo_canvas_from_pixels(width: u32, height: u32, colors: u32) -> i32 {
+    code(with(|state| {
+        state.canvas_from_pixels(width, height, colors)
+    }))
+}
+
 /// Frees a canvas. Its handle becomes invalid.
 #[unsafe(no_mangle)]
 pub extern "C" fn octo_canvas_free(canvas: i32) -> i32 {
