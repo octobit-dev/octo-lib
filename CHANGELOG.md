@@ -4,6 +4,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-28
+
 ### Fixed
 
 - `octobit-editor`: the crate includes the license files.
@@ -182,7 +184,8 @@ Notable changes to octo-lib. All packages (crates, npm and PyPI) share one versi
 
 - `octobit-core`: `Rgba8`, `Palette` with 1 to 256 colors, and `IndexedBuffer` with snapshots, `diff` and `apply`.
 
-[Unreleased]: https://github.com/octobit-dev/octo-lib/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/octobit-dev/octo-lib/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/octobit-dev/octo-lib/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/octobit-dev/octo-lib/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/octobit-dev/octo-lib/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/octobit-dev/octo-lib/compare/v0.5.0...v0.6.0
